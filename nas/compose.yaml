@@ -35,6 +35,8 @@ services:
     depends_on: { vpn: { condition: service_healthy, restart: true } }
     environment: { <<: *person, WEBUI_PORT: "8085" }
     volumes: ["./data/qbittorrent:/config", "${MEDIA:?run setup.sh first}:/data/media"]
+    # when the vpn's container starts anew this one is left with no network at all. ending it makes it start with the new one
+    healthcheck: { test: ["CMD-SHELL", "[ -e /sys/class/net/eth0 ] || kill 1"], interval: 30s, timeout: 5s, retries: 3 }
     restart: unless-stopped
     profiles: [downloads]
 
@@ -45,6 +47,15 @@ services:
     ports: ["${LISTEN:-127.0.0.1}:9696:9696"]
     volumes: ["./data/prowlarr:/config"]
     restart: unless-stopped
+
+  # opens the few sites that first check for a real browser, through the vpn as well
+  byparr:
+    image: ghcr.io/thephaseless/byparr:latest
+    container_name: atlas-byparr
+    init: true
+    environment: { TZ: "${TZ:-America/New_York}", PROXY_SERVER: "http://vpn:8888" }
+    restart: unless-stopped
+    profiles: [downloads]
 
   # downloads and library are one mount, so a finished file is moved in place instead of copied
   radarr:
