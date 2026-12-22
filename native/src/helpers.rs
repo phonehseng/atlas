@@ -1,5 +1,6 @@
 //! the programs that do the downloading: finds them on this pc, starts them when they are needed and closes them again.
 //! only what atlas started is ever closed; a program that was already running belongs to the person
+use crate::autostart::{self, Memory, State};
 use crate::http::Server;
 use crate::vpn::Vpn;
 use serde_json::{Value, json};
@@ -31,14 +32,15 @@ const PARTS: [(&str, u16, u8); 10] = [
     ("cleanuparr", 0, 0),
 ];
 /// without these nothing can be downloaded
-const ESSENTIAL: [&str; 4] = ["qbittorrent", "prowlarr", "sonarr", "radarr"];
+pub const ESSENTIAL: [&str; 4] = ["qbittorrent", "prowlarr", "sonarr", "radarr"];
 /// the installer's folder in the task scheduler, then the one older hand-made setups use
 const FOLDERS: [&str; 2] = ["\\Media Stack", "\\Media Server"];
 /// the slowest start worth waiting for, on an old pc with a hard drive
 const SLOW_START: Duration = Duration::from_secs(120);
 
 enum Runs {
-    Task(IRegisteredTask),
+    /// with its name
+    Task(String, IRegisteredTask),
     Service(String),
 }
 
@@ -54,6 +56,19 @@ pub struct Helpers {
     parts: Vec<Part>,
     pub vpn: Option<Vpn>,
     memory: PathBuf,
+    /// the setup's folder in the task scheduler
+    folder: Option<ITaskFolder>,
+    /// the setup's other tasks that start with windows, or did before atlas took over
+    others: Vec<(String, IRegisteredTask)>,
+    autostart: Memory,
+    /// qbittorrent's settings file
+    settings: Option<PathBuf>,
+}
+
+struct Tasks {
+    folder: Option<ITaskFolder>,
+    /// name, arguments, task
+    list: Vec<(String, String, IRegisteredTask)>,
 }
 
 /// why nothing can be downloaded now
@@ -65,7 +80,7 @@ pub enum Trouble {
     Other(String),
 }
 
-fn ident(name: &str) -> String {
+pub fn ident(name: &str) -> String {
     name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase()
 }
 
@@ -81,15 +96,25 @@ impl Helpers {
         };
         let mut parts = Vec::new();
         let mut guard = None;
-        for folder in folders {
-            for (name, arguments, task) in tasks(&folder).unwrap_or_default() {
-                let Some((id, port, closes)) = PARTS.into_iter().find(|part| part.0 == ident(&name)) else { continue };
+        let mut others = Vec::new();
+        let mut folder = None;
+        let autostart = Memory::read(home);
+        for name in folders {
+            let Ok(tasks) = tasks(&name) else { continue };
+            for (name, arguments, task) in tasks.list {
+                let Some((id, port, closes)) = PARTS.into_iter().find(|part| part.0 == ident(&name)) else {
+                    if autostart.has(&name) || autostart::starts_itself(&name, &task) {
+                        others.push((name, task));
+                    }
+                    continue;
+                };
                 if id == "mediasorterwatcher" {
                     guard = Some(arguments.clone());
                 }
-                parts.push(Part { id, runs: Runs::Task(task), server: address(id, port, &arguments), closes, ours: false });
+                parts.push(Part { id, runs: Runs::Task(name, task), server: address(id, port, &arguments), closes, ours: false });
             }
             if !parts.is_empty() {
+                folder = tasks.folder;
                 break; // one setup per pc: a leftover folder from an older one is ignored
             }
         }
@@ -103,7 +128,11 @@ impl Helpers {
         parts.sort_by_key(|part| PARTS.iter().position(|known| known.0 == part.id));
         let tied = tied_adapter(guard.as_deref()).filter(|_| test.is_none());
         let vpn = Vpn::find(tied.as_deref(), test.is_some()).filter(|vpn| use_vpn || vpn.tied);
-        let mut helpers = Self { parts, vpn, memory: home.join("started.json") };
+        let settings = match &test {
+            Some(_) => Some(home.join("qBittorrent.ini")),
+            None => qbittorrent_settings(),
+        };
+        let mut helpers = Self { parts, vpn, memory: home.join("started.json"), folder, others, autostart, settings };
         helpers.remember_ours();
         helpers
     }
@@ -135,6 +164,9 @@ impl Helpers {
         }
         let mut failed = None;
         for part in self.parts.iter_mut().filter(|part| !part.running()) {
+            if let Some(file) = self.settings.as_ref().filter(|_| part.id == "qbittorrent") {
+                keep_quiet(file);
+            }
             match part.start() {
                 Ok(()) => part.ours = true,
                 Err(why) => {
@@ -189,8 +221,69 @@ impl Helpers {
     }
 
 
-    /// closes what atlas started, and nothing else
+    /// what starts with windows and what doesn't any more
+    pub fn autostart(&self) -> State {
+        let on = self.autostart.on();
+        if on {
+            return State { on: Some(true), names: self.autostart.names(), words: String::new() };
+        }
+        let tasks = self.tasks().filter(|(name, task)| autostart::starts_itself(name, task)).map(|(name, _)| name.clone());
+        State { on: Some(false), names: tasks.chain(self.services()).collect(), words: String::new() }
+    }
+
+    fn tasks(&self) -> impl Iterator<Item = (&String, &IRegisteredTask)> {
+        let parts = self.parts.iter().filter_map(|part| if let Runs::Task(name, task) = &part.runs { Some((name, task)) } else { None });
+        parts.chain(self.others.iter().map(|(name, task)| (name, task)))
+    }
+
+    fn services(&self) -> Vec<String> {
+        self.parts.iter().filter_map(|part| if let Runs::Service(name) = &part.runs { Some(name.clone()) } else { None }).collect()
+    }
+
+    /// true: they only start when atlas needs them. false: windows starts them again, as before
+    pub fn only_when_needed(&mut self, on: bool) -> State {
+        let Some(folder) = self.folder.clone() else { return self.autostart() };
+        let list: Vec<(String, IRegisteredTask)> = self.tasks().map(|(name, task)| (name.clone(), task.clone())).collect();
+        let mut stubborn = Vec::new();
+        for (name, task) in list {
+            let changed = if on {
+                autostart::switch_off(&mut self.autostart, &folder, &name, &task)
+            } else if self.autostart.has(&name) {
+                autostart::switch_on(&mut self.autostart, &folder, &name, &task)
+            } else {
+                Ok(())
+            };
+            if let Err(why) = changed {
+                crate::log::write(&format!("{name} still starts as before: {why}"));
+                stubborn.push(name);
+            }
+        }
+        let services = if on { self.services() } else { self.autostart.services() };
+        if !services.is_empty() {
+            if autostart::change_services(&services, on) {
+                self.autostart.keep_services(if on { &services } else { &[] });
+            } else {
+                stubborn.extend(services);
+            }
+        }
+        let mut state = self.autostart();
+        if !stubborn.is_empty() {
+            state.words = format!("Windows didn't allow this for {}.", stubborn.join(", "));
+        }
+        state
+    }
+
+    /// closes what atlas started, and nothing else.
+    /// once they no longer start with windows, that is all of them
     pub fn stop(&mut self) {
+        if self.autostart.on() {
+            for part in self.parts.iter_mut().filter(|part| !part.ours) {
+                part.ours = part.running() && part.may_stop();
+            }
+            for (_, task) in &self.others {
+                end(task, 0);
+            }
+        }
         for wave in 0..=3 {
             std::thread::scope(|scope| {
                 for part in self.parts.iter_mut().filter(|part| part.ours && part.closes == wave) {
@@ -246,7 +339,7 @@ fn boot() -> f64 {
 impl Part {
     fn running(&self) -> bool {
         let known = match &self.runs {
-            Runs::Task(task) => unsafe { task.State() }.is_ok_and(|state| state == TASK_STATE_RUNNING),
+            Runs::Task(_, task) => unsafe { task.State() }.is_ok_and(|state| state == TASK_STATE_RUNNING),
             Runs::Service(name) => service_state(name).is_some_and(|state| state != SERVICE_STOPPED),
         };
         // the person may also have opened it by hand
@@ -266,7 +359,7 @@ impl Part {
 
     fn start(&self) -> Result<(), String> {
         match &self.runs {
-            Runs::Task(task) => unsafe { task.Run(&VARIANT::default()) }.map(|_| ()).map_err(|e| e.message()),
+            Runs::Task(_, task) => unsafe { task.Run(&VARIANT::default()) }.map(|_| ()).map_err(|e| e.message()),
             Runs::Service(name) => service(name, SERVICE_START, |handle| unsafe {
                 match StartServiceW(handle, None) {
                     Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Ok(()),
@@ -282,7 +375,7 @@ impl Part {
             Runs::Service(name) => {
                 return service(name, SERVICE_STOP, |handle| unsafe { ControlService(handle, SERVICE_CONTROL_STOP, &mut SERVICE_STATUS::default()) });
             }
-            Runs::Task(task) => task,
+            Runs::Task(_, task) => task,
         };
         let processes = started_by(task);
         let asked = match self.id {
@@ -298,17 +391,26 @@ impl Part {
         let _ = unsafe { task.Stop(0) };
         Ok(())
     }
+
+    /// a service belongs to windows until the person allowed this account to stop it
+    fn may_stop(&self) -> bool {
+        match &self.runs {
+            Runs::Task(..) => true,
+            Runs::Service(name) => autostart::is_ours(name),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ tasks
-/// (name, arguments, task) of everything in one folder of the task scheduler
-fn tasks(folder: &str) -> windows::core::Result<Vec<(String, String, IRegisteredTask)>> {
+/// everything in one folder of the task scheduler
+fn tasks(folder: &str) -> windows::core::Result<Tasks> {
     let mut found = Vec::new();
     unsafe {
         let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
         let none = VARIANT::default();
         service.Connect(&none, &none, &none, &none)?;
-        let list = service.GetFolder(&BSTR::from(folder))?.GetTasks(TASK_ENUM_HIDDEN.0)?;
+        let folder = service.GetFolder(&BSTR::from(folder))?;
+        let list = folder.GetTasks(TASK_ENUM_HIDDEN.0)?;
         for n in 1..=list.Count()? {
             let task = list.get_Item(&VARIANT::from(n))?;
             let action = task.Definition()?.Actions()?.get_Item(1)?;
@@ -318,8 +420,8 @@ fn tasks(folder: &str) -> windows::core::Result<Vec<(String, String, IRegistered
             }
             found.push((task.Name()?.to_string(), arguments.to_string(), task));
         }
+        Ok(Tasks { folder: Some(folder), list: found })
     }
-    Ok(found)
 }
 
 /// a process that can't be mistaken for a later one with the same number, because it is held open
@@ -343,6 +445,13 @@ impl Drop for Process {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.0) };
     }
+}
+
+fn end(task: &IRegisteredTask, patience: u32) {
+    for process in started_by(task) {
+        process.end(patience);
+    }
+    let _ = unsafe { task.Stop(0) };
 }
 
 /// the task's own process and everything that one started, parents first
@@ -444,17 +553,57 @@ fn tied_adapter(guard: Option<&str>) -> Option<String> {
         Some(line.split(['"', '\'']).nth(1)?.to_string())
     };
     let tied = || {
-        let file = PathBuf::from(std::env::var_os("APPDATA")?).join(r"qBittorrent\qBittorrent.ini");
-        let words = std::fs::read_to_string(file).ok()?;
+        let words = std::fs::read_to_string(qbittorrent_settings()?).ok()?;
         let name = words.lines().find_map(|line| line.strip_prefix(r"Session\InterfaceName="))?;
         Some(name.trim().to_string()).filter(|name| !name.is_empty())
     };
     guarded().or_else(tied)
 }
 
+fn qbittorrent_settings() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"qBittorrent\qBittorrent.ini"))
+}
+
+/// no messages about downloads and none about new versions. it reads this only while starting, and writes over it while
+/// it runs
+fn keep_quiet(file: &Path) {
+    let Ok(before) = std::fs::read_to_string(file) else { return };
+    let after = quiet(&before);
+    let new = file.with_extension("ini.atlas");
+    if after != before && let Err(why) = std::fs::write(&new, after).and_then(|()| std::fs::rename(&new, file)) {
+        crate::log::write(&format!("qbittorrent still sends messages: {why}"));
+    }
+}
+
+fn quiet(settings: &str) -> String {
+    let line_end = if settings.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = settings.lines().map(str::to_string).collect();
+    for (section, key, value) in [("[Preferences]", r"Advanced\updateCheck=", "false"), ("[GUI]", r"Notifications\Enabled=", "false")] {
+        let start = lines.iter().position(|line| line == section).unwrap_or_else(|| {
+            lines.extend([String::new(), section.to_string()]);
+            lines.len() - 1
+        });
+        let end = lines[start + 1..].iter().position(|line| line.starts_with('[')).map(|n| start + 1 + n).unwrap_or(lines.len());
+        match lines[start..end].iter().position(|line| line.starts_with(key)) {
+            Some(n) => lines[start + n] = format!("{key}{value}"),
+            None => lines.insert(start + 1, format!("{key}{value}")),
+        }
+    }
+    lines.join(line_end) + line_end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qbittorrent_is_told_to_be_quiet() {
+        let before = "[GUI]\r\nNotifications\\Enabled=true\r\nX=1\r\n\r\n[Preferences]\r\nA=2\r\n";
+        let after = quiet(before);
+        assert_eq!(after, "[GUI]\r\nNotifications\\Enabled=false\r\nX=1\r\n\r\n[Preferences]\r\nAdvanced\\updateCheck=false\r\nA=2\r\n");
+        assert_eq!(quiet(&after), after);
+        assert_eq!(quiet("A=1\n"), "A=1\n\n[Preferences]\nAdvanced\\updateCheck=false\n\n[GUI]\nNotifications\\Enabled=false\n");
+    }
 
     #[test]
     fn finds_the_data_folder() {

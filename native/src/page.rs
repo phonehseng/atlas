@@ -120,6 +120,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Title(title) => watch(app, canvas, area, title),
         View::Sources => sources(app, canvas, area),
         View::Space => space(app, canvas, area),
+        View::Programs => programs(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
     let age = app.shown_since.elapsed().as_secs_f32();
@@ -289,7 +290,48 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     }
     quiet_button(app, canvas, left - 16.0, y - 8.0, "Where downloads come from", Do::Go(View::Sources));
     quiet_button(app, canvas, left + 210.0, y - 8.0, "Save space", Do::Go(View::Space));
+    quiet_button(app, canvas, left + 310.0, y - 8.0, "Download programs", Do::Go(View::Programs));
     y + 34.0 + app.scroll + EDGE
+}
+
+/// the programs behind the downloads: one switch, and their names for whoever wants to know
+fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let wide = usable.min(640.0);
+    let mut y = TOP + 8.0;
+    canvas.text("Download programs", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    y += 42.0;
+    let state = app.autostart.clone();
+    let names = state.names.join(", ");
+    let (words, names, change) = match state.on {
+        None => ("One moment\u{2026}", String::new(), None),
+        Some(_) if names.is_empty() => ("There are no download programs on this PC that start with Windows.", String::new(), None),
+        Some(false) => (
+            "The programs that find and download things start with Windows and always run. Atlas can open them only when you get something, \
+             and close them when it is done. Your PC stays quicker, and other devices can't use them while they are closed.",
+            format!("Starts with Windows now: {names}"),
+            Some(true),
+        ),
+        Some(true) => (
+            "The programs that find and download things only run while Atlas needs them.",
+            format!("No longer starts with Windows: {names}"),
+            Some(false),
+        ),
+    };
+    canvas.text(words, Rect::new(left, y, wide, 200.0), font(15).wrap(), 0xdcdce2);
+    y += canvas.measure(words, font(15).wrap(), wide).1 + 18.0;
+    canvas.text(&names, Rect::new(left, y, wide, 200.0), font(13).wrap(), SOFT);
+    y += canvas.measure(&names, font(13).wrap(), wide).1 + 22.0;
+    match change {
+        _ if app.asking => canvas.text("One moment\u{2026}", Rect::new(left, y + 10.0, usable, 22.0), font(15).bold(), TEXT),
+        Some(true) => {
+            button(app, canvas, left, y, DONE, "Only when needed", Do::OnlyWhenNeeded(true));
+        }
+        Some(false) => quiet_button(app, canvas, left - 16.0, y, "Start with Windows again", Do::OnlyWhenNeeded(false)),
+        None => {}
+    }
+    canvas.text(&state.words, Rect::new(left, y + 58.0, wide, 60.0), font(15).wrap(), ALERT);
+    0.0
 }
 
 /// one switch, what it does, and what it did so far

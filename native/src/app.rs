@@ -1,5 +1,6 @@
 //! the window's state and what clicks, keys and the video do to it
 use crate::art::{Art, Pixels};
+use crate::autostart;
 use crate::discover::Ask;
 use crate::fill::Keeper;
 use crate::get::{Change, Order, Wanted};
@@ -61,6 +62,8 @@ pub enum View {
     Sources,
     /// saving space, on or off
     Space,
+    /// whether the download programs start with windows
+    Programs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +81,7 @@ pub enum Do {
     Get(usize, bool),
     Cancel(usize),
     SaveSpace(bool),
+    OnlyWhenNeeded(bool),
     WithoutVpn,
     AddSource(String),
     RemoveSource(i64),
@@ -98,6 +102,7 @@ pub enum Note {
     Getting(Vec<Wanted>),
     Closed,
     Space(space::State),
+    Autostart(autostart::State),
     /// the sites, and a sentence when something is to be said
     Sources(Vec<Source>, String),
     /// an episode's id and where its credits are
@@ -166,6 +171,7 @@ pub struct App {
     pub getting: Vec<Wanted>,
     saver: Saver,
     pub space: space::State,
+    pub autostart: autostart::State,
     pub sources: Vec<Source>,
     /// waiting for the list of sources to change
     pub asking: bool,
@@ -236,6 +242,7 @@ impl App {
             getting: Vec::new(),
             saver,
             space: space::State::default(),
+            autostart: autostart::State::default(),
             sources: Vec::new(),
             asking: false,
             asked: false,
@@ -302,6 +309,10 @@ impl App {
             }
             Do::Cancel(title) => {
                 let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
+            }
+            Do::OnlyWhenNeeded(on) => {
+                self.asking = true;
+                let _ = self.orders.send(Order::OnlyWhenNeeded(Some(on)));
             }
             Do::SaveSpace(on) => {
                 self.settings.set("save_space", on.into());
@@ -376,10 +387,13 @@ impl App {
         }
         self.leave_page();
         self.back.push((self.view.clone(), self.scroll));
-        let sources = view == View::Sources;
         self.show(view, 0.0);
-        if sources {
-            self.change_sources(Change::Show);
+        match self.view {
+            View::Sources => self.change_sources(Change::Show),
+            View::Programs => {
+                let _ = self.orders.send(Order::OnlyWhenNeeded(None));
+            }
+            _ => {}
         }
     }
 
@@ -604,6 +618,11 @@ impl App {
                 }
                 Note::Space(state) => {
                     self.space = state;
+                    self.dirty = true;
+                }
+                Note::Autostart(state) => {
+                    self.asking = false;
+                    self.autostart = state;
                     self.dirty = true;
                 }
                 Note::Sources(list, words) => {

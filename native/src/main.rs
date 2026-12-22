@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod art;
+mod autostart;
 mod credits;
 mod discover;
 mod fill;
@@ -62,6 +63,12 @@ fn with_app<T>(work: impl FnOnce(&mut App) -> T) -> Option<T> {
 }
 
 fn main() -> Result<()> {
+    // started by atlas itself as administrator, for one small job and without a window
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|word| word == autostart::AS_ADMIN) {
+        autostart::as_admin(&words[1..], &helpers::ESSENTIAL);
+        return Ok(());
+    }
     let settings = settings::Settings::load();
     // a second start brings the open window forward; a test with its own folder is a different atlas
     let name = HSTRING::from(format!("Atlas {}", settings.folder.display()).replace('\\', "/"));

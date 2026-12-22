@@ -34,6 +34,8 @@ pub enum Order {
     Cancel(String),
     /// this person downloads without a vpn
     WithoutVpn,
+    /// whether the programs start with windows: Some to change it, None to only look
+    OnlyWhenNeeded(Option<bool>),
     /// the sites downloads come from
     Sources(Change),
     /// the window is closing: say when the programs are closed too. true: finish the downloads first
@@ -182,6 +184,17 @@ impl Getter {
                 if let Some(helpers) = &mut self.helpers {
                     helpers.vpn = None;
                 }
+            }
+            Order::OnlyWhenNeeded(change) => {
+                let state = match change {
+                    Some(on) => self.helpers().only_when_needed(on),
+                    None => self.helpers().autostart(),
+                };
+                // they are running from before, and nobody needs them now
+                if change == Some(true) && !self.busy() && !self.helpers().downloading() {
+                    self.helpers().stop();
+                }
+                self.post.send(Note::Autostart(state));
             }
             Order::Sources(change) => {
                 let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
