@@ -2,14 +2,28 @@
 # asks for the vpn login and starts the downloads. the login stays on the nas, in a file only its owner can read
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# reads into $password and shows a star for each character, so it is clear that something was pasted
+read_password() {
+    local key
+    password=""
+    printf "Password: "
+    while IFS= read -r -s -n1 key && [ -n "$key" ]; do
+        case "$key" in
+            $'\x7f' | $'\b') [ -z "$password" ] || { password=${password%?}; printf '\b \b'; } ;;
+            [[:print:]]) password+=$key; printf '*' ;;
+        esac
+    done
+    echo "  (${#password} characters)"
+}
+
 echo "NordVPN service credentials, from your Nord Account under NordVPN, manual setup."
 read -r -p "Username: " user
-# nothing shows while pasting, so it is easy to paste twice. nordvpn's are 24 long
+# a password pasted twice is refused without saying why. nordvpn's are 24 long
 while true; do
-    read -r -s -p "Password (paste it once, nothing will show, then press Enter): " password
-    echo
+    read_password
     [ "${#password}" -eq 24 ] && break
-    read -r -p "That was ${#password} characters, and NordVPN's are normally 24. Try again? [Y/n] " again
+    read -r -p "NordVPN's are normally 24 characters. Try again? [Y/n] " again
     [[ "$again" =~ ^[Nn] ]] && break
 done
 [ -n "$user" ] && [ -n "$password" ] || { echo "Both are needed. Nothing was changed."; exit 1; }
