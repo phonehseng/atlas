@@ -1,8 +1,13 @@
 //! drawing on a window with direct2d: flat boxes, lines, pictures and text, in units that follow the screen's scaling
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::thread::JoinHandle;
 use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -78,10 +83,26 @@ pub struct Factories {
     smooth: IDWriteRenderingParams,
     /// the newest of windows' own fonts this pc has: for small text, for headings, for icons
     names: [&'static str; 3],
+    /// one for everything atlas draws
+    device: Rc<RefCell<Device>>,
+}
+
+enum Device {
+    Coming(JoinHandle<Result<ID3D11Device>>),
+    Here(ID3D11Device),
+    None,
+}
+
+/// waking the graphics driver takes longer than everything else before the first picture together, so it is asked for
+/// first and beside the rest
+pub struct HeadStart(JoinHandle<Result<ID3D11Device>>);
+
+pub fn head_start() -> HeadStart {
+    HeadStart(std::thread::spawn(any_device))
 }
 
 impl Factories {
-    pub fn new() -> Result<Self> {
+    pub fn new(start: HeadStart) -> Result<Self> {
         unsafe {
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let usual = write.CreateRenderingParams()?;
@@ -108,8 +129,20 @@ impl Factories {
                 newest(&["Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI"]),
                 newest(&["Segoe Fluent Icons", "Segoe MDL2 Assets"]),
             ];
-            Ok(Self { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, write, smooth, names })
+            Ok(Self { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, write, smooth, names, device: Rc::new(RefCell::new(Device::Coming(start.0))) })
         }
+    }
+
+    fn device(&self) -> Result<ID3D11Device> {
+        let mut kept = self.device.borrow_mut();
+        let device = match std::mem::replace(&mut *kept, Device::None) {
+            Device::Coming(thread) => thread.join().unwrap_or_else(|_| any_device())?,
+            // a new driver or a graphics card that was unplugged ends the old one
+            Device::Here(device) if unsafe { device.GetDeviceRemovedReason() }.is_ok() => device,
+            _ => any_device()?,
+        };
+        *kept = Device::Here(device.clone());
+        Ok(device)
     }
 }
 
@@ -124,8 +157,7 @@ struct Target {
 impl Target {
     fn new(factories: &Factories, window: HWND, size: (u32, u32)) -> Result<Self> {
         unsafe {
-            // a pc without a working graphics driver draws with the processor instead
-            let device = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
+            let device = factories.device()?;
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
             let look = DXGI_SWAP_CHAIN_DESC1 {
@@ -210,11 +242,18 @@ impl Target {
     }
 }
 
+/// a pc without a working graphics driver draws with the processor instead
+fn any_device() -> Result<ID3D11Device> {
+    device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))
+}
+
 fn device(kind: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
     let mut device = None;
+    // flat boxes and pictures don't need the driver's own row of threads
+    let how = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
     unsafe {
         D3D11CreateDevice(
-            None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None,
+            None, kind, HMODULE::default(), how, None, D3D11_SDK_VERSION, Some(&mut device), None, None,
         )?
     };
     device.ok_or_else(windows::core::Error::from_thread)

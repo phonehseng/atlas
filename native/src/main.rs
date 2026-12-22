@@ -77,6 +77,7 @@ fn main() -> Result<()> {
         show_open_window(&name);
         return Ok(());
     }
+    let graphics = gfx::head_start();
     log::start(&settings.folder);
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
@@ -121,7 +122,7 @@ fn main() -> Result<()> {
     let asks = discover::start(settings.folder.clone(), post.clone());
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
-    let factories = gfx::Factories::new()?;
+    let factories = gfx::Factories::new(graphics)?;
     let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, orders, saver, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };

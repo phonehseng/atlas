@@ -258,6 +258,9 @@ func chooseFields(c *Ctx) []Field {
 	return []Field{{Name: "parts", Type: "components", Default: strings.Join(CurrentParts(c.St), ",")}}
 }
 
+// ForAtlas is set when Atlas opened the wizard: the person has Atlas already and only misses what it downloads with.
+var ForAtlas bool
+
 // CurrentParts is what the page starts with: the saved choice, else Recommended plus anything installed.
 func CurrentParts(st *core.Stack) []string {
 	goos := runtime.GOOS
@@ -268,7 +271,11 @@ func CurrentParts(st *core.Stack) []string {
 		st2, _ := CloseParts(st.Parts, goos)
 		return st2
 	}
-	parts := Preset("recommended", goos)
+	preset := "recommended"
+	if ForAtlas {
+		preset = "minimal"
+	}
+	parts := Preset(preset, goos)
 	if st != nil {
 		for _, c := range ComponentsFor(goos) {
 			for _, s := range c.Steps {

@@ -305,7 +305,11 @@ fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let names = state.names.join(", ");
     let (words, names, change) = match state.on {
         None => ("One moment\u{2026}", String::new(), None),
-        Some(_) if names.is_empty() => ("There are no download programs on this PC that start with Windows.", String::new(), None),
+        Some(_) if names.is_empty() => (
+            "Atlas uses a few free programs to find and download things. The setup installs them and connects them for you.",
+            String::new(),
+            None,
+        ),
         Some(false) => (
             "The programs that find and download things start with Windows and always run. Atlas can open them only when you get something, \
              and close them when it is done. Your PC stays quicker, and other devices can't use them while they are closed.",
@@ -328,6 +332,9 @@ fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             button(app, canvas, left, y, DONE, "Only when needed", Do::OnlyWhenNeeded(true));
         }
         Some(false) => quiet_button(app, canvas, left - 16.0, y, "Start with Windows again", Do::OnlyWhenNeeded(false)),
+        None if state.on.is_some() => {
+            button(app, canvas, left, y - 18.0, ADD, "Set up", Do::SetUp);
+        }
         None => {}
     }
     canvas.text(&state.words, Rect::new(left, y + 58.0, wide, 60.0), font(15).wrap(), ALERT);
@@ -655,6 +662,11 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
                 quiet_button(app, canvas, left + 70.0, y + 12.0, "Continue without a VPN", Do::WithoutVpn);
             }
             return y + 64.0;
+        }
+        if stage == Stage::NotSetUp {
+            let width = button(app, canvas, left, y, ADD, "Set up", Do::SetUp);
+            quiet_button(app, canvas, left + width + 8.0, y, "Try again", Do::Get(title, seasons <= 1));
+            return y + 62.0;
         }
     }
     if seasons > 1 {

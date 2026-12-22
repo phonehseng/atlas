@@ -73,6 +73,8 @@ struct Tasks {
 
 /// why nothing can be downloaded now
 pub enum Trouble {
+    /// this pc has no download programs yet
+    Missing,
     /// the vpn with this name isn't connected
     /// and whether going without is a choice
     Vpn(String, bool),
@@ -153,7 +155,7 @@ impl Helpers {
     /// everything needed for downloading is on and answers. the error is a sentence for the person
     pub fn start(&mut self) -> Result<(), Trouble> {
         if !self.complete() {
-            return Err(Trouble::Other("The download programs aren't set up on this PC yet.".into()));
+            return Err(Trouble::Missing);
         }
         // before anything else: a search would leave from the home connection otherwise
         let connected = self.vpn.as_mut().is_none_or(Vpn::connect);

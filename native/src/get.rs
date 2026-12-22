@@ -62,6 +62,8 @@ pub enum Stage {
     Downloading(f32, Option<u64>),
     Adding,
     NotFound,
+    /// there is nothing on this pc to download with
+    NotSetUp,
     Failed(String),
     Done,
 }
@@ -88,6 +90,7 @@ impl Stage {
             }
             Self::Adding => "Adding it to your library\u{2026}".into(),
             Self::NotFound => "Couldn't find it right now. Try again another day.".into(),
+            Self::NotSetUp => "Atlas needs a few free programs to download things.".into(),
             Self::Failed(why) => why.clone(),
             Self::Done => "Ready to watch".into(),
         }
@@ -214,6 +217,7 @@ impl Getter {
     /// the list as it is after the change, and a sentence when there is something to say
     fn sources(&mut self, change: Change) -> Result<(Vec<Source>, String), String> {
         self.helpers().start().map_err(|why| match why {
+            Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
             Trouble::Vpn(name, _) => format!("Connect {name} first, then open this page again."),
             Trouble::Other(why) => why,
         })?;
@@ -240,12 +244,15 @@ impl Getter {
 
     fn helpers(&mut self) -> &mut Helpers {
         let (home, use_vpn) = (&self.home, self.use_vpn);
+        // they may have been set up since
+        self.helpers.take_if(|helpers| !helpers.complete());
         self.helpers.get_or_insert_with(|| Helpers::find(home, use_vpn))
     }
 
     fn switch_on(&mut self) {
         if let Err(why) = self.helpers().start() {
             let stage = match why {
+                Trouble::Missing => Stage::NotSetUp,
                 Trouble::Vpn(name, choice) => Stage::Vpn(name, choice),
                 Trouble::Other(why) => Stage::Failed(why),
             };

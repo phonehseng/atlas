@@ -83,6 +83,7 @@ pub enum Do {
     SaveSpace(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
+    SetUp,
     AddSource(String),
     RemoveSource(i64),
     /// true: write the sources to a file. false: read them from one
@@ -318,6 +319,7 @@ impl App {
                 self.settings.set("save_space", on.into());
                 self.save_space(true);
             }
+            Do::SetUp => set_up(),
             Do::WithoutVpn => {
                 self.settings.set("use_vpn", false.into());
                 let _ = self.orders.send(Order::WithoutVpn);
@@ -1233,7 +1235,11 @@ impl App {
                 }
                 self.hovered = None;
                 page::draw(self, &mut canvas);
-                if !canvas.end() {
+                let seen = canvas.end();
+                if fresh {
+                    crate::log::write(&format!("first picture {} ms after the start", crate::log::age()));
+                }
+                if !seen {
                     unsafe { SetTimer(Some(self.window), COVERED_TIMER, 200, None) };
                     self.moving = false; // nobody sees it move
                 }
@@ -1284,4 +1290,16 @@ fn set_place(window: HWND, order: HWND, place: Rect, scale: f32) {
     let (x, y) = (px(place.x), px(place.y));
     let (w, h) = (px(place.right()) - x, px(place.bottom()) - y);
     let _ = unsafe { SetWindowPos(window, Some(order), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+}
+
+/// opens the setup for the download programs, which comes with atlas
+fn set_up() {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let program = std::env::current_exe().unwrap_or_default().with_file_name("MediaStackSetup.exe");
+    let program = windows::core::HSTRING::from(program.as_path());
+    let started = unsafe { ShellExecuteW(None, windows::core::PCWSTR::null(), &program, windows::core::w!("--for-atlas"), None, SW_SHOWNORMAL) };
+    if started.0 as usize <= 32 {
+        crate::log::write("the setup for the download programs did not open");
+    }
 }

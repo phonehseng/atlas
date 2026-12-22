@@ -41,6 +41,7 @@ func main() {
 	token := flag.String("token", "", "use this access key for the setup page instead of a random one (for automation)")
 	version := flag.Bool("version", false, "print the version")
 	flag.BoolVar(&def.Update, "update", false, "open \"Update my stack\" (update the installed apps and files)")
+	flag.BoolVar(&steps.ForAtlas, "for-atlas", false, "started by Atlas: select only the parts it needs")
 	flag.Parse()
 	if *version {
 		fmt.Println("Media Stack Setup", assets.Version)
