@@ -1,6 +1,7 @@
 //! the person's vpn: finds which one they have, connects it before anything is downloaded and disconnects it afterwards.
 //! one that atlas can't switch is waited for instead. a connection the person made themselves is never ended
 use serde_json::Value;
+use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -8,13 +9,20 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_ALL_INTERFACES, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// how long a vpn may take to connect
 const PATIENCE: Duration = Duration::from_secs(45);
 /// a new connection needs a moment before programs find their way through it
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// atlas's own tunnel: its adapter and the task that opens it. only what is tied to that adapter goes through it, the rest
+/// of the pc keeps its own connection and its own lookups, which the vpn companies' programs don't manage
+pub const PRIVATE: &str = "Atlas VPN";
+const PRIVATE_TASK: &str = r"\Media Server\Atlas VPN";
+/// below the program files folder, there once the person has given their login
+const PRIVATE_LOGIN: &str = r"OpenVPN\atlas\login.txt";
 
 struct Known {
     name: &'static str,
@@ -69,6 +77,7 @@ struct Adapter {
     /// name and description in small letters
     words: String,
     up: bool,
+    address: Option<Ipv4Addr>,
 }
 
 impl Vpn {
@@ -80,6 +89,21 @@ impl Vpn {
         let adapters = adapters();
         let tied_words = tied.map(|tied| adapters.iter().find(|one| one.name == tied).map(|one| one.words.clone()).unwrap_or(tied.to_lowercase()));
         let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+        // the person's own choice of another vpn comes first, as long as it isn't one of those this replaces
+        let own = |tied: &str| tied != PRIVATE && !tied.eq_ignore_ascii_case("NordLynx");
+        if roots.iter().any(|root| root.join(PRIVATE_LOGIN).is_file()) && adapters.iter().any(|one| one.name == PRIVATE) && !tied.is_some_and(own) {
+            let task = |verb: &str| [verb, "/TN", PRIVATE_TASK].map(str::to_string).to_vec();
+            return Some(Self {
+                name: PRIVATE.into(),
+                program: Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\schtasks.exe")),
+                connect: vec![task("/Run")],
+                disconnect: task("/End"),
+                adapter: PRIVATE.to_lowercase(),
+                test: None,
+                ours: false,
+                tied: true,
+            });
+        }
         let installed = KNOWN.iter().filter_map(|known| Some((known, roots.iter().map(|root| root.join(known.program)).find(|path| path.is_file())?)));
         for (known, program) in installed {
             // with two of them installed, the one this setup is tied to counts
@@ -138,6 +162,11 @@ impl Vpn {
         adapters().into_iter().find(|one| one.up && one.words.contains(&self.adapter)).map(|one| one.name).filter(|_| self.test.is_none())
     }
 
+    /// atlas's own tunnel, which nothing uses unless it is told to
+    pub fn private(&self) -> bool {
+        self.name == PRIVATE
+    }
+
     /// true once it is really connected
     pub fn connect(&mut self) -> bool {
         if self.up() {
@@ -166,6 +195,11 @@ impl Vpn {
         }
         self.ours = false;
     }
+}
+
+/// where connections through atlas's own tunnel start, while it is open
+pub fn private_address() -> Option<Ipv4Addr> {
+    adapters().into_iter().find(|one| one.up && one.name == PRIVATE)?.address
 }
 
 /// some of these programs answer and end, others stay open as the vpn's own window, so nothing waits for them long
@@ -209,12 +243,15 @@ fn adapters() -> Vec<Adapter> {
             let (name, about) = unsafe { (adapter.FriendlyName.to_string().unwrap_or_default(), adapter.Description.to_string().unwrap_or_default()) };
             // without an address of its own nothing can go through it yet
             let mut address = adapter.FirstUnicastAddress;
-            let mut reachable = false;
+            let mut own = None;
             while let Some(one) = unsafe { address.as_ref() } {
-                reachable |= unsafe { one.Address.lpSockaddr.as_ref() }.is_some_and(|socket| socket.sa_family == AF_INET);
+                if let Some(socket) = unsafe { one.Address.lpSockaddr.as_ref() }.filter(|socket| socket.sa_family == AF_INET) {
+                    let socket = unsafe { &*(socket as *const _ as *const SOCKADDR_IN) };
+                    own = own.or(Some(Ipv4Addr::from(unsafe { socket.sin_addr.S_un.S_addr }.to_ne_bytes())));
+                }
                 address = one.Next;
             }
-            found.push(Adapter { words: format!("{name} {about}").to_lowercase(), name, up: adapter.OperStatus == IfOperStatusUp && reachable });
+            found.push(Adapter { words: format!("{name} {about}").to_lowercase(), name, up: adapter.OperStatus == IfOperStatusUp && own.is_some(), address: own });
             at = adapter.Next;
         }
         return found;

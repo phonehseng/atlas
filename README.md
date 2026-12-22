@@ -15,6 +15,8 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   or the intro, and a choice of how videos are sharpened. Subtitles stay on, or off, for everything once you choose.
 - **Downloads only when you ask.** Atlas opens the programs it needs, connects your VPN, and closes both again when it
   is done. It asks before it interrupts anything.
+- **Your resolution.** Pick Auto, 4K, 1080p or 720p under Get. Atlas remembers it for the next title.
+- **A queue.** When nobody has a title yet, Atlas keeps it and looks again by itself while it is open.
 - **Save space**, off until you turn it on: makes what you have watched smaller, at the same size on screen. The
   originals go to the Recycle Bin.
 
@@ -46,6 +48,12 @@ Only download what you are allowed to.
 
 NordVPN, Mullvad, Private Internet Access, ExpressVPN and Windscribe are connected and disconnected by Atlas. With any
 other VPN, Atlas waits until you connect it. A connection you made yourself is never ended.
+
+NordVPN's own app can slow down or reroute the whole PC. Atlas can use a private tunnel instead: only qBittorrent and
+Prowlarr's searches go through it, and everything else keeps its normal connection and name lookups. It needs
+[OpenVPN](https://openvpn.net/community-downloads/) and the files in `native/package/tunnel`. Run `install.ps1` once as
+administrator, then `login.ps1` with the service credentials from your Nord Account. If the tunnel is closed, downloads
+and searches stop; they never use the home connection.
 
 ## Build
 

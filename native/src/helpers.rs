@@ -2,7 +2,8 @@
 //! only what atlas started is ever closed; a program that was already running belongs to the person
 use crate::autostart::{self, Memory, State};
 use crate::http::Server;
-use crate::vpn::Vpn;
+use crate::relay;
+use crate::vpn::{self, Vpn};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::TcpStream;
@@ -164,6 +165,10 @@ impl Helpers {
             let (name, tied) = self.vpn.as_ref().map(|vpn| (vpn.name.clone(), vpn.tied)).unwrap_or_default();
             return Err(Trouble::Vpn(name, !tied));
         }
+        let private = self.vpn.as_ref().is_some_and(Vpn::private);
+        if private && !relay::start() {
+            return Err(Trouble::Other("Searches can't get to the VPN. Restart the PC and try again.".into()));
+        }
         let mut failed = None;
         for part in self.parts.iter_mut().filter(|part| !part.running()) {
             if let Some(file) = self.settings.as_ref().filter(|_| part.id == "qbittorrent") {
@@ -191,22 +196,57 @@ impl Helpers {
             std::thread::sleep(Duration::from_millis(500));
         }
         self.tie_downloads();
+        if let Err(why) = self.tie_searches(private) {
+            crate::log::write(&format!("prowlarr's connection: {why}"));
+            if private {
+                return Err(Trouble::Other("Searches couldn't be sent through the VPN.".into()));
+            }
+        }
         Ok(())
     }
 
     /// qbittorrent only talks through the vpn, so a dropped connection stops it instead of showing the home address.
-    /// a choice somebody already made there stays
+    /// a choice somebody already made there stays, unless atlas has a tunnel of its own
     fn tie_downloads(&self) {
         let (Some(adapter), Some(server)) = (self.vpn.as_ref().and_then(Vpn::adapter), self.server("qbittorrent")) else { return };
         let read = |path: &str| server.get(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
-        if read("/api/v2/app/preferences")["current_network_interface"] != "" {
+        let now = read("/api/v2/app/preferences");
+        // its own tunnel can come back with another address
+        let address = vpn::private_address().filter(|_| adapter == vpn::PRIVATE).map(|address| address.to_string());
+        let settled = match &address {
+            Some(address) => now["current_interface_name"] == adapter.as_str() && now["current_interface_address"] == address.as_str(),
+            None => now["current_network_interface"] != "",
+        };
+        if settled {
             return;
         }
         let offered = read("/api/v2/app/networkInterfaceList");
         if let Some(one) = offered.as_array().into_iter().flatten().find(|one| one["name"] == adapter.as_str()) {
-            let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter});
+            let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter, "current_interface_address": address.unwrap_or_default()});
             let _ = server.form("/api/v2/app/setPreferences", &format!("json={}", crate::http::escape(&wish.to_string())));
         }
+    }
+
+    /// prowlarr, and the helpers it hands its settings to, go through atlas's own tunnel. without one, only a setting that
+    /// atlas made is taken back
+    fn tie_searches(&self, private: bool) -> Result<(), String> {
+        let Some(server) = self.server("prowlarr") else { return Ok(()) };
+        let mut now: Value = serde_json::from_slice(&server.get("/api/v1/config/host")?).map_err(|why| why.to_string())?;
+        let ours = now["proxyEnabled"] == true && now["proxyHostname"] == "127.0.0.1" && now["proxyPort"] == relay::PORT;
+        if ours == private {
+            return Ok(());
+        }
+        now["proxyEnabled"] = private.into();
+        if private {
+            now["proxyType"] = "http".into();
+            now["proxyHostname"] = "127.0.0.1".into();
+            now["proxyPort"] = relay::PORT.into();
+            now["proxyUsername"] = "".into();
+            now["proxyPassword"] = "".into();
+            now["proxyBypassLocalAddresses"] = true.into(); // sonarr, radarr and its own helpers are on this pc
+        }
+        let path = format!("/api/v1/config/host/{}", now["id"].as_i64().unwrap_or(1));
+        server.call("PUT", &path, Some(&now.to_string())).map(|_| ())
     }
 
     /// something is still on its way in qbittorrent, also when it was not asked for here. sharing finished ones is not
@@ -613,5 +653,22 @@ mod tests {
         assert_eq!(data_folder(r#"-data="D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder(r#""-data=D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder("-nobrowser"), None);
+    }
+
+    /// needs a pc with the download programs and a vpn login, and starts them for real: cargo test real_tunnel -- --ignored
+    #[test]
+    #[ignore]
+    fn real_tunnel() {
+        let home = std::env::temp_dir().join("atlas-tunnel-test");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut helpers = Helpers::find(&home, true);
+        assert!(helpers.vpn.as_ref().is_some_and(Vpn::private));
+        let since = Instant::now();
+        let started = helpers.start().is_ok();
+        println!("started: {started}, after {:.1} s", since.elapsed().as_secs_f32());
+        let hold = std::env::var("ATLAS_HOLD").ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
+        std::thread::sleep(Duration::from_secs(hold)); // time to look at it from outside
+        helpers.stop();
+        assert!(started && helpers.unprotected());
     }
 }

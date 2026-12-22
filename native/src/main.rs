@@ -25,6 +25,7 @@ mod sources;
 mod space;
 mod taste;
 mod upscale;
+mod relay;
 mod vpn;
 
 use app::{App, Note, Post, WM_FOLDER, WM_NOTE, WM_TRACKS};

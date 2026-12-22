@@ -73,6 +73,9 @@ const GLOW_SEASON: u64 = 4 << 32;
 const GLOW_BUTTON: u64 = 5 << 32;
 const GLOW_SOURCE: u64 = 6 << 32;
 const GLOW_SETTING: u64 = 7 << 32;
+const GLOW_SIZE: u64 = 8 << 32;
+/// lines of the picture, and what people call that
+const SIZES: [(i64, &str); 4] = [(0, "Auto"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
@@ -707,11 +710,13 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
         if let Stage::Waiting(at, _) = stage {
             let hours = ((at - crate::library::now()) / 3600.0).round();
             let next = if hours < 1.0 { "within the hour".into() } else if hours < 2.0 { "in about an hour".into() } else { format!("in about {hours} hours") };
-            canvas.text(&format!("Looks again {next}, while Atlas is open."), Rect::new(left, y - 6.0, wide, 20.0), font(13), SOFT);
+            let size = app.wanted(title).map_or(0, |one| one.size);
+            let hint = if size > 0 { " Another resolution may be easier to find." } else { "" };
+            canvas.text(&format!("Looks again {next}, while Atlas is open.{hint}"), Rect::new(left, y - 6.0, wide, 20.0), font(13), SOFT);
             let all = app.wanted(title).is_none_or(|one| one.all);
             let width = button(app, canvas, left, y + 24.0, SEARCH, "Look now", Do::Get(title, all));
             quiet_button(app, canvas, left + width + 8.0, y + 24.0, "Stop looking", Do::Cancel(title));
-            return y + 86.0;
+            return sizes(app, canvas, left, y + 82.0, size);
         }
         if stage.busy() {
             let line = Rect::new(left, y, wide.min(420.0), 4.0);
@@ -736,7 +741,23 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
     } else {
         button(app, canvas, left, y, GET, "Get", Do::Get(title, true));
     }
-    y + 60.0
+    sizes(app, canvas, left, y + 58.0, app.size())
+}
+
+/// how sharp the download should be. the choice stays for the next title
+fn sizes(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, chosen: i64) -> f32 {
+    let mut x = left;
+    for (size, name) in SIZES {
+        let here = size == chosen;
+        let width = canvas.measure(name, font(13).bold(), 100.0).0 + 26.0;
+        let zone = Rect::new(x, y, width, 30.0);
+        let glow = app.glow(GLOW_SIZE + size as u64, zone.holds(app.mouse.0, app.mouse.1));
+        canvas.round(zone, 15.0, if here { RAISED } else { mix(BACK, PANEL, glow) });
+        canvas.text(name, Rect::new(x + 13.0, y + 6.0, width, 20.0), font(13).bold(), if here { TEXT } else { mix(SOFT, TEXT, glow) });
+        app.zones.push((zone, Do::Size(size)));
+        x += width + 6.0;
+    }
+    y + 48.0
 }
 
 fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f32 {

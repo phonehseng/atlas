@@ -44,8 +44,9 @@ fn idle() -> Duration {
 }
 
 pub enum Order {
-    /// a title, and for a show whether to get all of it or only the first season
-    Get(Item, bool),
+    /// a title, for a show whether to get all of it or only the first season, and how many lines the picture should have
+    /// (0: what the other titles have)
+    Get(Item, bool, i64),
     /// changed their mind
     Cancel(String),
     /// this person downloads without a vpn
@@ -102,6 +103,7 @@ impl Stage {
 
     pub fn words(&self) -> String {
         match self {
+            Self::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Atlas keeps trying.".into(),
             Self::Vpn(name, _) => format!("Connect {name} and this starts by itself."),
             Self::Starting => "Getting ready\u{2026}".into(),
             Self::Searching => "Looking for it\u{2026}".into(),
@@ -133,6 +135,8 @@ pub struct Wanted {
     pub item: Item,
     pub stage: Stage,
     pub all: bool,
+    /// the lines the picture should have; 0 leaves it to what the other titles have
+    pub size: i64,
     /// its number in sonarr or radarr; 0 until it is asked for
     number: i64,
     since: f64,
@@ -240,9 +244,9 @@ impl Getter {
     fn obey(&mut self, order: Order) {
         self.in_vain = false;
         match order {
-            Order::Get(item, all) => {
+            Order::Get(item, all, size) => {
                 self.wanted.retain(|one| one.item.id != item.id);
-                self.wanted.push(Wanted { item, stage: Stage::Starting, all, number: 0, since: now(), moved: now(), tries: 0, again: false });
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all, size, number: 0, since: now(), moved: now(), tries: 0, again: false });
                 self.tell();
                 self.switch_on();
             }
@@ -291,6 +295,7 @@ impl Getter {
     fn sources(&mut self, change: Change) -> Result<(Vec<Source>, String), String> {
         self.helpers().start().map_err(|why| match why {
             Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
+            Trouble::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Try again in a moment.".into(),
             Trouble::Vpn(name, _) => format!("Connect {name} first, then open this page again."),
             Trouble::Other(why) => why,
         })?;
@@ -471,6 +476,7 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
             // one it already has only looks for what is asked for now
             watch_seasons(server, number, wanted.all)?;
         }
+        change_size(server, word, number, wanted)?;
         let command = if film { json!({"name": "MoviesSearch", "movieIds": [number]}) } else { json!({"name": "SeriesSearch", "seriesId": number}) };
         send(server, "/api/v3/command", &command)?;
         return Ok(number);
@@ -479,7 +485,7 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
     let profiles = read(server, "/api/v3/qualityprofile")?;
     let folders = read(server, "/api/v3/rootfolder")?;
     let (profile, folder) = usual(&others, &profiles, &folders, wanted.item.anime).ok_or("it has no folder or quality yet")?;
-    title["qualityProfileId"] = profile.into();
+    title["qualityProfileId"] = if wanted.size > 0 { sized(server, &profiles, profile, wanted.size)? } else { profile }.into();
     title["rootFolderPath"] = folder.into();
     title["monitored"] = true.into();
     if film {
@@ -540,17 +546,90 @@ fn watch_seasons(server: &Server, number: i64, all: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// what the choices of atlas are called in sonarr and radarr
+const SIZED: &str = "Atlas ";
+
+/// a title that is already known there gets the resolution that is asked for now
+fn change_size(server: &Server, word: &str, number: i64, wanted: &Wanted) -> Result<(), String> {
+    let path = format!("/api/v3/{word}/{number}");
+    let mut title = read(server, &path)?;
+    let profiles = read(server, "/api/v3/qualityprofile")?;
+    let now = title["qualityProfileId"].as_i64().unwrap_or(0);
+    let chosen = profiles.as_array().into_iter().flatten().any(|one| one["id"] == now && is_sized(one));
+    if wanted.size == 0 && !chosen {
+        return Ok(()); // set by the person, or never changed
+    }
+    let others = read(server, &format!("/api/v3/{word}"))?;
+    let folders = read(server, "/api/v3/rootfolder")?;
+    let (usual, _) = usual(&others, &profiles, &folders, wanted.item.anime).ok_or("it has no folder or quality yet")?;
+    let wish = if wanted.size > 0 { sized(server, &profiles, usual, wanted.size)? } else { usual };
+    if wish != now {
+        title["qualityProfileId"] = wish.into();
+        server.call("PUT", &path, Some(&title.to_string()))?;
+    }
+    Ok(())
+}
+
+fn is_sized(profile: &Value) -> bool {
+    profile["name"].as_str().is_some_and(|name| name.starts_with(SIZED))
+}
+
+/// the number of the profile that only takes this resolution. it is made the first time somebody asks for it
+fn sized(server: &Server, profiles: &Value, usual: i64, size: i64) -> Result<i64, String> {
+    let name = format!("{SIZED}{size}p");
+    let list = || profiles.as_array().into_iter().flatten();
+    if let Some(number) = list().find(|one| one["name"] == name.as_str()).and_then(|one| one["id"].as_i64()) {
+        return Ok(number);
+    }
+    // the usual one knows what this person wants to avoid
+    let made = match list().find(|one| one["id"] == usual).and_then(|one| only(one, size, &name)) {
+        Some(made) => made,
+        None => only(&read(server, "/api/v3/qualityprofile/schema")?, size, &name).ok_or("this resolution is not known there")?,
+    };
+    send(server, "/api/v3/qualityprofile", &made)?["id"].as_i64().ok_or("the resolution was not accepted".into())
+}
+
+/// a profile like this one, but with a single resolution. None when it has nothing for it.
+/// exact copies of discs are left out, they are several times as large and look the same on nearly every screen
+fn only(like: &Value, size: i64, name: &str) -> Option<Value> {
+    fn fits(quality: &Value, size: i64) -> bool {
+        let name = quality["name"].as_str().unwrap_or_default().to_lowercase();
+        quality["resolution"] == size && !["remux", "br-disk", "raw"].iter().any(|part| name.contains(part))
+    }
+    let mut made = like.clone();
+    let mut best = None;
+    for one in made["items"].as_array_mut()? {
+        let group = one["items"].as_array().is_some_and(|inside| !inside.is_empty());
+        let good = if group { one["items"].as_array()?.iter().all(|inside| fits(&inside["quality"], size)) } else { fits(&one["quality"], size) };
+        one["allowed"] = good.into();
+        for inside in one["items"].as_array_mut().into_iter().flatten() {
+            inside["allowed"] = good.into();
+        }
+        if good {
+            best = Some(if group { one["id"].clone() } else { one["quality"]["id"].clone() }); // the list goes from worst to best
+        }
+    }
+    made["cutoff"] = best?;
+    made["name"] = name.into();
+    made["upgradeAllowed"] = false.into(); // got once is got
+    made.as_object_mut()?.remove("id");
+    Some(made)
+}
+
 /// the quality and folder most titles of this kind have; for the very first title, a sensible one
 fn usual(others: &Value, profiles: &Value, folders: &Value, anime: bool) -> Option<(i64, String)> {
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let is_anime = |text: &Value| text.as_str().unwrap_or_default().to_lowercase().contains("anime");
     let alike: Vec<Value> = list(others).into_iter().filter(|one| (one["seriesType"] == "anime" || is_anime(&one["rootFolderPath"]) || is_anime(&one["path"])) == anime).collect();
     let mut counts: HashMap<i64, usize> = HashMap::new();
-    for id in alike.iter().filter_map(|one| one["qualityProfileId"].as_i64()) {
+    let mut profiles = list(profiles);
+    // one title in another resolution says nothing about the next
+    let chosen: Vec<i64> = profiles.iter().filter(|one| is_sized(one)).filter_map(|one| one["id"].as_i64()).collect();
+    profiles.retain(|one| !is_sized(one));
+    for id in alike.iter().filter_map(|one| one["qualityProfileId"].as_i64()).filter(|id| !chosen.contains(id)) {
         *counts.entry(id).or_default() += 1;
     }
     let most = counts.into_iter().max_by_key(|(id, count)| (*count, -id)).map(|(id, _)| id);
-    let profiles = list(profiles);
     let named = |part: &str| profiles.iter().find(|one| one["name"].as_str().unwrap_or_default().contains(part));
     let profile = most.or_else(|| named("1080p").or(profiles.first())?["id"].as_i64())?;
     let folders = list(folders);
@@ -616,7 +695,7 @@ fn seconds(text: &str) -> Option<u64> {
 
 fn to_file(one: &Wanted) -> Value {
     json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
-           "art": one.item.art, "overview": one.item.overview, "all": one.all, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
+           "art": one.item.art, "overview": one.item.overview, "all": one.all, "size": one.size, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
            "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None }})
 }
 
@@ -642,6 +721,7 @@ fn from_file(kept: &Value) -> Option<Wanted> {
         item,
         stage: next.map_or(Stage::Starting, |at| Stage::Waiting(at, Why::Nowhere)),
         all: kept["all"] == true,
+        size: kept["size"].as_i64().unwrap_or(0),
         number: kept["number"].as_i64().unwrap_or(0),
         since: now(),
         moved: now(),
@@ -677,6 +757,47 @@ mod tests {
         let (a, b) = (json!({"size": 100, "sizeleft": 0}), json!({"size": 300, "sizeleft": 200, "timeleft": "00:02:00"}));
         assert_eq!(progress(&[&a, &b]), Stage::Downloading(0.5, Some(120)));
         assert_eq!(progress(&[&a]), Stage::Adding);
+    }
+
+    #[test]
+    fn makes_a_profile_for_one_resolution() {
+        let quality = |id: i64, name: &str, size: i64| json!({"quality": {"id": id, "name": name, "resolution": size}, "items": [], "allowed": true});
+        let like = json!({"id": 10, "name": "Mine", "cutoff": 31, "upgradeAllowed": true, "minFormatScore": -5000, "items": [
+            quality(4, "HDTV-720p", 720),
+            {"id": 1001, "name": "1080p", "allowed": true, "items": [quality(3, "WEBDL-1080p", 1080), quality(7, "Bluray-1080p", 1080)]},
+            quality(30, "Remux-1080p", 1080), quality(19, "Bluray-2160p", 2160), quality(31, "Remux-2160p", 2160)]});
+        let made = only(&like, 1080, "Atlas 1080p").unwrap();
+        let on: Vec<bool> = made["items"].as_array().unwrap().iter().map(|one| one["allowed"] == true).collect();
+        assert_eq!(on, [false, true, false, false, false]);
+        assert!(made["cutoff"] == 1001 && made["upgradeAllowed"] == false && made["minFormatScore"] == -5000 && made["id"].is_null());
+        assert_eq!(only(&like, 2160, "x").unwrap()["cutoff"], 19);
+        assert!(only(&like, 480, "x").is_none());
+    }
+
+    /// needs radarr and sonarr running, and leaves them as they were: cargo test real_profiles -- --ignored
+    #[test]
+    #[ignore]
+    fn real_profiles() {
+        let helpers = Helpers::find(&std::env::temp_dir(), true);
+        for id in ["radarr", "sonarr"] {
+            let server = helpers.server(id).unwrap();
+            let before = read(server, "/api/v3/qualityprofile").unwrap();
+            for size in [2160, 1080, 720] {
+                let number = sized(server, &before, before[0]["id"].as_i64().unwrap(), size).unwrap();
+                let made = read(server, &format!("/api/v3/qualityprofile/{number}")).unwrap();
+                println!("{id} {} {number}", made["name"]);
+                if !before.as_array().unwrap().iter().any(|one| one["id"] == number) {
+                    server.call("DELETE", &format!("/api/v3/qualityprofile/{number}"), None).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_resolution_does_not_become_the_usual_one() {
+        let others = json!([{"qualityProfileId": 9, "path": "D:\\TV\\A"}, {"qualityProfileId": 9, "path": "D:\\TV\\B"}, {"qualityProfileId": 7, "path": "D:\\TV\\C"}]);
+        let profiles = json!([{"id": 7, "name": "Mine"}, {"id": 9, "name": "Atlas 2160p"}]);
+        assert_eq!(usual(&others, &profiles, &json!([{"path": "D:\\TV"}]), false), Some((7, "D:\\TV".into())));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::autostart;
 use crate::discover::Ask;
 use crate::fill::Keeper;
 use crate::frames::{self, Frame, Spot};
-use crate::get::{Change, Order, Wanted};
+use crate::get::{Change, Order, Stage, Wanted};
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::menu::{Entry, Pick};
@@ -101,6 +101,8 @@ pub enum Do {
     /// download a title; for a show, all of it or only the first season
     Get(usize, bool),
     Cancel(usize),
+    /// the lines the picture of the next download should have, 0 for the usual
+    Size(i64),
     SaveSpace(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
@@ -373,7 +375,16 @@ impl App {
             }
             Do::Video => self.click_video(),
             Do::Get(title, all) => {
-                let _ = self.orders.send(Order::Get(self.library.items[title].clone(), all));
+                let _ = self.orders.send(Order::Get(self.library.items[title].clone(), all, self.size()));
+            }
+            Do::Size(size) => {
+                self.settings.set("download_size", size.into());
+                // one that nobody had is looked for right away in the other resolution
+                if let View::Title(title) = self.view
+                    && let Some(all) = self.wanted(title).filter(|one| matches!(one.stage, Stage::Waiting(..)) && one.size != size).map(|one| one.all)
+                {
+                    self.act(Do::Get(title, all));
+                }
             }
             Do::Cancel(title) => {
                 let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
@@ -425,6 +436,11 @@ impl App {
     }
 
     /// how far a title is on its way here
+    /// the resolution chosen last, which stays for the next title
+    pub fn size(&self) -> i64 {
+        self.settings.number("download_size", 0.0) as i64
+    }
+
     pub fn wanted(&self, title: usize) -> Option<&Wanted> {
         self.getting.iter().find(|one| one.item.id == self.library.items[title].id)
     }

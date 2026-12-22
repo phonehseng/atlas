@@ -10,6 +10,7 @@ libloading = "0.9"
 regex-lite = "0.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+socket2 = "0.6"
 windows-numerics = "0.3"
 
 [dependencies.windows]
