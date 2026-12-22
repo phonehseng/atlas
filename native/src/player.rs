@@ -58,12 +58,13 @@ pub struct Player {
     /// the person made it big again during these credits, so leave it
     leave_big: bool,
     saved: Instant,
+    /// it was looked at whether this video can be heard
+    heard: bool,
 }
 
 impl Player {
     pub fn start(host: isize, settings: &Settings, on_event: impl Fn(Event) + Send + 'static) -> Result<Self, String> {
         let language = settings.text("sub_lang");
-        let device = settings.text("audio_device");
         let volume = settings.number("base_volume", 80.0);
         let size = settings.number("sub_size", 1.0);
         let options: Vec<(&str, String)> = [
@@ -96,7 +97,9 @@ impl Player {
             // enough to ride out a busy disk without holding a film in memory
             ("demuxer-max-bytes", "150MiB".into()),
             ("demuxer-max-back-bytes", "50MiB".into()),
-            ("audio-device", if device.is_empty() { "auto".into() } else { device }),
+            // the sound follows windows, also when headphones come or go. atlas 1.x kept one device by its number, and once
+            // that was gone nothing was heard and nothing said why
+            ("audio-device", "auto".into()),
             ("volume", volume.to_string()),
             ("ao", if std::env::var_os("ATLAS_SILENT").is_some() { "null" } else { "" }.into()),
         ]
@@ -124,6 +127,7 @@ impl Player {
             in_credits: false,
             leave_big: false,
             saved: Instant::now(),
+            heard: false,
         })
     }
 
@@ -150,6 +154,7 @@ impl Player {
             self.mpv.command(&["seek", &start.to_string(), "absolute+exact"]);
         } else {
             self.showing = false;
+            self.heard = false;
             self.position = start;
             self.duration = title.runtime;
             // the last file's track numbers mean something else in this one
@@ -235,6 +240,11 @@ impl Player {
         }
         if self.saved.elapsed() >= SAVE_EVERY && !self.paused {
             self.save(library);
+            if !std::mem::replace(&mut self.heard, true) {
+                let output = self.mpv.get("current-ao").unwrap_or_default();
+                let track = self.mpv.get("aid").unwrap_or_default();
+                crate::log::write(&format!("sound track {track} through {}", if output.is_empty() { "nothing" } else { &output }));
+            }
         }
         let then = picture(self.credits, before, position, self.in_credits, self.leave_big);
         match then {
@@ -313,7 +323,7 @@ impl Player {
     /// what the player itself says, for tests
     #[cfg(debug_assertions)]
     pub fn facts(&self) -> String {
-        let names = ["time-pos", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders"];
+        let names = ["time-pos", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders", "current-ao", "audio-device"];
         let facts = names.map(|name| format!("{name}={}", self.mpv.get(name).unwrap_or_default().chars().take(60).collect::<String>()));
         format!("player {}", facts.join(" | "))
     }
