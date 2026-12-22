@@ -1,0 +1,271 @@
+//! atlas for windows: opens the one window, loads the library behind it and passes on what windows reports
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod app;
+mod art;
+mod credits;
+mod gfx;
+mod http;
+mod library;
+mod log;
+mod mpv;
+mod page;
+mod player;
+mod settings;
+mod taste;
+
+use app::{App, Note, Post, WM_NOTE, WM_TRACKS};
+use std::cell::RefCell;
+use std::sync::mpsc::channel;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ValidateRect};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+const MAIN: PCWSTR = w!("AtlasWindow");
+const HOST: PCWSTR = w!("AtlasVideo");
+const BAR: PCWSTR = w!("AtlasControls");
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// None while the app is busy: windows sends some messages from inside a call the app itself just made
+fn with_app<T>(work: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(work))
+}
+
+fn main() -> Result<()> {
+    let settings = settings::Settings::load();
+    // a second start brings the open window forward; a test with its own folder is a different atlas
+    let name = HSTRING::from(format!("Atlas {}", settings.folder.display()).replace('\\', "/"));
+    let _only = unsafe { CreateMutexW(None, false, &name)? };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        show_open_window(&name);
+        return Ok(());
+    }
+    log::start(&settings.folder);
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
+    let module: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+    let arrow = unsafe { LoadCursorW(None, IDC_ARROW)? };
+    for (class, handler) in [(MAIN, main_window as WndProc), (HOST, video_window), (BAR, bar_window)] {
+        let class = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(handler),
+            hInstance: module,
+            hCursor: arrow,
+            hbrBackground: if class == HOST { HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0) } else { HBRUSH::default() },
+            lpszClassName: class,
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&class) };
+    }
+    let make = |class, title: &HSTRING, style, size: (i32, i32), parent| unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0), class, title, style, CW_USEDEFAULT, CW_USEDEFAULT, size.0, size.1, parent, None, Some(module), None,
+        )
+    };
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let size = ((1280.0 * scale) as i32, (820.0 * scale) as i32);
+    let window = make(MAIN, &HSTRING::from("Atlas"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, size, None)?;
+    let host = make(HOST, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, (0, 0), Some(window))?;
+    let bar = make(BAR, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
+    // how a second start finds this window
+    unsafe { SetPropW(window, &name, Some(HANDLE(window.0)))? };
+
+    let (sender, notes) = channel();
+    let post = Post::new(sender, window);
+    let server = http::Server { address: settings.text("server"), token: settings.secret("token") };
+    let art = {
+        let post = post.clone();
+        art::Art::start(settings.folder.clone(), server, move |pixels| post.send(Note::Art(pixels)))
+    };
+    {
+        let (post, folder) = (post.clone(), settings.folder.clone());
+        std::thread::spawn(move || {
+            let library = library::Library::open(&folder).unwrap_or_else(|error| {
+                log::write(&format!("the library didn't open: {error}"));
+                library::Library::default()
+            });
+            post.send(Note::Library(library));
+        });
+    }
+    let factories = gfx::Factories::new()?;
+    let app = App::new(window, host, bar, &factories, settings, art, post, notes);
+    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
+
+    let mut message = MSG::default();
+    loop {
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if message.message == WM_QUIT {
+                log::write("closed");
+                // everything is saved by now; taking the graphics apart piece by piece would only take time
+                std::process::exit(0);
+            }
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        if with_app(App::tick).unwrap_or(false) {
+            let _ = unsafe { DwmFlush() }; // the next frame when the screen is ready for it
+        } else {
+            let _ = unsafe { WaitMessage() }; // nothing moves: no work at all until something happens
+        }
+    }
+}
+
+fn show_open_window(name: &HSTRING) {
+    let mut window = HWND::default();
+    while let Ok(found) = unsafe { FindWindowExW(None, Some(window), MAIN, PCWSTR::null()) } {
+        window = found;
+        if unsafe { GetPropW(window, name) }.0 as isize == window.0 as isize {
+            unsafe {
+                if IsIconic(window).as_bool() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(window);
+            }
+            return;
+        }
+    }
+}
+
+type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+fn point(lparam: LPARAM) -> (i32, i32) {
+    (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32)
+}
+
+extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let (x, y) = point(lparam);
+    let done = match message {
+        WM_NOTE => with_app(App::read_notes),
+        WM_TRACKS => Some(track_menu(window)),
+        #[cfg(debug_assertions)]
+        app::WM_SAVE_FRAME => with_app(App::save_frame),
+        WM_PAINT => with_app(|app| {
+            let _ = unsafe { ValidateRect(Some(window), None) };
+            app.draw();
+        }),
+        WM_ERASEBKGND => return LRESULT(1), // everything is painted anyway, erasing first would flicker
+        WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => with_app(App::resized),
+        WM_GETMINMAXINFO => {
+            let scale = unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0;
+            let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            limits.ptMinTrackSize = POINT { x: (860.0 * scale) as i32, y: (560.0 * scale) as i32 };
+            Some(())
+        }
+        WM_MOUSEMOVE => {
+            let mut leave = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: window,
+                dwHoverTime: 0,
+            };
+            let _ = unsafe { TrackMouseEvent(&mut leave) };
+            with_app(|app| app.mouse_moved(x, y))
+        }
+        WM_MOUSELEAVE => with_app(App::mouse_left),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.click(x, y)),
+        WM_XBUTTONUP if (wparam.0 >> 16) as u16 == XBUTTON1 => with_app(App::go_back),
+        WM_MOUSEWHEEL => with_app(|app| app.wheel((wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32)),
+        WM_KEYDOWN => with_app(|app| app.key(VIRTUAL_KEY(wparam.0 as u16))),
+        WM_CHAR => char::from_u32(wparam.0 as u32).and_then(|letter| with_app(|app| app.typed(letter))),
+        WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
+            let over = with_app(|app| app.under_mouse().is_some()).unwrap_or(false);
+            let shape = unsafe { LoadCursorW(None, if over { IDC_HAND } else { IDC_ARROW }) };
+            unsafe { SetCursor(shape.ok()) };
+            return LRESULT(1);
+        }
+        WM_TIMER => with_app(|app| match wparam.0 {
+            app::CLIP_TIMER => app.start_clip(),
+            app::HIDE_TIMER => app.maybe_hide_controls(),
+            _ => app.maybe_uncovered(),
+        }),
+        WM_CLOSE => {
+            with_app(App::stop); // remembers the place before anything is torn down
+            let _ = unsafe { DestroyWindow(window) };
+            Some(())
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            Some(())
+        }
+        _ => None,
+    };
+    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+extern "system" fn video_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let (x, y) = point(lparam);
+    let done = match message {
+        WM_MOUSEMOVE => with_app(|app| app.mouse_over_video(x, y)),
+        WM_LBUTTONDOWN => with_app(App::click_host),
+        WM_LBUTTONDBLCLK => with_app(App::double_click_host),
+        WM_SETCURSOR => {
+            if with_app(|app| app.hides_cursor()).unwrap_or(false) {
+                unsafe { SetCursor(None) };
+                return LRESULT(1);
+            }
+            None
+        }
+        _ => None,
+    };
+    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let (x, y) = point(lparam);
+    let done = match message {
+        WM_PAINT => {
+            let _ = unsafe { ValidateRect(Some(window), None) };
+            with_app(App::draw_bar)
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.press_bar(x, y)),
+        WM_MOUSEMOVE => with_app(|app| app.move_on_bar(x, y)),
+        WM_LBUTTONUP => with_app(App::release_bar),
+        _ => None,
+    };
+    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+/// windows' own menu with the sound and subtitle tracks; it runs a message loop, so the app isn't held meanwhile
+fn track_menu(window: HWND) {
+    let Some(tracks) = with_app(|app| app.player.as_ref().map(|p| p.tracks())).flatten() else { return };
+    let subtitles_off = !tracks.iter().any(|(kind, _, _, chosen)| kind == "sub" && *chosen);
+    let mut choices: Vec<(String, String, String, bool)> = vec![("sub".into(), "no".into(), "No subtitles".into(), subtitles_off)];
+    choices.extend(tracks.iter().filter(|t| t.0 == "sub").cloned());
+    let subtitles = choices.len();
+    choices.extend(tracks.iter().filter(|t| t.0 == "audio").cloned());
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (n, (_, _, name, chosen)) in choices.iter().enumerate() {
+            if n == subtitles {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Sound"));
+            }
+            let mark = if *chosen { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(menu, MF_STRING | mark, n + 1, &HSTRING::from(name.replace('&', "&&")));
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, at.x, at.y, None, window, None).0;
+        let _ = DestroyMenu(menu);
+        if let Some((kind, id, _, _)) = (picked as usize).checked_sub(1).and_then(|n| choices.get(n)) {
+            with_app(|app| {
+                if let Some(player) = &app.player {
+                    player.choose_track(kind, id);
+                }
+            });
+        }
+    }
+}

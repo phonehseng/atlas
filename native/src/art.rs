@@ -1,0 +1,175 @@
+//! pictures for the library: read from disk or fetched from jellyfin once, decoded away from the window's thread
+use crate::http;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+
+/// pictures kept ready; a screenful is about thirty
+const KEEP: usize = 90;
+/// only the latest wishes count: scrolling fast past a row shouldn't load it
+const QUEUE: usize = 48;
+
+pub struct Pixels {
+    pub url: String,
+    pub size: Option<(u32, u32, Vec<u8>)>,
+}
+
+pub struct Shown {
+    pub picture: ID2D1Bitmap,
+    pub since: Instant,
+    used: u64,
+}
+
+type Queue = Arc<(Mutex<Vec<(String, u32)>>, Condvar)>;
+
+pub struct Art {
+    ready: HashMap<String, Shown>,
+    asked: HashSet<String>,
+    missing: HashSet<String>,
+    queue: Queue,
+    clock: u64,
+}
+
+impl Art {
+    pub fn start(folder: PathBuf, server: http::Server, deliver: impl Fn(Pixels) + Send + Sync + 'static) -> Self {
+        let queue: Queue = Queue::default();
+        let own = folder.join("art");
+        let _ = std::fs::create_dir_all(&own);
+        let old = Arc::new(earlier_pictures(&folder.join("cache").join("images")));
+        let deliver = Arc::new(deliver);
+        for _ in 0..2 {
+            let (queue, own, old, deliver, server) = (queue.clone(), own.clone(), old.clone(), deliver.clone(), server.clone());
+            std::thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                loop {
+                    let (url, width) = {
+                        let mut wishes = queue.0.lock().unwrap();
+                        loop {
+                            match wishes.pop() {
+                                Some(wish) => break wish,
+                                None => wishes = queue.1.wait(wishes).unwrap(),
+                            }
+                        }
+                    };
+                    let size = load(&url, &own, &old, &server).and_then(|bytes| decode(&bytes, width).ok());
+                    deliver(Pixels { url, size });
+                }
+            });
+        }
+        Self { ready: HashMap::new(), asked: HashSet::new(), missing: HashSet::new(), queue, clock: 0 }
+    }
+
+    /// the picture if it's ready; otherwise it's on its way
+    pub fn get(&mut self, url: &str, width: u32) -> Option<&Shown> {
+        self.clock += 1;
+        if url.is_empty() || self.missing.contains(url) {
+            return None;
+        }
+        if !self.ready.contains_key(url) {
+            if self.asked.insert(url.to_string()) {
+                let mut wishes = self.queue.0.lock().unwrap();
+                if wishes.len() >= QUEUE {
+                    let dropped = wishes.remove(0);
+                    self.asked.remove(&dropped.0);
+                }
+                wishes.push((url.to_string(), width));
+                self.queue.1.notify_one();
+            }
+            return None;
+        }
+        let shown = self.ready.get_mut(url)?;
+        shown.used = self.clock;
+        Some(shown)
+    }
+
+    pub fn arrived(&mut self, url: String, picture: Option<ID2D1Bitmap>) {
+        self.asked.remove(&url);
+        let Some(picture) = picture else {
+            self.missing.insert(url);
+            return;
+        };
+        if self.ready.len() >= KEEP
+            && let Some(oldest) = self.ready.iter().min_by_key(|(_, shown)| shown.used).map(|(url, _)| url.clone())
+        {
+            self.ready.remove(&oldest);
+        }
+        self.ready.insert(url, Shown { picture, since: Instant::now(), used: self.clock });
+    }
+
+    /// after the graphics driver restarts nothing drawn before is valid
+    pub fn forget(&mut self) {
+        self.ready.clear();
+        self.missing.clear();
+    }
+}
+
+/// "/img/Items/<id>/Images/<kind>?<size>" as the library stores it -> (id, kind, size)
+fn split(url: &str) -> Option<(&str, &str, &str)> {
+    let (id, rest) = url.strip_prefix("/img/Items/")?.split_once("/Images/")?;
+    let (kind, size) = rest.split_once('?').unwrap_or((rest, ""));
+    Some((id, kind, size))
+}
+
+/// what atlas 1.x already downloaded, by "<id>_<kind>"; it kept several sizes, the largest is the best one
+fn earlier_pictures(folder: &PathBuf) -> HashMap<String, PathBuf> {
+    let mut best: HashMap<String, (u64, PathBuf)> = HashMap::new();
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if let Some((key, _)) = name.rsplit_once('_')
+            && best.get(key).is_none_or(|(largest, _)| bytes > *largest)
+        {
+            best.insert(key.to_string(), (bytes, file.path()));
+        }
+    }
+    best.into_iter().map(|(key, (_, path))| (key, path)).collect()
+}
+
+fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http::Server) -> Option<Vec<u8>> {
+    let (id, kind, size) = split(url)?;
+    let key = format!("{id}_{kind}");
+    let file = own.join(format!("{key}.img"));
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Some(bytes);
+    }
+    if let Some(bytes) = old.get(&key).and_then(|path| std::fs::read(path).ok()) {
+        return Some(bytes);
+    }
+    let bytes = server.get(&format!("/Items/{id}/Images/{kind}?{size}")).ok()?;
+    let _ = std::fs::write(&file, &bytes);
+    Some(bytes)
+}
+
+fn decode(bytes: &[u8], width: u32) -> windows::core::Result<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let target_w = width.min(w).max(1);
+        let target_h = (h as u64 * target_w as u64 / w.max(1) as u64).max(1) as u32;
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, target_w, target_h, WICBitmapInterpolationModeFant)?;
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut pixels = vec![0; (target_w * target_h * 4) as usize];
+        converter.CopyPixels(std::ptr::null(), target_w * 4, &mut pixels)?;
+        Ok((target_w, target_h, pixels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn picture_addresses() {
+        assert_eq!(super::split("/img/Items/abc/Images/Thumb?fillWidth=640"), Some(("abc", "Thumb", "fillWidth=640")));
+        assert_eq!(super::split("/img/tmdb/w500/x.jpg"), None);
+    }
+}

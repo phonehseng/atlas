@@ -1,0 +1,736 @@
+//! the window's state and what clicks, keys and the video do to it
+use crate::art::{Art, Pixels};
+use crate::gfx::{Canvas, Factories, Rect};
+use crate::library::{Kind, Library, Shelf};
+use crate::mpv::Event;
+use crate::page;
+use crate::player::{Mode, Player, Then};
+use crate::settings::Settings;
+use crate::taste::Taste;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// something waits in the channel
+pub const WM_NOTE: u32 = WM_APP + 1;
+/// open the menu with sound and subtitle tracks (a menu runs its own message loop, so it can't open mid-click)
+pub const WM_TRACKS: u32 = WM_APP + 2;
+/// tests ask for a picture of the page
+#[cfg(debug_assertions)]
+pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
+pub const CLIP_TIMER: usize = 1;
+pub const HIDE_TIMER: usize = 2;
+/// runs only while another window covers this one
+pub const COVERED_TIMER: usize = 3;
+const CLIP_DELAY: u32 = 600;
+const CONTROLS_STAY: Duration = Duration::from_millis(2500);
+const SLIDE: f32 = 0.28;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Home,
+    Shelf(Shelf),
+    Search,
+    Title(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Go(View),
+    Search,
+    Open(usize),
+    /// an item, and whether to ignore where it was left
+    Play(usize, bool),
+    Season(i64),
+    Video,
+}
+
+pub enum Note {
+    Library(Library),
+    Art(Pixels),
+    /// numbered by player, so the last words of a closed one are ignored
+    Video(u32, Event),
+}
+
+/// lets other threads leave a note and wake the window
+#[derive(Clone)]
+pub struct Post {
+    sender: Sender<Note>,
+    window: isize,
+}
+
+impl Post {
+    pub fn new(sender: Sender<Note>, window: HWND) -> Self {
+        Self { sender, window: window.0 as isize }
+    }
+    pub fn send(&self, note: Note) {
+        if self.sender.send(note).is_ok() {
+            let _ = unsafe { PostMessageW(Some(HWND(self.window as *mut _)), WM_NOTE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+struct Slide {
+    from: Rect,
+    since: Instant,
+}
+
+pub struct App {
+    pub window: HWND,
+    pub host: HWND,
+    pub bar: HWND,
+    canvas: Option<Canvas>,
+    bar_canvas: Option<Canvas>,
+    pub settings: Settings,
+    pub library: Library,
+    pub loaded: bool,
+    pub taste: Taste,
+    pub art: Art,
+    pub player: Option<Player>,
+    player_number: u32,
+    post: Post,
+    notes: Receiver<Note>,
+    pub view: View,
+    back: Vec<(View, f32)>,
+    /// the film or episode a watch page is about
+    pub current: usize,
+    pub season: i64,
+    pub query: String,
+    pub notice: String,
+    pub scroll: f32,
+    scroll_to: f32,
+    pub deepest: f32,
+    pub zones: Vec<(Rect, Do)>,
+    pub mouse: (f32, f32),
+    pub dragging: Option<f32>,
+    pub dirty: bool,
+    /// something drawn is still fading or sliding
+    pub moving: bool,
+    pub full: bool,
+    windowed: WINDOWPLACEMENT,
+    video: Rect,
+    slide: Option<Slide>,
+    controls_until: Option<Instant>,
+    last_mouse: (i32, i32),
+    last_tick: Instant,
+}
+
+impl App {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, post: Post, notes: Receiver<Note>) -> Self {
+        Self {
+            window,
+            host,
+            bar,
+            canvas: Some(Canvas::new(window, factories)),
+            bar_canvas: Some(Canvas::new(bar, factories)),
+            settings,
+            library: Library::default(),
+            loaded: false,
+            taste: Taste::of(&Library::default()),
+            art,
+            player: None,
+            player_number: 0,
+            post,
+            notes,
+            view: View::Home,
+            back: Vec::new(),
+            current: 0,
+            season: 1,
+            query: String::new(),
+            notice: String::new(),
+            scroll: 0.0,
+            scroll_to: 0.0,
+            deepest: 0.0,
+            zones: Vec::new(),
+            mouse: (-1.0, -1.0),
+            dragging: None,
+            dirty: true,
+            moving: false,
+            full: false,
+            windowed: WINDOWPLACEMENT::default(),
+            video: Rect::default(),
+            slide: None,
+            controls_until: None,
+            last_mouse: (0, 0),
+            last_tick: Instant::now(),
+        }
+    }
+
+    fn canvas(&self) -> &Canvas {
+        self.canvas.as_ref().expect("only taken while drawing")
+    }
+
+    // ---------------------------------------------------------------- moving around
+    pub fn act(&mut self, action: Do) {
+        self.dirty = true;
+        match action {
+            Do::Go(view) => self.go(view),
+            Do::Search => self.go(View::Search),
+            Do::Open(index) => self.open(index),
+            Do::Play(index, from_start) => self.play(index, from_start),
+            Do::Season(season) => {
+                self.season = season;
+                self.scroll = 0.0;
+                self.scroll_to = 0.0;
+            }
+            Do::Video => self.click_video(),
+        }
+    }
+
+    fn go(&mut self, view: View) {
+        if view == self.view {
+            self.scroll_to = 0.0;
+            return;
+        }
+        if view == View::Search {
+            self.query.clear();
+        }
+        self.leave_page();
+        self.back.push((self.view.clone(), self.scroll));
+        self.show(view, 0.0);
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some((view, scroll)) = self.back.pop() {
+            self.leave_page();
+            self.show(view, scroll);
+        }
+    }
+
+    fn show(&mut self, view: View, scroll: f32) {
+        self.view = view;
+        self.scroll = scroll;
+        self.scroll_to = scroll;
+        self.dirty = true;
+    }
+
+    fn leave_page(&mut self) {
+        self.notice.clear();
+        self.stop();
+        self.set_full(false);
+    }
+
+    fn open(&mut self, index: usize) {
+        let item = &self.library.items[index];
+        // an episode opens its show, with that episode ready to play
+        let title = if item.kind == Kind::Episode { self.library.find(&item.series_id).unwrap_or(index) } else { index };
+        let current = match self.library.items[title].kind {
+            Kind::Series if index == title => self.library.up_next(title).or(self.library.episodes(title).first().copied()),
+            _ => Some(index),
+        };
+        self.go(View::Title(title));
+        let Some(current) = current else { return };
+        self.current = current;
+        self.season = self.library.items[current].season;
+        if self.settings.flag("previews", true) {
+            unsafe { SetTimer(Some(self.window), CLIP_TIMER, CLIP_DELAY, None) };
+        }
+    }
+
+    // ---------------------------------------------------------------- the video
+    pub fn start_clip(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
+        let there = std::path::Path::new(&self.library.items[self.current].path).exists();
+        if matches!(self.view, View::Title(_)) && self.player.is_none() && there {
+            self.run(self.current, Mode::Clip, false);
+        }
+    }
+
+    fn play(&mut self, index: usize, from_start: bool) {
+        let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
+        self.notice.clear();
+        if let Some(player) = &mut self.player {
+            player.save(&mut self.library);
+        }
+        self.current = index;
+        self.season = self.library.items[index].season;
+        if !std::path::Path::new(&self.library.items[index].path).exists() {
+            self.stop();
+            self.set_full(false);
+            self.notice = "This video isn't on the disk any more.".into();
+            return;
+        }
+        let first = self.player.as_ref().is_none_or(|p| p.mode == Mode::Clip);
+        self.run(index, Mode::Film, from_start);
+        if first && self.player.is_some() && self.settings.flag("fullscreen_on_play", true) {
+            self.set_full(true);
+        }
+        self.place_video();
+        self.show_controls();
+    }
+
+    fn run(&mut self, index: usize, mode: Mode, from_start: bool) {
+        if self.player.is_none() {
+            self.player_number += 1;
+            let (post, number) = (self.post.clone(), self.player_number);
+            match Player::start(self.host.0 as isize, &self.settings, move |event| post.send(Note::Video(number, event))) {
+                Ok(player) => self.player = Some(player),
+                Err(error) => {
+                    crate::log::write(&error);
+                    self.notice = "Videos can't play because a part of Atlas is missing. Installing Atlas again fixes it.".into();
+                    return;
+                }
+            }
+        }
+        if let Some(player) = &mut self.player {
+            player.play(&self.library, index, mode, from_start);
+        }
+        self.place_video();
+    }
+
+    pub fn stop(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
+        if let Some(mut player) = self.player.take() {
+            player.save(&mut self.library);
+            self.taste = Taste::of(&self.library);
+        }
+        self.controls_until = None;
+        self.dragging = None;
+        self.place_video();
+    }
+
+    fn click_video(&mut self) {
+        let Some(player) = &mut self.player else { return self.play(self.current, false) };
+        match player.mode {
+            Mode::Clip => self.play(self.current, false),
+            Mode::Film if player.in_credits => {
+                player.keep_big();
+                self.place_video();
+            }
+            Mode::Film => player.toggle_pause(),
+        }
+        self.show_controls();
+    }
+
+    fn is_film(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.mode == Mode::Film)
+    }
+
+    /// takes the notes other threads left
+    pub fn read_notes(&mut self) {
+        while let Ok(note) = self.notes.try_recv() {
+            match note {
+                Note::Library(library) => {
+                    self.library = library;
+                    self.taste = Taste::of(&self.library);
+                    self.loaded = true;
+                    self.dirty = true;
+                }
+                Note::Art(pixels) => {
+                    let picture = pixels.size.and_then(|(w, h, bytes)| self.canvas().picture(&bytes, w, h).ok());
+                    self.art.arrived(pixels.url, picture);
+                    self.dirty = true;
+                }
+                Note::Video(number, event) if number == self.player_number => self.video_event(event),
+                Note::Video(..) => {}
+            }
+        }
+    }
+
+    fn video_event(&mut self, event: Event) {
+        let Some(player) = &mut self.player else { return };
+        let only_moved = matches!(event, Event::Position(_));
+        let then = player.event(&mut self.library, event);
+        // the page only changes with bigger events; the time is in the bar, which is drawn on its own
+        self.dirty |= !only_moved || then != Then::Nothing;
+        match then {
+            Then::Nothing => {}
+            Then::Shrink | Then::Grow => {}
+            Then::Over => {
+                let next = self.library.after(self.current).filter(|_| self.settings.flag("autoplay_next", true));
+                match next {
+                    Some(next) => self.play(next, false),
+                    None => self.finish(""),
+                }
+            }
+            Then::BrokeOff => {
+                crate::log::write("the video stopped before its end");
+                self.finish("The video stopped before its end. Press Resume to try again.");
+            }
+        }
+        self.place_video();
+        self.draw_bar();
+    }
+
+    fn finish(&mut self, notice: &str) {
+        self.stop();
+        self.set_full(false);
+        self.notice = notice.into();
+        self.dirty = true;
+    }
+
+    // ---------------------------------------------------------------- where the picture is
+    fn target(&self) -> Option<Rect> {
+        let player = self.player.as_ref()?;
+        // a clip shows up with its first frame; a film may start black
+        if player.mode == Mode::Clip && !player.showing {
+            return None;
+        }
+        let area = self.canvas().area();
+        let big = self.full && !player.in_credits;
+        Some(if big { Rect::new(0.0, 0.0, area.0, area.1) } else { page::video_place(area) })
+    }
+
+    pub fn place_video(&mut self) {
+        let Some(target) = self.target() else {
+            self.slide = None;
+            self.video = Rect::default();
+            let _ = unsafe { ShowWindow(self.host, SW_HIDE) };
+            let _ = unsafe { ShowWindow(self.bar, SW_HIDE) };
+            return;
+        };
+        if target != self.video {
+            // only the credits slide; going full screen or resizing the window is instant
+            let slides = self.full && self.video.w > 0.0;
+            self.slide = slides.then(|| Slide { from: self.current_place(), since: Instant::now() });
+            self.video = target;
+        }
+        self.move_video();
+    }
+
+    fn current_place(&self) -> Rect {
+        match &self.slide {
+            Some(slide) => {
+                let t = (slide.since.elapsed().as_secs_f32() / SLIDE).min(1.0);
+                slide.from.toward(self.video, 1.0 - (1.0 - t).powi(3))
+            }
+            None => self.video,
+        }
+    }
+
+    fn move_video(&mut self) {
+        let place = self.current_place();
+        set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
+        let over = self.full && self.player.as_ref().is_some_and(|p| !p.in_credits);
+        let shown = self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
+        if shown {
+            let y = if over { place.bottom() - page::BAR } else { place.bottom() };
+            set_place(self.bar, HWND_TOP, Rect::new(place.x, y, place.w, page::BAR), self.canvas().scale);
+        } else {
+            let _ = unsafe { ShowWindow(self.bar, SW_HIDE) };
+        }
+    }
+
+    pub fn set_full(&mut self, full: bool) {
+        if full == self.full {
+            return;
+        }
+        self.full = full;
+        unsafe {
+            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
+            let frame = WS_OVERLAPPEDWINDOW.0 as isize;
+            if full {
+                self.windowed.length = size_of::<WINDOWPLACEMENT>() as u32;
+                let _ = GetWindowPlacement(self.window, &mut self.windowed);
+                let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST), &mut screen);
+                let RECT { left, top, right, bottom } = screen.rcMonitor;
+                SetWindowLongPtrW(self.window, GWL_STYLE, style & !frame);
+                let _ = SetWindowPos(self.window, Some(HWND_TOP), left, top, right - left, bottom - top, SWP_FRAMECHANGED);
+            } else {
+                SetWindowLongPtrW(self.window, GWL_STYLE, style | frame);
+                let _ = SetWindowPlacement(self.window, &self.windowed);
+                let _ = SetWindowPos(self.window, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+            }
+        }
+        self.slide = None;
+        self.video = Rect::default(); // so the picture jumps there instead of sliding
+        self.dirty = true;
+        self.place_video();
+    }
+
+    /// the size of the window changed
+    pub fn resized(&mut self) {
+        self.dirty = true;
+        if !self.full {
+            self.video = Rect::default();
+        }
+        self.place_video();
+    }
+
+    pub fn show_controls(&mut self) {
+        if self.is_film() {
+            let hidden = self.controls_until.is_none();
+            self.controls_until = Some(Instant::now() + CONTROLS_STAY);
+            unsafe { SetTimer(Some(self.window), HIDE_TIMER, 300, None) };
+            if hidden {
+                self.move_video();
+            }
+            self.draw_bar();
+        }
+    }
+
+    pub fn maybe_hide_controls(&mut self) {
+        let waiting = self.player.as_ref().is_some_and(|p| p.paused) || self.dragging.is_some();
+        if waiting || self.controls_until.is_some_and(|until| until > Instant::now()) {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(self.window), HIDE_TIMER) };
+        self.controls_until = None;
+        if self.full && self.is_film() {
+            self.move_video();
+            unsafe { SetCursor(None) };
+        }
+    }
+
+    pub fn hides_cursor(&self) -> bool {
+        self.full && self.is_film() && self.controls_until.is_none() && self.player.as_ref().is_some_and(|p| !p.in_credits)
+    }
+
+    // ---------------------------------------------------------------- mouse and keys
+    fn units(&self, x: i32, y: i32) -> (f32, f32) {
+        let scale = self.canvas().scale;
+        (x as f32 / scale, y as f32 / scale)
+    }
+
+    pub fn mouse_moved(&mut self, x: i32, y: i32) {
+        self.mouse = self.units(x, y);
+        self.dirty = true;
+    }
+
+    pub fn mouse_left(&mut self) {
+        self.mouse = (-1.0, -1.0);
+        self.dirty = true;
+    }
+
+    /// over the picture; windows also reports a move when only the picture moved, which isn't a hand on the mouse
+    pub fn mouse_over_video(&mut self, x: i32, y: i32) {
+        if (x, y) != self.last_mouse {
+            self.last_mouse = (x, y);
+            self.show_controls();
+        }
+    }
+
+    pub fn under_mouse(&self) -> Option<&Do> {
+        self.zones.iter().rev().find(|(zone, _)| zone.holds(self.mouse.0, self.mouse.1)).map(|(_, action)| action)
+    }
+
+    pub fn click(&mut self, x: i32, y: i32) {
+        self.mouse = self.units(x, y);
+        if let Some(action) = self.under_mouse().cloned() {
+            self.act(action);
+        }
+    }
+
+    pub fn click_host(&mut self) {
+        self.click_video();
+        self.dirty = true;
+    }
+
+    pub fn double_click_host(&mut self) {
+        // the first click of the two paused it
+        if self.is_film() {
+            self.click_video();
+            self.set_full(!self.full);
+        }
+    }
+
+    pub fn wheel(&mut self, notches: f32) {
+        if self.full && self.player.as_ref().is_some_and(|p| !p.in_credits) {
+            return self.change_volume(notches as f64 * 5.0);
+        }
+        self.scroll_to = (self.scroll_to - notches * 130.0).clamp(0.0, self.deepest);
+        self.dirty = true;
+    }
+
+    pub fn press_bar(&mut self, x: i32, y: i32) {
+        let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
+        let (x, y) = self.units(x, y);
+        let places = page::bar_places(area);
+        self.show_controls();
+        if places.play.holds(x, y) {
+            self.toggle_pause();
+        } else if places.full.holds(x, y) {
+            self.set_full(!self.full);
+        } else if places.tracks.holds(x, y) {
+            let _ = unsafe { PostMessageW(Some(self.window), WM_TRACKS, WPARAM(0), LPARAM(0)) };
+        } else if places.volume.holds(x, y) {
+            let level = (x - places.volume.x - 8.0) / (places.volume.w - 16.0);
+            self.set_volume(level as f64 * 100.0);
+        } else if x >= places.line.x - 8.0 && x <= places.line.right() + 8.0 {
+            unsafe { SetCapture(self.bar) };
+            self.drag_bar(x, places.line);
+        }
+        self.draw_bar();
+    }
+
+    fn toggle_pause(&mut self) {
+        if let Some(player) = &mut self.player {
+            player.toggle_pause();
+        }
+    }
+
+    fn drag_bar(&mut self, x: f32, line: Rect) {
+        self.dragging = Some(((x - line.x) / line.w).clamp(0.0, 1.0));
+    }
+
+    pub fn move_on_bar(&mut self, x: i32, y: i32) {
+        let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
+        if self.dragging.is_some() {
+            self.drag_bar(self.units(x, y).0, page::bar_places(area).line);
+        }
+        self.show_controls();
+    }
+
+    pub fn release_bar(&mut self) {
+        let _ = unsafe { ReleaseCapture() };
+        if let (Some(share), Some(player)) = (self.dragging.take(), &mut self.player) {
+            player.seek(share as f64 * player.duration);
+        }
+        self.draw_bar();
+    }
+
+    fn change_volume(&mut self, by: f64) {
+        if let Some(volume) = self.player.as_ref().map(|p| p.volume) {
+            self.set_volume(volume + by);
+        }
+    }
+
+    fn set_volume(&mut self, volume: f64) {
+        if let Some(player) = &mut self.player {
+            player.set_volume(volume.round());
+            self.settings.set("base_volume", player.volume.into());
+        }
+        self.show_controls();
+    }
+
+    pub fn typed(&mut self, letter: char) {
+        if self.is_film() || letter.is_control() || (letter == ' ' && self.view != View::Search) {
+            return; // these are the player's keys then
+        }
+        if self.view != View::Search {
+            self.go(View::Search);
+        }
+        self.query.push(letter);
+        self.show(View::Search, 0.0);
+    }
+
+    pub fn key(&mut self, key: VIRTUAL_KEY) {
+        let film = self.is_film();
+        let seek = |app: &mut Self, by: f64| {
+            if let Some(player) = &mut app.player {
+                player.seek(player.position + by);
+            }
+            app.show_controls();
+        };
+        match key {
+            VK_ESCAPE if self.full => self.set_full(false),
+            VK_ESCAPE | VK_BROWSER_BACK => self.go_back(),
+            VK_BACK if self.view == View::Search && !self.query.is_empty() => {
+                self.query.pop();
+                self.show(View::Search, 0.0);
+            }
+            VK_BACK if !film => self.go_back(),
+            VK_SPACE if film => {
+                self.toggle_pause();
+                self.show_controls();
+            }
+            VK_MEDIA_PLAY_PAUSE if film => self.toggle_pause(),
+            VK_SPACE | VK_RETURN if matches!(self.view, View::Title(_)) && !film => self.play(self.current, false),
+            VK_LEFT if film => seek(self, -10.0),
+            VK_RIGHT if film => seek(self, 10.0),
+            VK_UP if film => self.change_volume(5.0),
+            VK_DOWN if film => self.change_volume(-5.0),
+            VK_F if film => self.set_full(!self.full),
+            VK_N if film => {
+                if let Some(next) = self.library.after(self.current) {
+                    self.play(next, false);
+                }
+            }
+            VK_F11 => self.set_full(!self.full),
+            VK_UP => self.wheel(1.0),
+            VK_DOWN => self.wheel(-1.0),
+            VK_PRIOR => self.wheel(5.0),
+            VK_NEXT => self.wheel(-5.0),
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    // ---------------------------------------------------------------- frames
+    /// brings everything up to date; true while something still moves
+    pub fn tick(&mut self) -> bool {
+        // after a pause the first step is a normal frame, not a jump
+        let step = self.last_tick.elapsed().as_secs_f32().min(1.0 / 30.0);
+        self.last_tick = Instant::now();
+        self.scroll_to = self.scroll_to.clamp(0.0, self.deepest.max(0.0));
+        let rest = self.scroll_to - self.scroll;
+        if rest != 0.0 {
+            self.scroll = if rest.abs() < 0.5 { self.scroll_to } else { self.scroll + rest * (1.0 - (-step * 16.0).exp()) };
+            self.dirty = true;
+        }
+        if let Some(slide) = &self.slide {
+            if slide.since.elapsed().as_secs_f32() >= SLIDE {
+                self.slide = None;
+            }
+            self.move_video();
+            self.dirty = true;
+        }
+        if self.dirty {
+            self.draw();
+        }
+        self.dirty || self.moving || self.slide.is_some() || self.scroll != self.scroll_to
+    }
+
+    pub fn draw(&mut self) {
+        let mut canvas = self.canvas.take().expect("only taken while drawing");
+        self.dirty = false;
+        self.moving = false;
+        match canvas.begin() {
+            Ok(fresh) => {
+                if fresh {
+                    self.art.forget();
+                }
+                page::draw(self, &mut canvas);
+                if !canvas.end() {
+                    unsafe { SetTimer(Some(self.window), COVERED_TIMER, 200, None) };
+                    self.moving = false; // nobody sees it move
+                }
+            }
+            Err(error) => crate::log::write(&format!("drawing failed: {error}")),
+        }
+        self.canvas = Some(canvas);
+        self.dirty |= self.moving;
+    }
+
+    /// windows says when a window is covered but not when it can be seen again, so this asks now and then
+    pub fn maybe_uncovered(&mut self) {
+        if self.canvas().visible() {
+            let _ = unsafe { KillTimer(Some(self.window), COVERED_TIMER) };
+            self.dirty = true;
+            self.draw_bar();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn save_frame(&mut self) {
+        for (canvas, name) in [(&mut self.canvas, "page.raw"), (&mut self.bar_canvas, "bar.raw")] {
+            canvas.as_mut().expect("only taken while drawing").save_to = Some(self.settings.folder.join(name));
+        }
+        self.dirty = true;
+        self.draw_bar();
+    }
+
+    pub fn draw_bar(&mut self) {
+        if !unsafe { IsWindowVisible(self.bar) }.as_bool() {
+            return;
+        }
+        let mut canvas = self.bar_canvas.take().expect("only taken while drawing");
+        if canvas.begin().is_ok() {
+            page::draw_bar(self, &mut canvas);
+            canvas.end();
+        }
+        self.bar_canvas = Some(canvas);
+    }
+}
+
+fn set_place(window: HWND, order: HWND, place: Rect, scale: f32) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let (x, y) = (px(place.x), px(place.y));
+    let (w, h) = (px(place.right()) - x, px(place.bottom()) - y);
+    let _ = unsafe { SetWindowPos(window, Some(order), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+}

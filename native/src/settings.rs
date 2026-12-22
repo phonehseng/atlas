@@ -1,0 +1,104 @@
+//! the settings file shared with atlas 1.x, so an update keeps the sign-in and preferences
+//! secrets in it are encrypted by windows for this account only
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+
+pub struct Settings {
+    pub folder: PathBuf,
+    values: Map<String, Value>,
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let folder = std::env::var_os("MARQUEE_HOME").map(PathBuf::from).unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Marquee")
+        });
+        let _ = std::fs::create_dir_all(&folder);
+        let values = read(&folder.join("settings.json"));
+        Self { folder, values }
+    }
+
+    pub fn text(&self, key: &str) -> String {
+        self.values.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    pub fn flag(&self, key: &str, default: bool) -> bool {
+        self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    pub fn number(&self, key: &str, default: f64) -> f64 {
+        self.values.get(key).and_then(Value::as_f64).unwrap_or(default)
+    }
+
+    pub fn secret(&self, key: &str) -> String {
+        decode_base64(&self.text(key)).and_then(|sealed| unprotect(&sealed)).unwrap_or_default()
+    }
+
+    /// changes one value and leaves everything else in the file alone, also what another version put there
+    pub fn set(&mut self, key: &str, value: Value) {
+        let file = self.folder.join("settings.json");
+        let on_disk = read(&file);
+        if !on_disk.is_empty() {
+            self.values = on_disk;
+        }
+        self.values.insert(key.to_string(), value);
+        let part = file.with_extension("tmp");
+        if let Ok(text) = serde_json::to_string_pretty(&self.values)
+            && std::fs::write(&part, text).is_ok()
+        {
+            let _ = std::fs::rename(&part, &file);
+        }
+    }
+}
+
+fn read(file: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for byte in text.bytes().filter(|b| *b != b'=') {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | value as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn unprotect(sealed: &[u8]) -> Option<String> {
+    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(&input, None, None, None, None, 0, &mut output).ok()?;
+        let text = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(output.pbData as *mut _)));
+        String::from_utf8(text).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64() {
+        assert_eq!(super::decode_base64("QXRsYXM=").unwrap(), b"Atlas");
+        assert_eq!(super::decode_base64("not base64!"), None);
+    }
+}
