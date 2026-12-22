@@ -3,28 +3,36 @@
 mod app;
 mod art;
 mod credits;
+mod fill;
 mod gfx;
 mod http;
+mod jellyfin;
 mod library;
 mod log;
+mod lookup;
 mod mpv;
 mod page;
 mod player;
+mod scan;
 mod settings;
 mod taste;
 mod upscale;
 
-use app::{App, Note, Post, WM_NOTE, WM_TRACKS};
+use app::{App, Note, Post, WM_FOLDER, WM_NOTE, WM_TRACKS};
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetStockObject, ScreenToClient, ValidateRect};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -88,20 +96,11 @@ fn main() -> Result<()> {
     let server = http::Server { address: settings.text("server"), token: settings.secret("token") };
     let art = {
         let post = post.clone();
-        art::Art::start(settings.folder.clone(), server, move |pixels| post.send(Note::Art(pixels)))
+        art::Art::start(settings.folder.clone(), server.clone(), move |pixels| post.send(Note::Art(pixels)))
     };
-    {
-        let (post, folder) = (post.clone(), settings.folder.clone());
-        std::thread::spawn(move || {
-            let library = library::Library::open(&folder).unwrap_or_else(|error| {
-                log::write(&format!("the library didn't open: {error}"));
-                library::Library::default()
-            });
-            post.send(Note::Library(library));
-        });
-    }
+    let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
     let factories = gfx::Factories::new()?;
-    let app = App::new(window, host, bar, &factories, settings, art, post, notes);
+    let app = App::new(window, host, bar, &factories, settings, art, keeper, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 
@@ -174,6 +173,12 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
     let done = match message {
         WM_NOTE => with_app(App::read_notes),
         WM_TRACKS => Some(track_menu(window)),
+        WM_FOLDER => {
+            if let Some(folder) = choose_folder(window) {
+                with_app(|app| app.use_folder(folder));
+            }
+            Some(())
+        }
         #[cfg(debug_assertions)]
         app::WM_SAVE_FRAME => with_app(App::save_frame),
         WM_PAINT => with_app(|app| {
@@ -278,6 +283,21 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         _ => None,
     };
     done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+/// windows' own folder picker; None when the person closed it
+fn choose_folder(window: HWND) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let picker: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        picker.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        picker.SetTitle(w!("Where are your films and shows?")).ok()?;
+        picker.Show(Some(window)).ok()?;
+        let name = picker.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let folder = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        folder
+    }
 }
 
 /// windows' own menu with the sound and subtitle tracks; it runs a message loop, so the app isn't held meanwhile

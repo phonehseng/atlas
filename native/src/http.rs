@@ -16,16 +16,24 @@ impl Drop for Handle {
 }
 
 impl Server {
+    /// a site anyone may read, which has no business knowing who asks
+    pub fn public(address: &str) -> Self {
+        Self { address: address.to_string(), token: String::new() }
+    }
+
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
         self.call("GET", path, None)
     }
 
     pub fn call(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
         let (secure, host, port, base) = parts(&self.address).ok_or("no server is set up")?;
-        // the client name is what jellyfin lists under devices
-        let mut headers = String::from("Authorization: MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"atlas-windows\", Version=\"");
-        headers.push_str(env!("CARGO_PKG_VERSION"));
-        headers.push_str(&format!("\", Token=\"{}\"\r\n", self.token));
+        let mut headers = String::from("Accept: */*\r\n");
+        if !self.token.is_empty() {
+            // the client name is what jellyfin lists under devices
+            headers.push_str("Authorization: MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"atlas-windows\", Version=\"");
+            headers.push_str(env!("CARGO_PKG_VERSION"));
+            headers.push_str(&format!("\", Token=\"{}\"\r\n", self.token));
+        }
         if json.is_some() {
             headers.push_str("Content-Type: application/json\r\n");
         }
@@ -68,6 +76,20 @@ impl Server {
             if (200..300).contains(&status) { Ok(answer) } else { Err(format!("the server answered {status}")) }
         }
     }
+}
+
+/// reads one public address, like a picture
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let start = url.find("://").ok_or("not an address")? + 3;
+    let slash = url[start..].find('/').map(|i| start + i).unwrap_or(url.len());
+    Server::public(&url[..slash]).get(&url[slash..])
+}
+
+/// makes a text safe inside an address
+pub fn escape(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 /// "http://host:8096/base" -> (secure, host, port, "/base")

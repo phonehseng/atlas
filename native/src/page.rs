@@ -39,6 +39,7 @@ const SILENT: &str = "\u{e74f}";
 const TRACKS: &str = "\u{ed1e}";
 const FULL: &str = "\u{e740}";
 const SMALL: &str = "\u{e73f}";
+const FOLDER: &str = "\u{e8b7}";
 const DONE: &str = "\u{e73e}";
 const MINI: &str = "\u{ee49}";
 const LARGER: &str = "\u{ee47}";
@@ -256,7 +257,18 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         return 0.0;
     }
     if app.library.items.is_empty() {
-        canvas.text("There is nothing to watch yet.", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+        let folders = app.settings.folders();
+        let (heading, text) = if folders.is_empty() {
+            ("Where are your films and shows?", "Choose the folder they are in. Atlas finds the pictures and descriptions by itself.".to_string())
+        } else if app.looked {
+            ("No videos found", format!("There are no films or shows in {}.", folders[folders.len() - 1].display()))
+        } else {
+            canvas.text("Looking for films and shows\u{2026}", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+            return 0.0;
+        };
+        canvas.text(heading, Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+        canvas.text(&text, Rect::new(left, y + 42.0, usable, 24.0), font(15), SOFT);
+        button(app, canvas, left, y + 82.0, FOLDER, "Choose folder", Do::Folder);
         return 0.0;
     }
     let carry_on = app.library.carry_on(across);
@@ -361,12 +373,12 @@ fn year(year: i64) -> String {
 }
 
 /// the one thing to press on a page: a light pill, which nothing else looks like
-fn button(app: &mut App, canvas: &mut Canvas, x: f32, y: f32, text: &str, action: Do) -> f32 {
+fn button(app: &mut App, canvas: &mut Canvas, x: f32, y: f32, sign: &str, text: &str, action: Do) -> f32 {
     let width = canvas.measure(text, font(15).bold(), 400.0).0 + 64.0;
     let place = Rect::new(x, y, width, 42.0);
     let glow = app.glow(GLOW_BUTTON, place.holds(app.mouse.0, app.mouse.1));
     canvas.round(place, 21.0, mix(0xe9e9ee, 0xffffff, glow));
-    canvas.text(PLAY, Rect::new(x + 21.0, y + 13.0, 20.0, 20.0), icon(16), BACK);
+    canvas.text(sign, Rect::new(x + 21.0, y + 13.0, 20.0, 20.0), icon(16), BACK);
     canvas.text(text, Rect::new(x + 45.0, y + 10.0, width, 22.0), font(15).bold(), BACK);
     app.zones.push((place, action));
     width
@@ -402,12 +414,12 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     let next = app.library.after(current);
     let credits = app.player.as_ref().is_some_and(|p| p.in_credits);
     if let (true, Some(next)) = (credits, next) {
-        button(app, canvas, left, y, "Next episode", Do::Play(next, false));
+        button(app, canvas, left, y, PLAY, "Next episode", Do::Play(next, false));
         y += 60.0;
     } else if !film {
         let at = app.library.watched(current).position;
         let text = if at > 0.0 { format!("Resume from {}", clock(at)) } else { "Play".to_string() };
-        let width = button(app, canvas, left, y, &text, Do::Play(current, false));
+        let width = button(app, canvas, left, y, PLAY, &text, Do::Play(current, false));
         if at > 0.0 {
             let words = "Start over";
             let wide = canvas.measure(words, font(15).bold(), 200.0).0;

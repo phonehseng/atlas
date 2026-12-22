@@ -1,0 +1,253 @@
+//! keeps a jellyfin server and this library in step, for people who have one. atlas never needs it to browse or play
+use crate::http::Server;
+use crate::library::now;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+const TICKS: f64 = 10_000_000.0;
+const PAGE: usize = 1000;
+const FIELDS: &str = "Overview,Genres,ProductionYear,OfficialRating,CommunityRating,Path,ProviderIds,DateCreated,SortName";
+
+/// copies the library and what was watched from the server; true when something changed here
+pub fn pull(db: &Connection, server: &Server, user: &str) -> Result<bool, String> {
+    let ask = |path: String| -> Result<Value, String> { serde_json::from_slice(&server.get(&path)?).map_err(|e| e.to_string()) };
+    let views = ask(format!("/UserViews?userId={user}"))?;
+    let mut shelves: Vec<(&str, String)> = Vec::new();
+    for view in views["Items"].as_array().into_iter().flatten() {
+        let name = view["Name"].as_str().unwrap_or_default().to_lowercase();
+        let shelf = match view["CollectionType"].as_str() {
+            _ if name.contains("anime") => "anime",
+            Some("movies") => "movies",
+            Some("tvshows") => "shows",
+            None => "mixed",
+            _ => continue,
+        };
+        shelves.push((shelf, view["Id"].as_str().unwrap_or_default().to_string()));
+    }
+    // a title in two places belongs with the anime
+    shelves.sort_by_key(|(shelf, _)| *shelf != "anime");
+    let mut rows: HashMap<String, Value> = HashMap::new();
+    let mut seen: HashMap<String, Value> = HashMap::new();
+    for (shelf, view) in shelves {
+        let mut start = 0;
+        loop {
+            let page = ask(format!(
+                "/Items?userId={user}&ParentId={view}&Recursive=true&IncludeItemTypes=Movie,Series,Episode&Fields={FIELDS}\
+                 &EnableImageTypes=Primary,Backdrop,Thumb&SortBy=SortName&StartIndex={start}&Limit={PAGE}"
+            ))?;
+            let items = page["Items"].as_array().cloned().unwrap_or_default();
+            for item in &items {
+                let id = item["Id"].as_str().unwrap_or_default().to_string();
+                if !rows.contains_key(&id) {
+                    rows.insert(id.clone(), row(item, shelf));
+                    seen.insert(id, item["UserData"].clone());
+                }
+            }
+            start += items.len();
+            if items.is_empty() || start >= page["TotalRecordCount"].as_u64().unwrap_or(0) as usize {
+                break;
+            }
+        }
+    }
+    if rows.is_empty() {
+        return Ok(false); // the server is still starting, or has nothing: neither is a reason to empty this library
+    }
+    store(db, &rows, &seen).map_err(|e| e.to_string())
+}
+
+fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, Value>) -> rusqlite::Result<bool> {
+    let work = db.unchecked_transaction()?;
+    let mut changed = false;
+    let known: HashMap<String, (String, String, Option<String>)> = {
+        let mut ask = work.prepare("SELECT id, source, data, path FROM items WHERE type IN ('Movie','Series','Episode')")?;
+        let list = ask.query_map([], |r| Ok((r.get(0)?, (r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?, r.get(3)?))))?;
+        list.collect::<rusqlite::Result<_>>()?
+    };
+    let by_path: HashMap<String, &String> =
+        rows.iter().filter_map(|(id, row)| Some((row["path"].as_str()?.to_lowercase(), id))).collect();
+    for (id, (source, _, path)) in &known {
+        let same = path.as_ref().and_then(|path| by_path.get(&path.to_lowercase()));
+        if source == "local" {
+            // the server knows this file now: its entry takes over, together with what was watched
+            let Some(new) = same else { continue };
+            work.execute(
+                "INSERT INTO userdata (id, played, position, last_played, play_count, changed, dirty)
+                 SELECT ?2, played, position, last_played, play_count, changed, 1 FROM userdata WHERE id = ?1
+                 ON CONFLICT(id) DO NOTHING",
+                params![id, new],
+            )?;
+        } else if rows.contains_key(id) {
+            continue;
+        }
+        work.execute("DELETE FROM items WHERE id = ?1", [id])?;
+        changed = true;
+    }
+    for (id, row) in rows {
+        let data = row.to_string();
+        if known.get(id).is_none_or(|(_, old, _)| *old != data) {
+            work.execute(
+                "INSERT OR REPLACE INTO items (id, type, source, series_id, season_id, path, data) VALUES (?1, ?2, 'jellyfin', ?3, NULL, ?4, ?5)",
+                params![id, row["type"].as_str(), row["series_id"].as_str(), row["path"].as_str(), data],
+            )?;
+            changed = true;
+        }
+        changed |= watched(&work, id, &seen[id])?;
+    }
+    changed |= join_shows(&work)?;
+    work.execute(crate::fill::EMPTY_SHOWS, [])?;
+    work.commit()?;
+    Ok(changed)
+}
+
+/// new episodes the server hasn't seen yet go under its show when they lie in the same folder
+fn join_shows(db: &Connection) -> rusqlite::Result<bool> {
+    let folder = |path: &str| crate::scan::title_folder(std::path::Path::new(path)).display().to_string().to_lowercase();
+    let mut ask = db.prepare("SELECT id, source, series_id, path, json_extract(data, '$.series_name') FROM items WHERE type = 'Episode' AND path IS NOT NULL")?;
+    let rows = ask.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    let episodes: Vec<(String, String, Option<String>, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
+    let shows: HashMap<String, (&Option<String>, &Option<String>)> =
+        episodes.iter().filter(|e| e.1 == "jellyfin").map(|e| (folder(&e.3), (&e.2, &e.4))).collect();
+    let mut changed = false;
+    for (id, source, series, path, _) in &episodes {
+        if source == "local"
+            && let Some((show, name)) = shows.get(&folder(path))
+            && *show != series
+        {
+            db.execute(
+                "UPDATE items SET series_id = ?2, data = json_set(data, '$.series_id', ?2, '$.series_name', ?3) WHERE id = ?1",
+                params![id, show, name],
+            )?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// the newer side wins: something watched here that the server doesn't know yet stays, unless it saw a later play
+fn watched(db: &Connection, id: &str, theirs: &Value) -> rusqlite::Result<bool> {
+    let played = theirs["Played"].as_bool().unwrap_or(false) as i64;
+    let position = theirs["PlaybackPositionTicks"].as_f64().unwrap_or(0.0) / TICKS;
+    let last = theirs["LastPlayedDate"].as_str().and_then(seconds).unwrap_or(0.0);
+    let count = theirs["PlayCount"].as_i64().unwrap_or(0);
+    let changed = db.execute(
+        "INSERT INTO userdata (id, played, position, last_played, play_count, changed, dirty) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)
+         ON CONFLICT(id) DO UPDATE SET played = ?2, position = ?3, last_played = ?4, play_count = ?5, dirty = 0
+         WHERE (dirty = 0 OR ?4 > changed + 1)
+           AND (played != ?2 OR abs(position - ?3) > 0.5 OR abs(last_played - ?4) > 0.5 OR play_count != ?5)",
+        params![id, played, position, last, count],
+    )?;
+    Ok(changed > 0)
+}
+
+/// sends what was watched here to the server
+pub fn push(db: &Connection, server: &Server, user: &str) -> Result<usize, String> {
+    let list: Vec<(String, i64, f64, f64, i64, f64)> = {
+        let mut ask = db
+            .prepare(
+                "SELECT u.id, u.played, u.position, u.last_played, u.play_count, u.changed FROM userdata u
+                 JOIN items i ON i.id = u.id WHERE u.dirty = 1 AND i.source = 'jellyfin'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = ask.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(|e| e.to_string())?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for (id, played, position, last, count, changed) in &list {
+        let mut body = json!({"Played": *played != 0, "PlaybackPositionTicks": (position * TICKS) as i64, "PlayCount": count});
+        if *last > 0.0 {
+            body["LastPlayedDate"] = date(*last).into();
+        }
+        server.call("POST", &format!("/UserItems/{id}/UserData?userId={user}"), Some(&body.to_string()))?;
+        // not when it changed again meanwhile
+        db.execute("UPDATE userdata SET dirty = 0 WHERE id = ?1 AND changed = ?2", params![id, changed]).map_err(|e| e.to_string())?;
+    }
+    Ok(list.len())
+}
+
+/// where the credits of an episode are, when the server has worked that out
+pub fn segments(db: &Connection, server: &Server, id: &str) -> Result<String, String> {
+    let answer: Value = serde_json::from_slice(&server.get(&format!("/MediaSegments/{id}"))?).map_err(|e| e.to_string())?;
+    let list: Vec<Value> = answer["Items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|one| {
+            let at = |key: &str| one[key].as_f64().unwrap_or(0.0) / TICKS;
+            json!({"type": one["Type"], "start": at("StartTicks"), "end": at("EndTicks")})
+        })
+        .collect();
+    let data = Value::from(list).to_string();
+    db.execute("INSERT OR REPLACE INTO segments (id, data, fetched) VALUES (?1, ?2, ?3)", params![id, data, now()]).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+fn row(item: &Value, shelf: &str) -> Value {
+    let id = item["Id"].as_str().unwrap_or_default();
+    let kind = item["Type"].as_str().unwrap_or_default();
+    let shelf = if shelf == "mixed" { if kind == "Movie" { "movies" } else { "shows" } } else { shelf };
+    let picture = |id: &str, kind: &str, size: &str| Value::from(format!("/img/Items/{id}/Images/{kind}?{size}&quality=90"));
+    let (small, large) = ("maxWidth=960", "maxWidth=1920");
+    let has = |tag: &str| item["ImageTags"][tag].is_string();
+    let poster = if has("Primary") { picture(id, "Primary", small) } else { Value::Null };
+    let filled = |list: &Value| list.as_array().is_some_and(|tags| !tags.is_empty());
+    let backdrop = if filled(&item["BackdropImageTags"]) {
+        picture(id, "Backdrop", large)
+    } else if filled(&item["ParentBackdropImageTags"]) {
+        picture(item["ParentBackdropItemId"].as_str().or(item["SeriesId"].as_str()).unwrap_or_default(), "Backdrop", large)
+    } else {
+        Value::Null
+    };
+    let thumb = match kind {
+        "Episode" if has("Primary") => poster.clone(),
+        "Movie" | "Series" if has("Thumb") => picture(id, "Thumb", small),
+        _ => backdrop.clone(),
+    };
+    json!({
+        "id": id, "type": kind, "source": "jellyfin", "library": shelf, "name": item["Name"],
+        "sort_name": item["SortName"].as_str().or(item["Name"].as_str()), "series_id": item["SeriesId"], "series_name": item["SeriesName"],
+        "season_no": item["ParentIndexNumber"], "episode_no": item["IndexNumber"], "year": item["ProductionYear"],
+        "overview": item["Overview"].as_str().unwrap_or_default(), "genres": item["Genres"], "rating": item["CommunityRating"],
+        "age": item["OfficialRating"], "runtime": item["RunTimeTicks"].as_f64().unwrap_or(0.0) / TICKS, "path": item["Path"],
+        "provider": item["ProviderIds"], "added": item["DateCreated"].as_str().and_then(seconds).unwrap_or(0.0),
+        "poster": poster, "backdrop": backdrop, "thumb": thumb,
+    })
+}
+
+/// "2024-05-01T12:30:00.0000000Z" -> seconds since 1970
+fn seconds(date: &str) -> Option<f64> {
+    let number = |from: usize, to: usize| date.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13).unwrap_or(0), number(14, 16).unwrap_or(0), number(17, 19).unwrap_or(0));
+    // days from the civil calendar, counting years from march so leap days come last
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
+    Some((days * 86_400 + hour * 3600 + minute * 60 + second) as f64)
+}
+
+fn date(seconds: f64) -> String {
+    let all = seconds as i64;
+    let (days, rest) = (all.div_euclid(86_400), all.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_both_ways() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0.0));
+        assert_eq!(seconds("2024-02-29T12:30:05.1234567Z"), Some(1_709_209_805.0));
+        for moment in [0.0, 951_782_400.0, 1_709_209_805.0, 1_798_761_599.0] {
+            assert_eq!(seconds(&date(moment)), Some(moment));
+        }
+    }
+}

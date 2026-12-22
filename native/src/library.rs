@@ -137,6 +137,31 @@ impl Library {
         }
     }
 
+    /// a newer copy takes over what was watched since it was read
+    pub fn keep_watched(&mut self, before: &Self) {
+        for (id, watched) in &before.watched {
+            if self.watched.get(id).is_none_or(|here| here.last_played < watched.last_played) && self.by_id.contains_key(id) {
+                self.watched.insert(id.clone(), *watched);
+            }
+        }
+    }
+
+    /// the same title in this copy: by its id, or by its file when it got another one
+    pub fn same(&self, item: &Item) -> Option<usize> {
+        self.find(&item.id).or_else(|| self.items.iter().position(|other| !item.path.is_empty() && other.path.eq_ignore_ascii_case(&item.path)))
+    }
+
+    /// what a server said about an episode's credits
+    pub fn learn_segments(&mut self, id: &str, data: &str) {
+        if let Some(outro) = outro(data) {
+            self.outros.insert(id.to_string(), outro);
+        }
+    }
+
+    pub fn has_credits(&self, index: usize) -> bool {
+        self.outros.contains_key(&self.items[index].id)
+    }
+
     pub fn find(&self, id: &str) -> Option<usize> {
         self.by_id.get(id).copied()
     }
@@ -252,6 +277,10 @@ impl Library {
         }
         watched.last_played = now();
         self.watched.insert(id.clone(), watched);
+        let unknown_length = self.items[index].runtime <= 0.0 && duration > 0.0;
+        if unknown_length {
+            self.items[index].runtime = duration;
+        }
         let Some(db) = &self.db else { return };
         let saved = db.execute(
             "INSERT INTO userdata (id, played, position, last_played, play_count, changed, dirty) VALUES (?1, ?2, ?3, ?4, ?5, ?4, 1)
@@ -260,6 +289,9 @@ impl Library {
         );
         if let Err(error) = saved {
             crate::log::write(&format!("position not saved: {error}"));
+        }
+        if unknown_length {
+            let _ = db.execute("UPDATE items SET data = json_set(data, '$.runtime', ?2) WHERE id = ?1", params![self.items[index].id, duration]);
         }
     }
 }

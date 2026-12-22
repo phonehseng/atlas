@@ -36,6 +36,11 @@ impl Settings {
         self.values.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
     }
 
+    /// where the person said the films and shows are
+    pub fn folders(&self) -> Vec<PathBuf> {
+        self.list("library_folders").iter().filter_map(Value::as_str).map(PathBuf::from).collect()
+    }
+
     pub fn secret(&self, key: &str) -> String {
         decode_base64(&self.text(key)).and_then(|sealed| unprotect(&sealed)).unwrap_or_default()
     }

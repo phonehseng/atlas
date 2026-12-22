@@ -138,7 +138,7 @@ impl Player {
             Event::Showing => self.showing = true,
             Event::Duration(duration) => {
                 self.duration = duration;
-                self.credits = library.credits(self.item, duration);
+                self.find_credits(library);
             }
             Event::Paused(paused) => self.paused = paused,
             Event::Position(position) => return self.moved(library, position),
@@ -154,6 +154,20 @@ impl Player {
             }
         }
         Then::Nothing
+    }
+
+    /// a marker from the library, or a chapter that says it is the credits
+    pub fn find_credits(&mut self, library: &Library) {
+        self.credits = library.credits(self.item, self.duration).or_else(|| {
+            if self.mode == Mode::Clip {
+                return None;
+            }
+            let count: usize = self.mpv.get("chapter-list/count")?.parse().ok()?;
+            let start = |n: usize| self.mpv.get(&format!("chapter-list/{n}/time")).and_then(|time| time.parse::<f64>().ok());
+            let named = |n: &usize| self.mpv.get(&format!("chapter-list/{n}/title")).is_some_and(|name| is_credits(&name));
+            let credits = (0..count).rev().find(named)?;
+            credits::window(start(credits)?, start(credits + 1).filter(|_| credits + 1 < count).unwrap_or(self.duration), self.duration)
+        });
     }
 
     fn moved(&mut self, library: &mut Library, position: f64) -> Then {
@@ -232,6 +246,12 @@ impl Player {
     pub fn choose_track(&self, kind: &str, id: &str) {
         self.mpv.set(if kind == "audio" { "aid" } else { "sid" }, id);
     }
+}
+
+/// chapter names people give the credits
+fn is_credits(chapter: &str) -> bool {
+    let name = chapter.trim().to_lowercase();
+    ["credits", "end credits", "closing credits", "ending", "ending credits", "outro", "ed"].contains(&name.as_str())
 }
 
 /// does the picture change size between these two moments?

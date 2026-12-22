@@ -1,5 +1,6 @@
 //! the window's state and what clicks, keys and the video do to it
 use crate::art::{Art, Pixels};
+use crate::fill::Keeper;
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Kind, Library, Shelf};
 use crate::mpv::Event;
@@ -22,6 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const WM_NOTE: u32 = WM_APP + 1;
 /// open the menu with sound and subtitle tracks (a menu runs its own message loop, so it can't open mid-click)
 pub const WM_TRACKS: u32 = WM_APP + 2;
+/// open windows' folder picker, for the same reason
+pub const WM_FOLDER: u32 = WM_APP + 3;
 /// tests ask for a picture of the page
 #[cfg(debug_assertions)]
 pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
@@ -57,10 +60,16 @@ pub enum Do {
     Play(usize, bool),
     Season(i64),
     Video,
+    /// choose where the films and shows are
+    Folder,
 }
 
 pub enum Note {
-    Library(Library),
+    Library(Box<Library>),
+    /// the folders were read, whatever came of it
+    Looked,
+    /// an episode's id and where its credits are
+    Segments(String, String),
     Art(Pixels),
     /// numbered by player, so the last words of a closed one are ignored
     Video(u32, Event),
@@ -115,6 +124,11 @@ pub struct App {
     pub settings: Settings,
     pub library: Library,
     pub loaded: bool,
+    /// a newer copy of the library, waiting for a film to end
+    next_library: Option<Box<Library>>,
+    /// the folders were read at least once since they were chosen
+    pub looked: bool,
+    keeper: Keeper,
     pub taste: Taste,
     pub art: Art,
     pub player: Option<Player>,
@@ -161,7 +175,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -171,6 +185,9 @@ impl App {
             settings,
             library: Library::default(),
             loaded: false,
+            next_library: None,
+            looked: false,
+            keeper,
             taste: Taste::of(&Library::default()),
             art,
             player: None,
@@ -228,6 +245,9 @@ impl App {
                 self.scroll_to = 0.0;
             }
             Do::Video => self.click_video(),
+            Do::Folder => {
+                let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 
@@ -367,6 +387,9 @@ impl App {
         }
         self.current = index;
         self.season = self.library.items[index].season;
+        if self.library.items[index].kind == Kind::Episode && !self.library.has_credits(index) {
+            self.keeper.segments(&self.library.items[index].id);
+        }
         if !std::path::Path::new(&self.library.items[index].path).exists() {
             self.stop();
             self.set_full(false);
@@ -406,6 +429,9 @@ impl App {
         if let Some(mut player) = self.player.take() {
             player.save(&mut self.library);
             self.taste = Taste::of(&self.library);
+            if player.mode == Mode::Film {
+                self.keeper.watched();
+            }
         }
         self.controls_until = None;
         self.dragging = None;
@@ -434,11 +460,17 @@ impl App {
         while let Ok(note) = self.notes.try_recv() {
             match note {
                 Note::Library(library) => {
-                    self.close_peek();
-                    self.library = library;
-                    self.taste = Taste::of(&self.library);
-                    self.loaded = true;
+                    self.next_library = Some(library);
+                }
+                Note::Looked => {
+                    self.looked = true;
                     self.dirty = true;
+                }
+                Note::Segments(id, data) => {
+                    self.library.learn_segments(&id, &data);
+                    if let Some(player) = &mut self.player {
+                        player.find_credits(&self.library);
+                    }
                 }
                 Note::Art(pixels) => {
                     let picture = pixels.size.and_then(|(w, h, bytes)| self.canvas().picture(&bytes, w, h).ok());
@@ -449,6 +481,50 @@ impl App {
                 Note::Video(..) => {}
             }
         }
+    }
+
+    /// a newer copy of the library takes over; everything the window remembers by place has to be found again in it
+    fn adopt(&mut self, mut library: Library) {
+        self.close_peek();
+        library.keep_watched(&self.library);
+        let place = |index: usize| self.library.items.get(index).and_then(|item| library.same(item));
+        let view = |view: &View| match view {
+            View::Title(title) => place(*title).map(View::Title),
+            other => Some(other.clone()),
+        };
+        let back = self.back.iter().filter_map(|(old, scroll)| Some((view(old)?, *scroll))).collect();
+        let here = view(&self.view);
+        let current = place(self.current);
+        self.back = back;
+        self.library = library;
+        self.taste = Taste::of(&self.library);
+        self.loaded = true;
+        self.glows.clear();
+        self.waiting = None;
+        self.dirty = true;
+        self.current = current.unwrap_or(0);
+        match (&mut self.player, current) {
+            (Some(player), Some(current)) => player.item = current,
+            (Some(_), None) => self.stop(),
+            _ => {}
+        }
+        self.view = here.unwrap_or(View::Home);
+        if let View::Title(title) = self.view
+            && current.is_none()
+        {
+            self.current = self.entry(title);
+        }
+    }
+
+    pub fn use_folder(&mut self, folder: String) {
+        let mut folders = self.settings.list("library_folders");
+        if !folders.iter().any(|known| known == folder.as_str()) {
+            folders.push(folder.into());
+        }
+        self.settings.set("library_folders", folders.into());
+        self.looked = false;
+        self.dirty = true;
+        self.keeper.use_folders(self.settings.folders());
     }
 
     fn video_event(&mut self, event: Event) {
@@ -932,6 +1008,11 @@ impl App {
 
     /// brings everything up to date; true while something still moves
     pub fn tick(&mut self) -> bool {
+        if !self.is_film()
+            && let Some(library) = self.next_library.take()
+        {
+            self.adopt(*library);
+        }
         // after a pause the first step is a normal frame, not a jump
         let step = self.last_tick.elapsed().as_secs_f32().min(1.0 / 30.0);
         self.last_tick = Instant::now();

@@ -134,6 +134,14 @@ fn earlier_pictures(folder: &PathBuf) -> HashMap<String, PathBuf> {
 }
 
 fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http::Server) -> Option<Vec<u8>> {
+    if url.starts_with("https://") {
+        let file = own.join(format!("{:016x}.img", hash(url)));
+        return std::fs::read(&file).ok().or_else(|| {
+            let bytes = http::fetch(url).ok()?;
+            let _ = std::fs::write(&file, &bytes);
+            Some(bytes)
+        });
+    }
     let (id, kind, size) = split(url)?;
     let key = format!("{id}_{kind}");
     let file = own.join(format!("{key}.img"));
@@ -146,6 +154,11 @@ fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http:
     let bytes = server.get(&format!("/Items/{id}/Images/{kind}?{size}")).ok()?;
     let _ = std::fs::write(&file, &bytes);
     Some(bytes)
+}
+
+/// a file name for an address; it has to stay the same between versions
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 fn decode(bytes: &[u8], width: u32) -> windows::core::Result<(u32, u32, Vec<u8>)> {
