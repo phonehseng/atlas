@@ -16,8 +16,10 @@ use crate::sources::Source;
 use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
 use crate::upscale::{Method, Wish};
+use crate::vpn;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -50,6 +52,8 @@ pub const HIDE_TIMER: usize = 2;
 /// runs only while another window covers this one
 pub const COVERED_TIMER: usize = 3;
 pub const PEEK_TIMER: usize = 4;
+/// the line in the search bar that shows where letters go
+pub const CARET_TIMER: usize = 5;
 /// how long the mouse rests on a title before its preview opens: passing over it on the way elsewhere shouldn't
 const PEEK_DELAY: u32 = 450;
 const CLIP_DELAY: u32 = 600;
@@ -255,6 +259,8 @@ pub struct App {
     waiting: Option<usize>,
     pub peek: Option<Peek>,
     pub dirty: bool,
+    /// the line in the search bar is in the visible half of its blinking
+    pub caret: bool,
     /// something drawn is still fading or sliding
     pub moving: bool,
     pub full: bool,
@@ -339,6 +345,7 @@ impl App {
             waiting: None,
             peek: None,
             dirty: true,
+            caret: false,
             moving: false,
             full: false,
             mini: false,
@@ -365,7 +372,10 @@ impl App {
         self.dirty = true;
         match action {
             Do::Go(view) => self.go(view),
-            Do::Search => self.go(View::Search),
+            Do::Search => {
+                self.go(View::Search);
+                self.show_caret();
+            }
             Do::Open(index) => self.open(index),
             Do::Play(index, from_start) => self.play(index, from_start),
             Do::Season(season) => {
@@ -445,12 +455,13 @@ impl App {
         self.getting.iter().find(|one| one.item.id == self.library.items[title].id)
     }
 
-    /// the names of what closing would interrupt
+    /// the names of what closing would interrupt. what only waits for its turn or for the vpn goes on next time anyway
     pub fn downloading(&self) -> Vec<String> {
-        self.getting.iter().filter(|one| one.stage.busy()).map(|one| one.item.name.clone()).collect()
+        self.getting.iter().filter(|one| one.stage.busy() && !matches!(one.stage, Stage::Vpn(..) | Stage::Starting)).map(|one| one.item.name.clone()).collect()
     }
 
     pub fn close_helpers(&self, finish: bool) {
+        vpn::LEAVING.store(!finish, Ordering::Relaxed);
         if self.orders.send(Order::Close(finish)).is_err() {
             let _ = unsafe { PostMessageW(Some(self.window), WM_CLOSED, WPARAM(0), LPARAM(0)) };
         }
@@ -458,6 +469,7 @@ impl App {
 
     /// the window is back, so nothing closes behind its back
     pub fn stay(&mut self) {
+        vpn::LEAVING.store(false, Ordering::Relaxed);
         let _ = self.orders.send(Order::Stay);
         self.dirty = true;
     }
@@ -504,6 +516,28 @@ impl App {
         self.scroll = scroll;
         self.scroll_to = scroll;
         self.dirty = true;
+        self.show_caret();
+    }
+
+    /// starts the blinking anew, so the line is there right after a click or a letter
+    fn show_caret(&mut self) {
+        self.caret = self.view == View::Search;
+        self.dirty = true;
+        let pace = unsafe { GetCaretBlinkTime() };
+        // some people have told windows that nothing should blink
+        if self.caret && pace != 0 && pace != u32::MAX {
+            unsafe { SetTimer(Some(self.window), CARET_TIMER, pace, None) };
+        } else {
+            let _ = unsafe { KillTimer(Some(self.window), CARET_TIMER) };
+        }
+    }
+
+    /// only while letters really go here
+    pub fn blink(&mut self) {
+        let typing = unsafe { GetForegroundWindow() } == self.window || cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some();
+        let caret = typing && !self.caret;
+        self.dirty |= caret != self.caret;
+        self.caret = caret;
     }
 
     fn leave_page(&mut self) {

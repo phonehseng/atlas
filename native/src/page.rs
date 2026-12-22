@@ -273,15 +273,18 @@ fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
     let wide = (end - x - 10.0).clamp(150.0, 340.0);
     let field = Rect::new(end - wide, 18.0, wide, 36.0);
     let typing = app.view == View::Search;
-    canvas.round(field, 18.0, if typing { RAISED } else { PANEL });
+    let glow = app.glow(GLOW_TAB + TABS.len() as u64 + 1, field.holds(app.mouse.0, app.mouse.1));
+    canvas.round(field, 18.0, if typing { RAISED } else { mix(PANEL, RAISED, glow) });
     canvas.text(SEARCH, Rect::new(field.x + 14.0, field.y + 11.0, 18.0, 18.0), icon(14), SOFT);
     let inside = Rect::new(field.x + 38.0, field.y + 7.0, field.w - 54.0, 22.0);
     if typing && !app.query.is_empty() {
         canvas.text(&app.query.clone(), inside, font(15), TEXT);
-        let end = canvas.measure(&app.query, font(15), 1000.0).0.min(inside.w);
-        canvas.fill(Rect::new(inside.x + end + 2.0, inside.y + 2.0, 1.5, 18.0), ACCENT);
     } else {
         canvas.text("Search", inside, font(15), FAINT);
+    }
+    if typing && app.caret {
+        let end = if app.query.is_empty() { -3.0 } else { canvas.measure(&app.query, font(15), 1000.0).0.min(inside.w) + 2.0 };
+        canvas.fill(Rect::new(inside.x + end, inside.y + 2.0, 1.5, 18.0), TEXT);
     }
     app.zones.push((field, Do::Search));
 }

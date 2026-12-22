@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SERVICE_ALREADY_RUNNING, HANDLE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -192,6 +193,9 @@ impl Helpers {
         }
         let since = Instant::now();
         while let Some(late) = self.parts.iter().find(|part| ESSENTIAL.contains(&part.id) && !part.answers()) {
+            if vpn::LEAVING.load(Ordering::Relaxed) {
+                return Err(Trouble::Other("Atlas is closing.".into()));
+            }
             if since.elapsed() > SLOW_START {
                 return Err(Trouble::Other(format!("{} is taking very long to start.", late.id)));
             }

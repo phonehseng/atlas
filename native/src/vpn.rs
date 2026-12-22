@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_ALL_INTERFACES, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
@@ -23,6 +24,9 @@ pub const PRIVATE: &str = "Atlas VPN";
 const PRIVATE_TASK: &str = r"\Media Server\Atlas VPN";
 /// below the program files folder, there once the person has given their login
 const PRIVATE_LOGIN: &str = r"OpenVPN\atlas\login.txt";
+
+/// the window is closing, so nothing is waited for any more
+pub static LEAVING: AtomicBool = AtomicBool::new(false);
 
 struct Known {
     name: &'static str,
@@ -179,6 +183,9 @@ impl Vpn {
         }
         let since = Instant::now();
         while !self.up() {
+            if LEAVING.load(Ordering::Relaxed) {
+                return false;
+            }
             if since.elapsed() > PATIENCE {
                 crate::log::write(&format!("{} did not connect", self.name));
                 return false;

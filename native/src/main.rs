@@ -202,10 +202,8 @@ fn point(lparam: LPARAM) -> (i32, i32) {
     (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32)
 }
 
-/// a hand over something to click, else the arrow. windows asks for the shape before it tells where the mouse went, so this
-/// is also called after each move
-fn show_cursor(over: Option<bool>) {
-    let shape = if over.unwrap_or(false) { IDC_HAND } else { IDC_ARROW };
+/// windows asks for the shape before it tells where the mouse went, so this is also called after each move
+fn show_cursor(shape: PCWSTR) {
     unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
 }
 
@@ -215,6 +213,15 @@ fn tell_when_left(window: HWND) {
     // tests move a mouse that isn't really there, and windows would report at once that it left
     if !(cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some()) {
         let _ = unsafe { TrackMouseEvent(&mut leave) };
+    }
+}
+
+/// a hand over what can be pressed, and the usual one for text where something can be typed
+fn page_cursor() -> PCWSTR {
+    match with_app(|app| app.under_mouse().cloned()).flatten() {
+        Some(app::Do::Search) => IDC_IBEAM,
+        Some(_) => IDC_HAND,
+        None => IDC_ARROW,
     }
 }
 
@@ -276,7 +283,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_MOUSEMOVE => {
             tell_when_left(window);
             let moved = with_app(|app| app.mouse_moved(x, y));
-            show_cursor(with_app(|app| app.under_mouse().is_some()));
+            show_cursor(page_cursor());
             moved
         }
         WM_MOUSELEAVE => with_app(App::mouse_left),
@@ -286,13 +293,14 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_KEYDOWN => with_app(|app| app.key(VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => char::from_u32(wparam.0 as u32).and_then(|letter| with_app(|app| app.typed(letter))),
         WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
-            show_cursor(with_app(|app| app.under_mouse().is_some()));
+            show_cursor(page_cursor());
             return LRESULT(1);
         }
         WM_TIMER => with_app(|app| match wparam.0 {
             app::CLIP_TIMER => app.start_clip(),
             app::HIDE_TIMER => app.maybe_hide_controls(),
             app::PEEK_TIMER => app.open_peek(),
+            app::CARET_TIMER => app.blink(),
             _ => app.maybe_uncovered(),
         }),
         WM_CLOSE => {
@@ -348,11 +356,11 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEMOVE => {
             tell_when_left(window);
             let moved = with_app(|app| app.move_on_bar(x, y));
-            show_cursor(with_app(|app| app.over_control()));
+            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) { IDC_HAND } else { IDC_ARROW });
             moved
         }
         WM_SETCURSOR => {
-            show_cursor(with_app(|app| app.over_control()));
+            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) { IDC_HAND } else { IDC_ARROW });
             return LRESULT(1);
         }
         WM_MOUSELEAVE => with_app(App::mouse_left_bar),

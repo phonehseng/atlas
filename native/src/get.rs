@@ -210,7 +210,10 @@ impl Getter {
             self.try_again();
             if self.busy() {
                 self.keep_protected();
-                self.look();
+                // cut short by closing: the programs may not be there, which says nothing about the titles
+                if !crate::vpn::LEAVING.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.look();
+                }
                 self.last_busy = Instant::now();
             } else if self.helpers.as_ref().is_some_and(|helpers| helpers.any_ours() && helpers.downloading()) {
                 self.last_busy = Instant::now(); // something that was added in qbittorrent itself
@@ -329,6 +332,9 @@ impl Getter {
 
     fn switch_on(&mut self) {
         if let Err(why) = self.helpers().start() {
+            if crate::vpn::LEAVING.load(std::sync::atomic::Ordering::Relaxed) {
+                return; // it was only cut short, so the titles stay as they are for the next start
+            }
             let stage = match why {
                 Trouble::Missing => Stage::NotSetUp,
                 Trouble::Vpn(name, choice) => Stage::Vpn(name, choice),
