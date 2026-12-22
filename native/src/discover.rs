@@ -15,11 +15,15 @@ const FRESH: f64 = 86_400.0;
 const TYPING: Duration = Duration::from_millis(350);
 /// enough for a home page; a list holds fifty
 const FROM_EACH: usize = 30;
+/// how many titles the site sends at once
+const PAGE: usize = 50;
 
 pub enum Ask {
     /// suggestions, with the genres this person likes best
     Suggest(Vec<String>),
     Search(String),
+    /// the next titles for somebody who scrolls on: which step this is, and the genres they like best
+    More(usize, Vec<String>),
     /// everything about one title
     About(String, Kind),
 }
@@ -35,6 +39,7 @@ fn work(file: &PathBuf, asks: &Receiver<Ask>, post: &Post) {
     while let Some(ask) = next.take().or_else(|| asks.recv().ok()) {
         match ask {
             Ask::Suggest(genres) => suggest(file, &genres, post),
+            Ask::More(step, genres) => post.send(Note::More(more(step, &genres))),
             Ask::Search(text) => {
                 // only the last of what was typed is worth asking for
                 match asks.recv_timeout(TYPING) {
@@ -100,6 +105,29 @@ fn suggest(file: &PathBuf, genres: &[String], post: &Post) {
     let list = Value::from(titles);
     let _ = std::fs::write(file, json!({"at": now(), "titles": list}).to_string());
     post.send(Note::Suggestions(items(&list)));
+}
+
+/// one step takes the next films and shows of one genre, so a page that goes on stays varied: first every genre's best,
+/// then what comes after those. None: the site can't be reached now
+fn more(step: usize, genres: &[String]) -> Option<Vec<Item>> {
+    let (genre, skip) = place(step, genres);
+    let path = |kind: &str| format!("/catalog/{kind}/top/{genre}skip={skip}.json");
+    let (films, shows) = std::thread::scope(|scope| {
+        let shows = scope.spawn(|| ask_site(&path("series")));
+        (ask_site(&path("movie")), shows.join().unwrap_or(Err(String::new())))
+    });
+    if films.is_err() && shows.is_err() {
+        return None;
+    }
+    let lists = [films.unwrap_or_default(), shows.unwrap_or_default()];
+    Some(lists.iter().flat_map(|list| list["metas"].as_array().into_iter().flatten()).filter(|title| released(title)).filter_map(item).collect())
+}
+
+/// the genre of a step and how many of its titles came before; after the genres comes everything together
+fn place(step: usize, genres: &[String]) -> (String, usize) {
+    let round = step / (genres.len() + 1);
+    let genre = genres.get(step % (genres.len() + 1)).map(|genre| format!("genre={}&", http::escape(genre))).unwrap_or_default();
+    (genre, round * PAGE)
 }
 
 fn search(text: &str) -> Vec<Item> {
@@ -168,6 +196,13 @@ fn item(title: &Value) -> Option<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_genre_has_its_turn_before_going_deeper() {
+        let genres = ["Drama".to_string(), "Sci-Fi".to_string()];
+        let steps: Vec<_> = (0..4).map(|step| place(step, &genres)).collect();
+        assert_eq!(steps, [("genre=Drama&".into(), 0), ("genre=Sci-Fi&".into(), 0), (String::new(), 0), ("genre=Drama&".into(), 50)]);
+    }
 
     #[test]
     fn reads_a_catalogue_entry() {

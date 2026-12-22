@@ -12,6 +12,8 @@ use windows::Win32::System::Com::*;
 const KEEP: usize = 70;
 /// only the latest wishes count: scrolling fast past a row shouldn't load it
 const QUEUE: usize = 48;
+/// room on the disk for pictures of titles that aren't here; they can always be fetched again
+const ROOM: u64 = 300 << 20;
 
 pub struct Pixels {
     pub key: Key,
@@ -43,6 +45,8 @@ impl Art {
         let _ = std::fs::create_dir_all(&own);
         let old = Arc::new(earlier_pictures(&folder.join("cache").join("images")));
         let deliver = Arc::new(deliver);
+        let folder = own.clone();
+        std::thread::spawn(move || make_room(&folder));
         for _ in 0..2 {
             let (queue, own, old, deliver, server) = (queue.clone(), own.clone(), old.clone(), deliver.clone(), server.clone());
             std::thread::spawn(move || {
@@ -131,6 +135,29 @@ fn earlier_pictures(folder: &PathBuf) -> HashMap<String, PathBuf> {
         }
     }
     best.into_iter().map(|(key, (_, path))| (key, path)).collect()
+}
+
+/// a list that goes on for ever would fill the disk with its pictures, so the oldest go when there are too many
+fn make_room(folder: &PathBuf) {
+    // named by a number: fetched from the web. the library's own pictures have names of their own and stay
+    let fetched = |name: &str| name.strip_suffix(".img").is_some_and(|name| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| fetched(&file.file_name().to_string_lossy()))
+        .filter_map(|file| file.metadata().ok().and_then(|about| Some((about.modified().ok()?, about.len(), file.path()))))
+        .collect();
+    let mut all: u64 = files.iter().map(|(_, bytes, _)| bytes).sum();
+    files.sort();
+    for (_, bytes, path) in files {
+        if all <= ROOM {
+            return;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            all -= bytes;
+        }
+    }
 }
 
 fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http::Server) -> Option<Vec<u8>> {

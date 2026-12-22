@@ -56,14 +56,15 @@ impl Taste {
         found.into_iter().take(limit).map(|(_, title)| title).collect()
     }
 
-    /// titles to get, best fit first; a well-liked one is worth more than one nobody rated
-    pub fn beyond(&self, library: &Library, limit: usize) -> Vec<usize> {
-        let mut found: Vec<(f64, usize)> = (0..library.items.len())
+    /// which of these are worth getting, best fit first; a well-liked one is worth more than one nobody rated
+    pub fn beyond(&self, library: &Library, titles: Vec<usize>) -> Vec<usize> {
+        let mut found: Vec<(f64, usize)> = titles
+            .into_iter()
             .filter(|i| library.items[*i].missing && !library.items[*i].overview.is_empty())
             .map(|i| (self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * today(&library.items[i].id), i))
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().take(limit).map(|(_, title)| title).collect()
+        found.into_iter().map(|(_, title)| title).collect()
     }
 
     /// the genres this person likes most

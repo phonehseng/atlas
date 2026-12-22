@@ -67,6 +67,7 @@ const GLOW_ROW: u64 = 3 << 32;
 const GLOW_SEASON: u64 = 4 << 32;
 const GLOW_BUTTON: u64 = 5 << 32;
 const GLOW_SOURCE: u64 = 6 << 32;
+const GLOW_SETTING: u64 = 7 << 32;
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
@@ -124,6 +125,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Sources => sources(app, canvas, area),
         View::Space => space(app, canvas, area),
         View::Programs => programs(app, canvas, area),
+        View::Settings => settings(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
     let age = app.shown_since.elapsed().as_secs_f32();
@@ -254,8 +256,14 @@ fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
         app.zones.push((zone, Do::Go(view)));
         x += width + 28.0;
     }
-    let wide = (left + usable - x - 10.0).clamp(150.0, 340.0);
-    let field = Rect::new(left + usable - wide, 18.0, wide, 36.0);
+    let gear = Rect::new(left + usable - 32.0, 18.0, 40.0, 36.0);
+    let glow = app.glow(GLOW_TAB + TABS.len() as u64, gear.holds(app.mouse.0, app.mouse.1));
+    let rgb = if app.view == View::Settings { TEXT } else { mix(SOFT, TEXT, glow) };
+    canvas.text(OPTIONS, Rect::new(gear.x + 14.0, gear.y + 9.0, 22.0, 22.0), icon(18), rgb);
+    app.zones.push((gear, Do::Go(View::Settings)));
+    let end = gear.x - 6.0;
+    let wide = (end - x - 10.0).clamp(150.0, 340.0);
+    let field = Rect::new(end - wide, 18.0, wide, 36.0);
     let typing = app.view == View::Search;
     canvas.round(field, 18.0, if typing { RAISED } else { PANEL });
     canvas.text(SEARCH, Rect::new(field.x + 14.0, field.y + 11.0, 18.0, 18.0), icon(14), SOFT);
@@ -283,7 +291,7 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let carry_on = app.library.carry_on(across);
     let recommended = app.taste.recommend(&app.library, across * 3);
     let newest = app.library.newest(across * 2);
-    let beyond = app.taste.beyond(&app.library, across * 4);
+    let beyond = app.feed.clone();
     let coming: Vec<usize> = app.getting.iter().filter_map(|one| app.library.find(&one.item.id)).collect();
     for (heading, list) in [("Downloading", coming), ("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
         if !list.is_empty() {
@@ -291,10 +299,46 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
         }
     }
-    quiet_button(app, canvas, left - 16.0, y - 8.0, "Where downloads come from", Do::Go(View::Sources));
-    quiet_button(app, canvas, left + 210.0, y - 8.0, "Save space", Do::Go(View::Space));
-    quiet_button(app, canvas, left + 310.0, y - 8.0, "Download programs", Do::Go(View::Programs));
-    y + 34.0 + app.scroll + EDGE
+    y = go_on(app, canvas, Rect::new(left, y, usable, area.1));
+    y + app.scroll + EDGE
+}
+
+/// the end of a list that never ends: gets the next titles while a few screens are left. `place` is where the list
+/// stops, with the height of the page
+fn go_on(app: &mut App, canvas: &mut Canvas, place: Rect) -> f32 {
+    if place.y < place.h * 3.5 {
+        app.want_more();
+    }
+    if app.fetching && place.y < place.h {
+        canvas.text("Finding more\u{2026}", Rect::new(place.x, place.y, place.w, 22.0), font(14), SOFT);
+    }
+    place.y + 22.0
+}
+
+/// what a person sets once and forgets
+fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let mut y = TOP + 8.0;
+    canvas.text("Settings", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    y += 56.0;
+    let wide = usable.min(640.0);
+    for (n, (name, about, view)) in [
+        ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
+        ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
+        ("Save space", "Makes what you have watched smaller.", View::Space),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = Rect::new(left, y, wide, 68.0);
+        let glow = app.glow(GLOW_SETTING + n as u64, row.holds(app.mouse.0, app.mouse.1));
+        canvas.round(row, ROUND, mix(PANEL, RAISED, glow));
+        canvas.text(name, Rect::new(left + 20.0, y + 13.0, wide - 40.0, 22.0), font(15).bold(), TEXT);
+        canvas.text(about, Rect::new(left + 20.0, y + 35.0, wide - 40.0, 20.0), font(13), SOFT);
+        app.zones.push((row, Do::Go(view)));
+        y += 78.0;
+    }
+    y + EDGE
 }
 
 /// the programs behind the downloads: one switch, and their names for whoever wants to know
@@ -718,10 +762,11 @@ fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f3
 
 fn suggestions(app: &mut App, canvas: &mut Canvas, list: Rect, film: usize) -> f32 {
     let mut y = list.y + 4.0 - app.scroll;
-    for other in app.taste.beside(&app.library, film, 20) {
+    for other in app.beside(film) {
         let (name, about) = caption(&app.library, other);
         y = side_row(app, canvas, list, y, other, &name, &about, false, Do::Open(other));
     }
+    y = go_on(app, canvas, Rect::new(list.x + 8.0, y, list.w, list.bottom()));
     y + app.scroll + EDGE
 }
 

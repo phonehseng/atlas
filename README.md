@@ -6,7 +6,8 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   and episodes by itself. The files stay where they are and keep their names.
 - **Light.** One native window without a browser inside. It uses no processor time while you do nothing, and nothing
   keeps running after you close it.
-- **Suggestions** from what you watch. What you don't have yet is greyed out, one click away.
+- **Suggestions** from what you watch, and more of them for as long as you scroll. What you don't have yet is greyed out,
+  one click away.
 - **Previews and descriptions** before you decide.
 - **A smooth player** (mpv) with a small window that stays on top when you minimize, and sharper pictures for videos
   that are smaller than your screen.
@@ -22,7 +23,7 @@ Your films and shows on your PC, in one small app: find something, get it, watch
 Run `Atlas-Setup.exe`. It needs Windows 10 (1809) or 11, 64-bit, and no administrator.
 
 To download things, Atlas uses qBittorrent, Prowlarr, Sonarr and Radarr. When they aren't on the PC yet, Atlas offers a
-guided setup for them. Which sites are searched is your choice, under **Where downloads come from**; the Internet
+guided setup for them. Which sites are searched is your choice, under **Settings**; the Internet
 Archive is there from the start. A list can be saved to a file and given to somebody else.
 
 Only download what you are allowed to.

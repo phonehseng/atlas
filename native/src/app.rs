@@ -16,7 +16,7 @@ use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
 use crate::upscale::{Method, Wish};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -58,6 +58,12 @@ const INTRO_STAY: Duration = Duration::from_secs(6);
 const AFTER_MENU: Duration = Duration::from_millis(250);
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const SKIP: f64 = 10.0;
+/// the genres a page that goes on takes turns with
+const FEED_GENRES: usize = 6;
+/// after this many answers without anything new there is nothing left to show
+const ENOUGH: usize = 20;
+/// how long to leave a site alone that can't be reached
+const TRY_AGAIN: Duration = Duration::from_secs(15);
 const SLIDE: f32 = 0.28;
 /// the small window, in drawing units: its first width, how small it may get, and how near an edge pulls it larger
 const MINI: f32 = 460.0;
@@ -76,6 +82,7 @@ pub enum View {
     Space,
     /// whether the download programs start with windows
     Programs,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +115,8 @@ pub enum Note {
     Looked,
     /// titles worth getting
     Suggestions(Vec<Item>),
+    /// the next ones for a page that goes on, or None when they couldn't be fetched
+    More(Option<Vec<Item>>),
     /// what a search found beyond the library
     Found(String, Vec<Item>),
     About(Box<Item>),
@@ -192,6 +201,17 @@ pub struct App {
     /// the last search beyond the library, and what it found
     pub found: (String, Vec<usize>),
     pub taste: Taste,
+    /// titles worth getting, in the order they are shown. it only grows, so nothing moves under a person who scrolls
+    pub feed: Vec<usize>,
+    /// waiting for the next ones
+    pub fetching: bool,
+    /// how often more was asked for, and how often in a row nothing new came
+    steps: usize,
+    in_vain: usize,
+    /// when the site couldn't be reached
+    unreachable: Option<Instant>,
+    /// a title and what goes with it; working that out for each frame would be slow with thousands of titles
+    beside: Option<(usize, Vec<usize>)>,
     pub art: Art,
     pub player: Option<Player>,
     player_number: u32,
@@ -266,6 +286,12 @@ impl App {
             asked: false,
             found: (String::new(), Vec::new()),
             taste: Taste::of(&Library::default()),
+            feed: Vec::new(),
+            fetching: false,
+            steps: 0,
+            in_vain: 0,
+            unreachable: None,
+            beside: None,
             art,
             player: None,
             player_number: 0,
@@ -632,8 +658,21 @@ impl App {
                     self.dirty = true;
                 }
                 Note::Suggestions(items) => {
-                    self.library.add_missing(items);
+                    let titles = self.library.add_missing(items);
+                    self.feed_with(titles);
+                }
+                Note::More(items) => {
+                    self.fetching = false;
                     self.dirty = true;
+                    let Some(items) = items else {
+                        self.unreachable = Some(Instant::now());
+                        continue;
+                    };
+                    self.steps += 1;
+                    let before = self.feed.len();
+                    let titles = self.library.add_missing(items);
+                    self.feed_with(titles);
+                    self.in_vain = if self.feed.len() > before { 0 } else { self.in_vain + 1 };
                 }
                 Note::Found(query, items) => {
                     self.found = (query, self.library.add_missing(items));
@@ -687,11 +726,41 @@ impl App {
         }
     }
 
+    /// adds what isn't in the feed yet to its end, best fit first
+    fn feed_with(&mut self, titles: Vec<usize>) {
+        let known: HashSet<usize> = self.feed.iter().copied().collect();
+        let new = titles.into_iter().filter(|title| !known.contains(title)).collect();
+        self.feed.extend(self.taste.beyond(&self.library, new));
+        self.dirty = true;
+    }
+
+    /// called while the end of the feed is near; asks for more unless that is underway or pointless
+    pub fn want_more(&mut self) {
+        let wait = self.unreachable.is_some_and(|since| since.elapsed() < TRY_AGAIN);
+        if self.fetching || wait || self.in_vain >= ENOUGH || !self.loaded {
+            return;
+        }
+        self.fetching = self.asks.send(Ask::More(self.steps, self.taste.favourites(FEED_GENRES))).is_ok();
+    }
+
+    /// what goes with a title, then everything else worth getting
+    pub fn beside(&mut self, title: usize) -> Vec<usize> {
+        if self.beside.as_ref().is_none_or(|(of, _)| *of != title) {
+            self.beside = Some((title, self.taste.beside(&self.library, title, 20)));
+        }
+        let mut list = self.beside.as_ref().map(|(_, list)| list.clone()).unwrap_or_default();
+        let near: HashSet<usize> = list.iter().copied().chain([title]).collect();
+        list.extend(self.feed.iter().copied().filter(|other| !near.contains(other)));
+        list
+    }
+
     /// a newer copy of the library takes over; everything the window remembers by place has to be found again in it
     fn adopt(&mut self, mut library: Library) {
         self.close_peek();
         library.keep_watched(&self.library);
         library.add_missing(self.library.items.iter().filter(|item| item.missing).cloned().collect());
+        self.beside = None;
+        self.feed = self.feed.iter().filter_map(|index| library.same(&self.library.items[*index])).filter(|index| library.items[*index].missing).collect();
         self.found.1 = self.found.1.iter().filter_map(|index| library.same(&self.library.items[*index])).collect();
         let place = |index: usize| self.library.items.get(index).and_then(|item| library.same(item));
         let view = |view: &View| match view {
