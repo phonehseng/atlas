@@ -40,7 +40,9 @@ pub struct Item {
     pub runtime: f64,
     pub path: String,
     pub added: f64,
+    /// the small picture in lists, and the large one behind the video
     pub art: String,
+    pub wide_art: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -269,7 +271,8 @@ fn parse(data: &str) -> Option<Item> {
         "Episode" => Kind::Episode,
         _ => return None,
     };
-    let art = ["thumb", "backdrop", "poster"].iter().map(|key| text(key)).find(|url| !url.is_empty()).unwrap_or_default();
+    let first = |keys: [&str; 3]| keys.iter().map(|key| text(key)).find(|url| !url.is_empty()).unwrap_or_default();
+    let (art, wide_art) = (first(["thumb", "backdrop", "poster"]), first(["backdrop", "thumb", "poster"]));
     Some(Item {
         id: text("id"),
         kind,
@@ -288,6 +291,7 @@ fn parse(data: &str) -> Option<Item> {
         path: text("path"),
         added: value["added"].as_f64().unwrap_or(0.0),
         art,
+        wide_art,
     })
 }
 

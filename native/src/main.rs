@@ -17,8 +17,8 @@ use app::{App, Note, Post, WM_NOTE, WM_TRACKS};
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ValidateRect};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetStockObject, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -53,6 +53,7 @@ fn main() -> Result<()> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     let module: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+    let back = COLORREF(page::BACK.swap_bytes() >> 8); // windows writes colours the other way round
     let arrow = unsafe { LoadCursorW(None, IDC_ARROW)? };
     for (class, handler) in [(MAIN, main_window as WndProc), (HOST, video_window), (BAR, bar_window)] {
         let class = WNDCLASSW {
@@ -60,7 +61,8 @@ fn main() -> Result<()> {
             lpfnWndProc: Some(handler),
             hInstance: module,
             hCursor: arrow,
-            hbrBackground: if class == HOST { HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0) } else { HBRUSH::default() },
+            // the colour before the first frame, so nothing flashes white
+            hbrBackground: if class == HOST { HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0) } else { unsafe { CreateSolidBrush(back) } },
             lpszClassName: class,
             ..Default::default()
         };
@@ -76,6 +78,7 @@ fn main() -> Result<()> {
     let window = make(MAIN, &HSTRING::from("Atlas"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, size, None)?;
     let host = make(HOST, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, (0, 0), Some(window))?;
     let bar = make(BAR, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
+    dark_frame(window, back);
     // how a second start finds this window
     unsafe { SetPropW(window, &name, Some(HANDLE(window.0)))? };
 
@@ -122,6 +125,24 @@ fn main() -> Result<()> {
     }
 }
 
+/// a dark title bar in the page's own colour, and dark menus
+fn dark_frame(window: HWND, back: COLORREF) {
+    let on = windows::core::BOOL(1);
+    unsafe {
+        let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &back as *const _ as *const _, 4);
+        // windows has no public call for dark menus; explorer uses this one, and without it they are just light
+        const SET_PREFERRED_APP_MODE: u32 = 135;
+        const FORCE_DARK: i32 = 2;
+        if let Ok(theme) = libloading::os::windows::Library::load_with_flags("uxtheme.dll", libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32) {
+            if let Ok(set) = theme.get_ordinal::<unsafe extern "system" fn(i32) -> i32>(SET_PREFERRED_APP_MODE as u16) {
+                set(FORCE_DARK);
+            }
+            std::mem::forget(theme); // the setting lives as long as the library stays loaded
+        }
+    }
+}
+
 fn show_open_window(name: &HSTRING) {
     let mut window = HWND::default();
     while let Ok(found) = unsafe { FindWindowExW(None, Some(window), MAIN, PCWSTR::null()) } {
@@ -155,7 +176,8 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             let _ = unsafe { ValidateRect(Some(window), None) };
             app.draw();
         }),
-        WM_ERASEBKGND => return LRESULT(1), // everything is painted anyway, erasing first would flicker
+        // once the app paints by itself, erasing first would flicker
+        WM_ERASEBKGND if with_app(|_| ()).is_some() => return LRESULT(1),
         WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => with_app(App::resized),
         WM_GETMINMAXINFO => {
             let scale = unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0;

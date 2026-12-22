@@ -7,6 +7,7 @@ use crate::page;
 use crate::player::{Mode, Player, Then};
 use crate::settings::Settings;
 use crate::taste::Taste;
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -114,6 +115,11 @@ pub struct App {
     video: Rect,
     slide: Option<Slide>,
     controls_until: Option<Instant>,
+    /// how far each thing under the mouse has lit up, from 0 to 1
+    glows: HashMap<u64, f32>,
+    /// when this page came up, for its fade
+    pub shown_since: Instant,
+    frame: f32,
     last_mouse: (i32, i32),
     last_tick: Instant,
 }
@@ -155,6 +161,9 @@ impl App {
             video: Rect::default(),
             slide: None,
             controls_until: None,
+            glows: HashMap::new(),
+            shown_since: Instant::now(),
+            frame: 0.0,
             last_mouse: (0, 0),
             last_tick: Instant::now(),
         }
@@ -202,6 +211,10 @@ impl App {
     }
 
     fn show(&mut self, view: View, scroll: f32) {
+        if view != self.view {
+            self.shown_since = Instant::now();
+            self.glows.clear();
+        }
         self.view = view;
         self.scroll = scroll;
         self.scroll_to = scroll;
@@ -322,7 +335,7 @@ impl App {
                 }
                 Note::Art(pixels) => {
                     let picture = pixels.size.and_then(|(w, h, bytes)| self.canvas().picture(&bytes, w, h).ok());
-                    self.art.arrived(pixels.url, picture);
+                    self.art.arrived(pixels.key, picture);
                     self.dirty = true;
                 }
                 Note::Video(number, event) if number == self.player_number => self.video_event(event),
@@ -549,7 +562,7 @@ impl App {
         } else if places.tracks.holds(x, y) {
             let _ = unsafe { PostMessageW(Some(self.window), WM_TRACKS, WPARAM(0), LPARAM(0)) };
         } else if places.volume.holds(x, y) {
-            let level = (x - places.volume.x - 8.0) / (places.volume.w - 16.0);
+            let level = (x - places.volume.x - 4.0) / (places.volume.w - 8.0);
             self.set_volume(level as f64 * 100.0);
         } else if x >= places.line.x - 8.0 && x <= places.line.right() + 8.0 {
             unsafe { SetCapture(self.bar) };
@@ -652,11 +665,26 @@ impl App {
     }
 
     // ---------------------------------------------------------------- frames
+    /// eases something in while the mouse is on it and out again after
+    pub fn glow(&mut self, key: u64, over: bool) -> f32 {
+        let goal = if over { 1.0 } else { 0.0 };
+        let now = self.glows.get(&key).copied().unwrap_or(0.0);
+        let next = now + (goal - now) * (1.0 - (-self.frame * 14.0).exp());
+        if (goal - next).abs() < 0.01 {
+            if over { self.glows.insert(key, 1.0) } else { self.glows.remove(&key) };
+            return goal;
+        }
+        self.glows.insert(key, next);
+        self.moving = true;
+        next
+    }
+
     /// brings everything up to date; true while something still moves
     pub fn tick(&mut self) -> bool {
         // after a pause the first step is a normal frame, not a jump
         let step = self.last_tick.elapsed().as_secs_f32().min(1.0 / 30.0);
         self.last_tick = Instant::now();
+        self.frame = step;
         self.scroll_to = self.scroll_to.clamp(0.0, self.deepest.max(0.0));
         let rest = self.scroll_to - self.scroll;
         if rest != 0.0 {

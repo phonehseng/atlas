@@ -9,12 +9,12 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 
 /// pictures kept ready; a screenful is about thirty
-const KEEP: usize = 90;
+const KEEP: usize = 70;
 /// only the latest wishes count: scrolling fast past a row shouldn't load it
 const QUEUE: usize = 48;
 
 pub struct Pixels {
-    pub url: String,
+    pub key: Key,
     pub size: Option<(u32, u32, Vec<u8>)>,
 }
 
@@ -24,12 +24,14 @@ pub struct Shown {
     used: u64,
 }
 
-type Queue = Arc<(Mutex<Vec<(String, u32)>>, Condvar)>;
+/// the address of a picture and how wide it is shown: enlarging a small copy would look blurred
+pub type Key = (String, u32);
+type Queue = Arc<(Mutex<Vec<Key>>, Condvar)>;
 
 pub struct Art {
-    ready: HashMap<String, Shown>,
-    asked: HashSet<String>,
-    missing: HashSet<String>,
+    ready: HashMap<Key, Shown>,
+    asked: HashSet<Key>,
+    missing: HashSet<Key>,
     queue: Queue,
     clock: u64,
 }
@@ -56,7 +58,7 @@ impl Art {
                         }
                     };
                     let size = load(&url, &own, &old, &server).and_then(|bytes| decode(&bytes, width).ok());
-                    deliver(Pixels { url, size });
+                    deliver(Pixels { key: (url, width), size });
                 }
             });
         }
@@ -66,38 +68,40 @@ impl Art {
     /// the picture if it's ready; otherwise it's on its way
     pub fn get(&mut self, url: &str, width: u32) -> Option<&Shown> {
         self.clock += 1;
-        if url.is_empty() || self.missing.contains(url) {
+        // in steps, so resizing the window doesn't load everything again for every pixel
+        let key = (url.to_string(), width.div_ceil(160) * 160);
+        if url.is_empty() || self.missing.contains(&key) {
             return None;
         }
-        if !self.ready.contains_key(url) {
-            if self.asked.insert(url.to_string()) {
+        if !self.ready.contains_key(&key) {
+            if self.asked.insert(key.clone()) {
                 let mut wishes = self.queue.0.lock().unwrap();
                 if wishes.len() >= QUEUE {
                     let dropped = wishes.remove(0);
-                    self.asked.remove(&dropped.0);
+                    self.asked.remove(&dropped);
                 }
-                wishes.push((url.to_string(), width));
+                wishes.push(key);
                 self.queue.1.notify_one();
             }
             return None;
         }
-        let shown = self.ready.get_mut(url)?;
+        let shown = self.ready.get_mut(&key)?;
         shown.used = self.clock;
         Some(shown)
     }
 
-    pub fn arrived(&mut self, url: String, picture: Option<ID2D1Bitmap>) {
-        self.asked.remove(&url);
+    pub fn arrived(&mut self, key: Key, picture: Option<ID2D1Bitmap>) {
+        self.asked.remove(&key);
         let Some(picture) = picture else {
-            self.missing.insert(url);
+            self.missing.insert(key);
             return;
         };
         if self.ready.len() >= KEEP
-            && let Some(oldest) = self.ready.iter().min_by_key(|(_, shown)| shown.used).map(|(url, _)| url.clone())
+            && let Some(oldest) = self.ready.iter().min_by_key(|(_, shown)| shown.used).map(|(key, _)| key.clone())
         {
             self.ready.remove(&oldest);
         }
-        self.ready.insert(url, Shown { picture, since: Instant::now(), used: self.clock });
+        self.ready.insert(key, Shown { picture, since: Instant::now(), used: self.clock });
     }
 
     /// after the graphics driver restarts nothing drawn before is valid

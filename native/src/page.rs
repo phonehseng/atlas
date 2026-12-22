@@ -1,26 +1,41 @@
-//! what the window shows: a plain white page of pictures and blue links, and a watch page with the list beside it
+//! what the window shows: dark, quiet pages of pictures, and a watch page with the list beside the video
 use crate::app::{App, Do, View};
-use crate::gfx::{Canvas, Font, Rect, font};
+use crate::gfx::{Canvas, Rect, font, icon};
 use crate::library::{Kind, Library, Shelf};
 use crate::player::Mode;
 
-pub const WHITE: u32 = 0xffffff;
-pub const INK: u32 = 0x111111;
-const LINK: u32 = 0x0033cc;
-const SOFT: u32 = 0x666666;
-const LINE: u32 = 0xcccccc;
-const PALE: u32 = 0xf2f2f2;
-pub const RED: u32 = 0xcc0000;
+pub const BACK: u32 = 0x0e0e11;
+const PANEL: u32 = 0x1b1b20;
+const RAISED: u32 = 0x2b2b32;
+const TEXT: u32 = 0xf4f4f6;
+const SOFT: u32 = 0xa2a2ad;
+const FAINT: u32 = 0x5c5c67;
+const ACCENT: u32 = 0xffb224;
+const ALERT: u32 = 0xff8a7a;
 
-const TOP: f32 = 64.0;
-const EDGE: f32 = 28.0;
-const WIDEST: f32 = 1320.0;
-const GAP: f32 = 18.0;
-const CELL: f32 = 214.0;
-/// room under a picture for a title of two lines and one grey line
-const CAPTION: f32 = 58.0;
-pub const BAR: f32 = 40.0;
-const FADE: f32 = 0.15;
+const TOP: f32 = 76.0;
+const EDGE: f32 = 36.0;
+const WIDEST: f32 = 1560.0;
+const GAP: f32 = 20.0;
+const CELL: f32 = 236.0;
+/// room under a picture for a title and one quieter line
+const CAPTION: f32 = 54.0;
+pub const BAR: f32 = 52.0;
+const ROUND: f32 = 10.0;
+/// seconds a picture takes to fade in, and a page
+const FADE: f32 = 0.22;
+const TURN: f32 = 0.16;
+
+// signs in windows' icon fonts
+const PLAY: &str = "\u{f5b0}";
+const PAUSE: &str = "\u{f8ae}";
+const SEARCH: &str = "\u{e721}";
+const SPEAKER: &str = "\u{e767}";
+const SILENT: &str = "\u{e74f}";
+const TRACKS: &str = "\u{ed1e}";
+const FULL: &str = "\u{e740}";
+const SMALL: &str = "\u{e73f}";
+const DONE: &str = "\u{e73e}";
 
 pub const TABS: [(&str, View); 4] = [
     ("Home", View::Home),
@@ -29,28 +44,48 @@ pub const TABS: [(&str, View); 4] = [
     ("Anime", View::Shelf(Shelf::Anime)),
 ];
 
+/// what can light up under the mouse; the number of the thing itself is added
+const GLOW_TAB: u64 = 1 << 32;
+const GLOW_CELL: u64 = 2 << 32;
+const GLOW_ROW: u64 = 3 << 32;
+const GLOW_SEASON: u64 = 4 << 32;
+const GLOW_BUTTON: u64 = 5 << 32;
+
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+fn length(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round() as u64;
+    if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{minutes} min") }
+}
+
+fn mix(from: u32, to: u32, share: f32) -> u32 {
+    let part = |shift: u32| {
+        let (a, b) = ((from >> shift & 0xff) as f32, (to >> shift & 0xff) as f32);
+        ((a + (b - a) * share).round() as u32) << shift
+    };
+    part(16) | part(8) | part(0)
+}
+
 /// where everything sits sideways: (left edge, usable width)
 fn column(width: f32) -> (f32, f32) {
     let usable = (width - EDGE * 2.0).min(WIDEST);
-    ((width - usable) / 2.0, usable)
+    (((width - usable) / 2.0).round(), usable)
 }
 
 /// the picture's place on a watch page
 pub fn video_place(area: (f32, f32)) -> Rect {
     let (left, usable) = column(area.0);
-    let width = (usable * 0.64).min((area.1 - TOP - 230.0).max(200.0) * 16.0 / 9.0);
-    Rect::new(left, TOP + 16.0, width.floor(), (width * 9.0 / 16.0).floor())
+    let width = (usable * 0.65).min((area.1 - TOP - 250.0).max(200.0) * 16.0 / 9.0);
+    Rect::new(left, TOP + 4.0, width.floor(), (width * 9.0 / 16.0).floor())
 }
 
 pub fn draw(app: &mut App, canvas: &mut Canvas) {
     let area = canvas.area();
     app.zones.clear();
-    canvas.clear(WHITE);
+    canvas.clear(BACK);
     let height = match app.view.clone() {
         View::Home => home(app, canvas, area),
         View::Shelf(shelf) => {
@@ -58,94 +93,86 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             grid(app, canvas, area, &list, "Nothing here yet.")
         }
         View::Search => {
-            let list = app.library.search(&app.query);
-            let nothing = format!("Nothing called \"{}\" in your library.", app.query);
+            let list = if app.query.is_empty() { Vec::new() } else { app.library.search(&app.query) };
+            let nothing = if app.query.is_empty() { "Type a title.".into() } else { format!("No \u{201c}{}\u{201d} in your library.", app.query) };
             grid(app, canvas, area, &list, &nothing)
         }
         View::Title(title) => watch(app, canvas, area, title),
     };
     app.deepest = (height - area.1).max(0.0);
+    let age = app.shown_since.elapsed().as_secs_f32();
+    if age < TURN {
+        canvas.veil(Rect::new(0.0, 0.0, area.0, area.1), BACK, 1.0 - age / TURN);
+        app.moving = true;
+    }
     header(app, canvas, area);
 }
 
 fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
-    canvas.fill(Rect::new(0.0, 0.0, area.0, TOP), WHITE);
-    canvas.fill(Rect::new(0.0, TOP - 1.0, area.0, 1.0), LINE);
+    canvas.fill(Rect::new(0.0, 0.0, area.0, TOP - 8.0), BACK);
+    // pages slide under it softly instead of being cut off
+    for step in 0..8 {
+        canvas.veil(Rect::new(0.0, TOP - 8.0 + step as f32, area.0, 1.0), BACK, 1.0 - step as f32 / 8.0);
+    }
     // whatever scrolled under the header can't be clicked
     app.zones.retain(|(rect, _)| rect.bottom() > TOP);
     let (left, usable) = column(area.0);
-    canvas.text("Atlas", Rect::new(left, 17.0, 90.0, 34.0), font(26).bold(), INK);
-    canvas.fill(Rect::new(left, 47.0, 66.0, 3.0), RED);
-    app.zones.push((Rect::new(left, 10.0, 80.0, 44.0), Do::Go(View::Home)));
-    let mut x = left + 104.0;
-    for (name, view) in TABS {
+    canvas.text("Atlas", Rect::new(left, 18.0, 100.0, 36.0), font(26).bold(), TEXT);
+    app.zones.push((Rect::new(left - 6.0, 14.0, 90.0, 42.0), Do::Go(View::Home)));
+    let mut x = left + 112.0;
+    for (n, (name, view)) in TABS.into_iter().enumerate() {
         let here = app.view == view;
-        let look = if here { font(15).bold() } else { font(15) };
-        let width = canvas.measure(name, look, 200.0).0;
-        let zone = Rect::new(x - 8.0, 12.0, width + 16.0, 40.0);
-        link(app, canvas, name, Rect::new(x, 24.0, width + 2.0, 20.0), zone, look, if here { INK } else { LINK });
+        let width = canvas.measure(name, font(15).bold(), 200.0).0;
+        let zone = Rect::new(x - 12.0, 18.0, width + 24.0, 36.0);
+        let glow = app.glow(GLOW_TAB + n as u64, zone.holds(app.mouse.0, app.mouse.1));
+        canvas.text(name, Rect::new(x, 26.0, width + 2.0, 22.0), font(15).bold(), if here { TEXT } else { mix(SOFT, TEXT, glow) });
         app.zones.push((zone, Do::Go(view)));
-        x += width + 26.0;
+        x += width + 28.0;
     }
-    let wide = (left + usable - x - 10.0).clamp(140.0, 340.0);
-    let field = Rect::new(left + usable - wide, 17.0, wide, 30.0);
+    let wide = (left + usable - x - 10.0).clamp(150.0, 340.0);
+    let field = Rect::new(left + usable - wide, 18.0, wide, 36.0);
     let typing = app.view == View::Search;
-    canvas.outline(field, if typing { SOFT } else { LINE });
-    let inside = Rect::new(field.x + 9.0, field.y + 6.0, field.w - 18.0, 19.0);
-    if typing {
-        canvas.text(&app.query.clone(), inside, font(15), INK);
+    canvas.round(field, 18.0, if typing { RAISED } else { PANEL });
+    canvas.text(SEARCH, Rect::new(field.x + 14.0, field.y + 11.0, 18.0, 18.0), icon(14), SOFT);
+    let inside = Rect::new(field.x + 38.0, field.y + 7.0, field.w - 54.0, 22.0);
+    if typing && !app.query.is_empty() {
+        canvas.text(&app.query.clone(), inside, font(15), TEXT);
         let end = canvas.measure(&app.query, font(15), 1000.0).0.min(inside.w);
-        canvas.fill(Rect::new(inside.x + end + 1.0, inside.y, 1.0, 18.0), INK);
+        canvas.fill(Rect::new(inside.x + end + 2.0, inside.y + 2.0, 1.5, 18.0), ACCENT);
     } else {
-        canvas.text("Type to search", inside, font(15), 0x8a8a8a);
+        canvas.text("Search", inside, font(15), FAINT);
     }
     app.zones.push((field, Do::Search));
 }
 
-/// blue text that is underlined under the mouse, like a link always was
-fn link(app: &App, canvas: &mut Canvas, text: &str, rect: Rect, zone: Rect, look: Font, rgb: u32) {
-    canvas.text(text, rect, look, rgb);
-    if zone.holds(app.mouse.0, app.mouse.1) {
-        let width = canvas.measure(text, look, rect.w).0.min(rect.w);
-        canvas.fill(Rect::new(rect.x, rect.y + look.size as f32 + 2.0, width, 1.0), rgb);
-    }
-}
-
 fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
-    let (_, usable) = column(area.0);
+    let (left, usable) = column(area.0);
     let across = columns(usable);
-    let mut y = TOP + 20.0 - app.scroll;
+    let mut y = TOP + 6.0 - app.scroll;
     if !app.loaded {
         return 0.0;
     }
     if app.library.items.is_empty() {
-        let (left, usable) = column(area.0);
-        canvas.text("There is nothing to watch yet.", Rect::new(left, y, usable, 30.0), font(20).bold(), INK);
+        canvas.text("There is nothing to watch yet.", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
         return 0.0;
     }
     let carry_on = app.library.carry_on(across);
     let recommended = app.taste.recommend(&app.library, across * 3);
     let newest = app.library.newest(across * 2);
-    for (heading, list) in [("Continue watching", carry_on), ("Recommended for you", recommended), ("New in your library", newest)] {
+    for (heading, list) in [("Continue watching", carry_on), ("For you", recommended), ("New", newest)] {
         if !list.is_empty() {
-            y = row_heading(canvas, area, y, heading);
-            y = cells(app, canvas, area, y, &list) + 14.0;
+            canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
+            y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
         }
     }
     y + app.scroll + EDGE
 }
 
-fn row_heading(canvas: &mut Canvas, area: (f32, f32), y: f32, heading: &str) -> f32 {
-    let (left, usable) = column(area.0);
-    canvas.text(heading, Rect::new(left, y, usable, 24.0), font(18).bold(), INK);
-    y + 32.0
-}
-
 fn grid(app: &mut App, canvas: &mut Canvas, area: (f32, f32), list: &[usize], nothing: &str) -> f32 {
-    let y = TOP + 22.0 - app.scroll;
+    let y = TOP + 8.0 - app.scroll;
     if list.is_empty() && app.loaded {
         let (left, usable) = column(area.0);
-        canvas.text(nothing, Rect::new(left, y, usable, 24.0), font(16), SOFT);
+        canvas.text(nothing, Rect::new(left, y, usable, 26.0), font(16), SOFT);
         return 0.0;
     }
     cells(app, canvas, area, y, list) + app.scroll + EDGE
@@ -171,54 +198,50 @@ fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &
 }
 
 fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
+    let over = place.y + place.h > TOP && app.mouse.1 > TOP && place.holds(app.mouse.0, app.mouse.1);
+    let glow = app.glow(GLOW_CELL + index as u64, over);
     let picture = Rect::new(place.x, place.y, place.w, place.h - CAPTION);
-    let item = &app.library.items[index];
-    let (art, kind, runtime) = (item.art.clone(), item.kind, item.runtime);
+    let grow = 3.0 * glow;
+    let larger = Rect::new(picture.x - grow, picture.y - grow, picture.w + grow * 2.0, picture.h + grow * 2.0);
+    thumbnail(app, canvas, larger, index, ROUND);
     let (name, about) = caption(&app.library, index);
-    thumbnail(app, canvas, picture, index, &art);
-    if kind != Kind::Series && runtime > 0.0 {
-        let text = clock(runtime);
-        let width = canvas.measure(&text, font(12).bold(), 100.0).0 + 8.0;
-        let tag = Rect::new(picture.right() - width - 4.0, picture.bottom() - 21.0, width, 17.0);
-        canvas.fill(tag, INK);
-        canvas.text(&text, Rect::new(tag.x + 4.0, tag.y + 2.0, width, 15.0), font(12).bold(), WHITE);
-    }
-    let look = font(14).bold().wrap();
-    let lines = canvas.measure(&name, look, place.w).1.min(34.0);
-    let over = place.holds(app.mouse.0, app.mouse.1);
-    canvas.text(&name, Rect::new(place.x, picture.bottom() + 6.0, place.w, 34.0), look, if over { RED } else { LINK });
-    canvas.text(&about, Rect::new(place.x, picture.bottom() + 8.0 + lines, place.w, 16.0), font(12), SOFT);
+    let y = picture.bottom() + 9.0;
+    canvas.text(&name, Rect::new(place.x, y, place.w, 20.0), font(14).bold(), TEXT);
+    canvas.text(&about, Rect::new(place.x, y + 20.0, place.w, 18.0), font(13), mix(SOFT, TEXT, glow * 0.5));
     app.zones.push((place, Do::Open(index)));
 }
 
-fn thumbnail(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize, art: &str) {
-    canvas.fill(picture, PALE);
-    if let Some(shown) = app.art.get(art, (CELL * 1.25 * canvas.scale) as u32) {
+fn thumbnail(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize, radius: f32) {
+    canvas.round(picture, radius, PANEL);
+    let art = app.library.items[index].art.clone();
+    if let Some(shown) = app.art.get(&art, (picture.w * canvas.scale) as u32) {
         let age = shown.since.elapsed().as_secs_f32();
-        canvas.draw_picture(&shown.picture, picture, (age / FADE).min(1.0));
+        canvas.draw_picture(&shown.picture, picture, radius, (age / FADE).min(1.0));
         app.moving |= age < FADE;
     }
-    canvas.outline(picture, LINE);
     let watched = app.library.watched(index);
     let runtime = app.library.items[index].runtime;
     if watched.position > 0.0 && runtime > 0.0 {
-        let done = Rect::new(picture.x, picture.bottom() - 4.0, picture.w, 4.0);
-        canvas.fill(done, LINE);
-        canvas.fill(Rect { w: done.w * (watched.position / runtime).min(1.0) as f32, ..done }, RED);
+        let done = Rect::new(picture.x + 10.0, picture.bottom() - 12.0, picture.w - 20.0, 4.0);
+        canvas.round(done, 2.0, 0x4a4a52);
+        canvas.round(Rect { w: (done.w * (watched.position / runtime).min(1.0) as f32).max(4.0), ..done }, 2.0, ACCENT);
     }
 }
 
 fn episode_name(library: &Library, index: usize) -> String {
     let item = &library.items[index];
-    format!("Season {}, episode {}: {}", item.season, item.episode, item.name)
+    format!("Season {}, episode {} · {}", item.season, item.episode, item.name)
 }
 
-/// the blue line and the grey line under a picture
+/// the title and the quieter line under a picture
 fn caption(library: &Library, index: usize) -> (String, String) {
     let item = &library.items[index];
     match item.kind {
         Kind::Episode => (item.series_name.clone(), format!("S{} E{} · {}", item.season, item.episode, item.name)),
-        Kind::Movie => (item.name.clone(), year(item.year)),
+        Kind::Movie => {
+            let facts = [year(item.year), if item.runtime > 0.0 { length(item.runtime) } else { String::new() }];
+            (item.name.clone(), facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" · "))
+        }
         Kind::Series => {
             let count = library.episodes(index).len();
             let count = format!("{count} episode{}", if count == 1 { "" } else { "s" });
@@ -231,14 +254,14 @@ fn year(year: i64) -> String {
     if year > 0 { year.to_string() } else { String::new() }
 }
 
+/// the one thing to press on a page: a light pill, which nothing else looks like
 fn button(app: &mut App, canvas: &mut Canvas, x: f32, y: f32, text: &str, action: Do) -> f32 {
-    let width = canvas.measure(text, font(16).bold(), 400.0).0 + 52.0;
-    let place = Rect::new(x, y, width, 38.0);
-    let over = place.holds(app.mouse.0, app.mouse.1);
-    canvas.round(place, 3.0, if over { 0xe00000 } else { RED });
-    let (cx, cy) = (x + 17.0, y + 19.0);
-    canvas.shape(&[(cx, cy - 7.0), (cx + 12.0, cy), (cx, cy + 7.0)], WHITE);
-    canvas.text(text, Rect::new(x + 37.0, y + 10.0, width, 20.0), font(16).bold(), WHITE);
+    let width = canvas.measure(text, font(15).bold(), 400.0).0 + 64.0;
+    let place = Rect::new(x, y, width, 42.0);
+    let glow = app.glow(GLOW_BUTTON, place.holds(app.mouse.0, app.mouse.1));
+    canvas.round(place, 21.0, mix(0xe9e9ee, 0xffffff, glow));
+    canvas.text(PLAY, Rect::new(x + 21.0, y + 13.0, 20.0, 20.0), icon(16), BACK);
+    canvas.text(text, Rect::new(x + 45.0, y + 10.0, width, 22.0), font(15).bold(), BACK);
     app.zones.push((place, action));
     width
 }
@@ -250,85 +273,75 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     let film = app.player.as_ref().is_some_and(|p| p.mode == Mode::Film && p.item == current);
 
     // the picture itself is mpv's; until its first frame the artwork stands in
-    let art = app.library.items[current].art.clone();
-    canvas.fill(video, if film { 0 } else { PALE });
-    if !film && let Some(shown) = app.art.get(&art, (CELL * 1.25 * canvas.scale) as u32) {
-        canvas.draw_picture(&shown.picture, video, 1.0);
+    canvas.fill(video, if film { 0 } else { PANEL });
+    let art = app.library.items[current].wide_art.clone();
+    if !film && let Some(shown) = app.art.get(&art, (video.w * canvas.scale) as u32) {
+        let age = shown.since.elapsed().as_secs_f32();
+        canvas.draw_picture(&shown.picture, video, 0.0, (age / FADE).min(1.0));
+        app.moving |= age < FADE;
     }
-    canvas.outline(video, LINE);
     app.zones.push((video, Do::Video));
 
-    let mut y = video.bottom() + if film { BAR } else { 0.0 } + 16.0;
+    let mut y = video.bottom() + if film { BAR } else { 0.0 } + 18.0;
     let item = app.library.items[title].clone();
-    canvas.text(&item.name, Rect::new(left, y, video.w, 30.0), font(24).bold(), INK);
-    y += 32.0;
+    canvas.text(&item.name, Rect::new(left, y, video.w, 38.0), font(28).bold(), TEXT);
+    y += 42.0;
     let playing = &app.library.items[current];
     let mut facts = vec![year(item.year), item.age.clone()];
     if playing.runtime > 0.0 {
-        facts.push(format!("{} min", (playing.runtime / 60.0).round()));
+        facts.push(length(playing.runtime));
     }
     facts.extend(item.genres.iter().take(3).cloned());
     facts.retain(|fact| !fact.is_empty());
-    canvas.text(&facts.join(" · "), Rect::new(left, y, video.w, 18.0), font(14), SOFT);
-    y += 26.0;
+    canvas.text(&facts.join(" · "), Rect::new(left, y, video.w, 20.0), font(14), SOFT);
+    y += 32.0;
     if playing.kind == Kind::Episode {
         let name = episode_name(&app.library, current);
-        canvas.text(&name, Rect::new(left, y, video.w, 20.0), font(15).bold(), INK);
-        y += 26.0;
+        canvas.text(&name, Rect::new(left, y, video.w, 22.0), font(15).bold(), TEXT);
+        y += 32.0;
     }
     if !app.notice.is_empty() {
-        canvas.text(&app.notice.clone(), Rect::new(left, y, video.w, 20.0), font(15).bold(), RED);
-        y += 26.0;
+        canvas.text(&app.notice.clone(), Rect::new(left, y, video.w, 22.0), font(15).bold(), ALERT);
+        y += 32.0;
     }
 
     let next = app.library.after(current);
     let credits = app.player.as_ref().is_some_and(|p| p.in_credits);
     if let (true, Some(next)) = (credits, next) {
-        let name = format!("Next: {}", episode_name(&app.library, next));
-        canvas.text(&name, Rect::new(left, y + 2.0, video.w, 20.0), font(15), INK);
-        y += 28.0;
-        button(app, canvas, left, y, "Play it now", Do::Play(next, false));
-        y += 52.0;
+        button(app, canvas, left, y, "Next episode", Do::Play(next, false));
+        y += 60.0;
     } else if !film {
         let at = app.library.watched(current).position;
-        let text = if at > 0.0 { format!("Resume at {}", clock(at)) } else { "Play".to_string() };
+        let text = if at > 0.0 { format!("Resume from {}", clock(at)) } else { "Play".to_string() };
         let width = button(app, canvas, left, y, &text, Do::Play(current, false));
         if at > 0.0 {
-            let again = Rect::new(left + width + 18.0, y + 11.0, 160.0, 18.0);
-            let zone = Rect::new(again.x - 6.0, y, 150.0, 38.0);
-            link(app, canvas, "Start from the beginning", again, zone, font(14), LINK);
+            let words = "Start over";
+            let wide = canvas.measure(words, font(15).bold(), 200.0).0;
+            let zone = Rect::new(left + width + 8.0, y, wide + 32.0, 42.0);
+            let glow = app.glow(GLOW_BUTTON + 1, zone.holds(app.mouse.0, app.mouse.1));
+            canvas.text(words, Rect::new(zone.x + 16.0, y + 10.0, wide + 2.0, 22.0), font(15).bold(), mix(SOFT, TEXT, glow));
             app.zones.push((zone, Do::Play(current, true)));
         }
-        y += 52.0;
+        y += 60.0;
     }
     let about = &app.library.items[current].overview;
     let about = if about.is_empty() { item.overview.clone() } else { about.clone() };
-    canvas.text(&about, Rect::new(left, y, video.w, (area.1 - y - 12.0).max(0.0)), font(14).wrap(), INK);
+    let room = (area.1 - y - 16.0).max(0.0);
+    canvas.text(&about, Rect::new(left, y, video.w.min(820.0), room), font(15).wrap(), 0xcfcfd6);
 
-    let side = video.right() + 26.0;
-    let list = Rect::new(side, TOP, left + usable - side, area.1 - TOP);
-    let mut inner = 0.0;
-    canvas_clip(app, canvas, list, |app, canvas| {
-        inner = if item.kind == Kind::Series { episodes(app, canvas, list, title) } else { more_like_it(app, canvas, list, title) };
-    });
-    inner
-}
-
-/// draws a scrolling column; its links only count where they can be seen
-fn canvas_clip(app: &mut App, canvas: &mut Canvas, rect: Rect, draw: impl FnOnce(&mut App, &mut Canvas)) {
+    let side = video.right() + 28.0;
+    let list = Rect::new(side, TOP, left + usable - side + 8.0, area.1 - TOP);
+    canvas.start_clip(list);
     let before = app.zones.len();
-    canvas.start_clip(rect);
-    draw(app, canvas);
+    let inner = if item.kind == Kind::Series { episodes(app, canvas, list, title) } else { suggestions(app, canvas, list, title) };
     canvas.stop_clip();
+    // links in a scrolling list only count where they can be seen
     for (zone, _) in &mut app.zones[before..] {
-        let bottom = zone.bottom().min(rect.bottom());
-        zone.y = zone.y.max(rect.y);
+        let bottom = zone.bottom().min(list.bottom());
+        zone.y = zone.y.max(list.y);
         zone.h = (bottom - zone.y).max(0.0);
     }
-}
-
-fn season_name(season: i64) -> String {
-    if season == 0 { "Specials".into() } else { format!("Season {season}") }
+    inner
 }
 
 fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f32 {
@@ -336,70 +349,72 @@ fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f3
     let mut seasons: Vec<i64> = all.iter().map(|e| app.library.items[*e].season).collect();
     seasons.dedup();
     seasons.sort_by_key(|season| if *season == 0 { i64::MAX } else { *season });
-    let mut y = list.y + 18.0 - app.scroll;
+    let mut y = list.y + 4.0 - app.scroll;
     let mut x = list.x;
-    for season in seasons {
-        let here = season == app.season;
-        let look = if here { font(14).bold() } else { font(14) };
-        let name = season_name(season);
-        let width = canvas.measure(&name, look, 200.0).0;
-        if x + width > list.right() && x > list.x {
-            x = list.x;
-            y += 26.0;
+    if seasons.len() > 1 {
+        for season in seasons {
+            let here = season == app.season;
+            let name = if season == 0 { "Specials".to_string() } else { format!("Season {season}") };
+            let width = canvas.measure(&name, font(13).bold(), 200.0).0 + 26.0;
+            if x + width > list.right() && x > list.x {
+                x = list.x;
+                y += 40.0;
+            }
+            let zone = Rect::new(x, y, width, 32.0);
+            let glow = app.glow(GLOW_SEASON + season as u64, zone.holds(app.mouse.0, app.mouse.1));
+            canvas.round(zone, 16.0, if here { TEXT } else { mix(PANEL, RAISED, glow) });
+            canvas.text(&name, Rect::new(x + 13.0, y + 7.0, width, 20.0), font(13).bold(), if here { BACK } else { TEXT });
+            app.zones.push((zone, Do::Season(season)));
+            x += width + 8.0;
         }
-        let zone = Rect::new(x - 5.0, y - 4.0, width + 10.0, 26.0);
-        link(app, canvas, &name, Rect::new(x, y, width + 2.0, 18.0), zone, look, if here { INK } else { LINK });
-        app.zones.push((zone, Do::Season(season)));
-        x += width + 18.0;
+        y += 44.0;
     }
-    y += 32.0;
     let shown: Vec<usize> = all.into_iter().filter(|e| app.library.items[*e].season == app.season).collect();
     for episode in shown {
         let item = &app.library.items[episode];
-        let name = format!("{}. {}", item.episode, item.name);
-        let watched = app.library.watched(episode);
-        let mut about = clock(item.runtime);
-        if watched.played {
-            about.push_str(" · Watched");
-        }
-        y = side_row(app, canvas, list, y, episode, &name, &about, Do::Play(episode, false));
+        let (name, about) = (format!("{}. {}", item.episode, item.name), length(item.runtime));
+        let watched = app.library.watched(episode).played;
+        y = side_row(app, canvas, list, y, episode, &name, &about, watched, Do::Play(episode, false));
     }
     y + app.scroll + EDGE
 }
 
-fn more_like_it(app: &mut App, canvas: &mut Canvas, list: Rect, film: usize) -> f32 {
-    let mut y = list.y + 18.0 - app.scroll;
-    let related = app.taste.beside(&app.library, film, 20);
-    if !related.is_empty() {
-        canvas.text("Recommended", Rect::new(list.x, y, list.w, 20.0), font(15).bold(), INK);
-        y += 30.0;
-    }
-    for other in related {
+fn suggestions(app: &mut App, canvas: &mut Canvas, list: Rect, film: usize) -> f32 {
+    let mut y = list.y + 4.0 - app.scroll;
+    for other in app.taste.beside(&app.library, film, 20) {
         let (name, about) = caption(&app.library, other);
-        y = side_row(app, canvas, list, y, other, &name, &about, Do::Open(other));
+        y = side_row(app, canvas, list, y, other, &name, &about, false, Do::Open(other));
     }
     y + app.scroll + EDGE
 }
 
 #[allow(clippy::too_many_arguments)]
-fn side_row(app: &mut App, canvas: &mut Canvas, list: Rect, y: f32, index: usize, name: &str, about: &str, action: Do) -> f32 {
-    const HEIGHT: f32 = 84.0;
+fn side_row(app: &mut App, canvas: &mut Canvas, list: Rect, y: f32, index: usize, name: &str, about: &str, watched: bool, action: Do) -> f32 {
+    const HEIGHT: f32 = 92.0;
     if y + HEIGHT < list.y || y > list.bottom() {
         return y + HEIGHT; // out of sight: nothing to draw, no picture to load
     }
-    let row = Rect::new(list.x, y, list.w, HEIGHT);
-    let over = row.holds(app.mouse.0, app.mouse.1);
-    if index == app.current {
-        canvas.fill(row, PALE);
+    let row = Rect::new(list.x, y, list.w - 8.0, HEIGHT - 4.0);
+    let over = app.mouse.1 > list.y && row.holds(app.mouse.0, app.mouse.1);
+    let glow = app.glow(GLOW_ROW + index as u64, over);
+    let here = index == app.current;
+    if here || glow > 0.0 {
+        canvas.round(row, ROUND, if here { mix(PANEL, RAISED, glow) } else { mix(BACK, PANEL, glow) });
     }
-    let picture = Rect::new(row.x + 6.0, y + 6.0, 128.0, 72.0);
-    let art = app.library.items[index].art.clone();
-    thumbnail(app, canvas, picture, index, &art);
-    let x = picture.right() + 12.0;
+    let picture = Rect::new(row.x + 8.0, y + 8.0, 128.0, 72.0);
+    thumbnail(app, canvas, picture, index, 7.0);
+    let x = picture.right() + 14.0;
+    let wide = row.right() - x - 10.0;
     let look = font(14).bold().wrap();
-    let lines = canvas.measure(name, look, row.right() - x - 6.0).1.min(34.0);
-    canvas.text(name, Rect::new(x, y + 8.0, row.right() - x - 6.0, 34.0), look, if over { RED } else { LINK });
-    canvas.text(about, Rect::new(x, y + 12.0 + lines, row.right() - x - 6.0, 16.0), font(12), SOFT);
+    let lines = canvas.measure(name, look, wide).1.min(39.0);
+    let top = y + (row.h - lines - 21.0) / 2.0;
+    canvas.text(name, Rect::new(x, top, wide, 39.0), look, TEXT);
+    let mut about_x = x;
+    if watched {
+        canvas.text(DONE, Rect::new(x, top + lines + 5.0, 16.0, 16.0), icon(12), ACCENT);
+        about_x += 18.0;
+    }
+    canvas.text(about, Rect::new(about_x, top + lines + 2.0, wide, 18.0), font(13), SOFT);
     app.zones.push((row, action));
     y + HEIGHT
 }
@@ -415,10 +430,10 @@ pub struct BarPlaces {
 
 pub fn bar_places(area: (f32, f32)) -> BarPlaces {
     let (w, h) = area;
-    let full = Rect::new(w - 44.0, 0.0, 44.0, h);
-    let tracks = Rect::new(full.x - 86.0, 0.0, 86.0, h);
-    let volume = Rect::new(tracks.x - 104.0, 0.0, 96.0, h);
-    BarPlaces { play: Rect::new(0.0, 0.0, 46.0, h), line: Rect::new(56.0, 0.0, volume.x - 56.0 - 116.0, h), volume, tracks, full }
+    let full = Rect::new(w - 50.0, 0.0, 50.0, h);
+    let tracks = Rect::new(full.x - 44.0, 0.0, 44.0, h);
+    let volume = Rect::new(tracks.x - 88.0, 0.0, 76.0, h);
+    BarPlaces { play: Rect::new(0.0, 0.0, 54.0, h), line: Rect::new(64.0, 0.0, volume.x - 64.0 - 170.0, h), volume, tracks, full }
 }
 
 pub fn draw_bar(app: &App, canvas: &mut Canvas) {
@@ -426,32 +441,25 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
     let area = canvas.area();
     let middle = area.1 / 2.0;
     let places = bar_places(area);
-    canvas.clear(PALE);
-    canvas.fill(Rect::new(0.0, area.1 - 1.0, area.0, 1.0), LINE);
-    let x = places.play.x + 17.0;
-    if player.paused {
-        canvas.shape(&[(x, middle - 8.0), (x + 14.0, middle), (x, middle + 8.0)], INK);
-    } else {
-        canvas.fill(Rect::new(x, middle - 8.0, 4.5, 16.0), INK);
-        canvas.fill(Rect::new(x + 8.5, middle - 8.0, 4.5, 16.0), INK);
-    }
+    canvas.clear(BACK);
+    let sign = |canvas: &mut Canvas, x: f32, text: &str, size: u16, rgb: u32| {
+        let half = size as f32 / 2.0;
+        canvas.text(text, Rect::new(x, middle - half, size as f32 + 4.0, size as f32 + 4.0), icon(size), rgb);
+    };
+    sign(canvas, places.play.x + 18.0, if player.paused { PLAY } else { PAUSE }, 20, TEXT);
     let line = places.line;
     let share = app.dragging.unwrap_or(if player.duration > 0.0 { (player.position / player.duration) as f32 } else { 0.0 }).clamp(0.0, 1.0);
-    canvas.fill(Rect::new(line.x, middle - 3.0, line.w, 6.0), LINE);
-    canvas.fill(Rect::new(line.x, middle - 3.0, line.w * share, 6.0), RED);
-    canvas.fill(Rect::new(line.x + line.w * share - 3.0, middle - 8.0, 6.0, 16.0), INK);
+    canvas.round(Rect::new(line.x, middle - 2.0, line.w, 4.0), 2.0, 0x3a3a42);
+    canvas.round(Rect::new(line.x, middle - 2.0, (line.w * share).max(4.0), 4.0), 2.0, ACCENT);
+    canvas.round(Rect::new(line.x + line.w * share - 7.0, middle - 7.0, 14.0, 14.0), 7.0, TEXT);
     let time = format!("{} / {}", clock(player.duration * share as f64), clock(player.duration));
-    canvas.text(&time, Rect::new(line.right() + 12.0, middle - 8.0, 108.0, 16.0), font(12), INK);
-    // a wedge that fills up says volume without a word
-    let v = places.volume;
+    canvas.text(&time, Rect::new(line.right() + 18.0, middle - 9.0, 120.0, 20.0), font(13), SOFT);
+    let volume = places.volume;
+    sign(canvas, volume.x - 26.0, if player.volume > 0.0 { SPEAKER } else { SILENT }, 16, TEXT);
     let level = (player.volume / 100.0) as f32;
-    let (low, high, wide) = (middle + 7.0, middle - 7.0, v.w - 16.0);
-    canvas.shape(&[(v.x + 8.0, low), (v.x + 8.0 + wide, low), (v.x + 8.0 + wide, high)], LINE);
-    if level > 0.0 {
-        canvas.shape(&[(v.x + 8.0, low), (v.x + 8.0 + wide * level, low), (v.x + 8.0 + wide * level, low - (low - high) * level)], INK);
-    }
-    canvas.text("Subtitles", Rect::new(places.tracks.x + 12.0, middle - 8.0, 70.0, 18.0), font(14), LINK);
-    let f = Rect::new(places.full.x + 13.0, middle - 7.0, 18.0, 14.0);
-    canvas.outline(f, INK);
-    canvas.fill(Rect::new(f.x, f.y, f.w, 3.0), INK);
+    canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, volume.w - 8.0, 4.0), 2.0, 0x3a3a42);
+    canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, ((volume.w - 8.0) * level).max(4.0), 4.0), 2.0, TEXT);
+    sign(canvas, places.tracks.x + 13.0, TRACKS, 18, TEXT);
+    sign(canvas, places.full.x + 15.0, if app.full { SMALL } else { FULL }, 18, TEXT);
 }
+

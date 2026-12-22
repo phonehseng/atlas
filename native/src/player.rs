@@ -69,7 +69,7 @@ impl Player {
             ("sub-auto", "fuzzy".into()),
             ("slang", if language.is_empty() { "eng,en".into() } else { format!("{language},eng,en") }),
             ("subs-with-matching-audio", "forced".into()),
-            ("sub-font", "Arial".into()),
+            ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "42".into()),
             // enough to ride out a busy disk without holding a film in memory
             ("demuxer-max-bytes", "150MiB".into()),
