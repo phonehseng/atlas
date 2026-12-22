@@ -10,6 +10,8 @@ Your films and shows on your PC, in one small app: find something, get it, watch
 - **Previews and descriptions** before you decide.
 - **A smooth player** (mpv) with a small window that stays on top when you minimize, and sharper pictures for videos
   that are smaller than your screen.
+- **Everything a player needs**: subtitles with their size and timing, your own subtitle files, speed, skipping ten seconds
+  or the intro, and a choice of how videos are sharpened. Subtitles stay on, or off, for everything once you choose.
 - **Downloads only when you ask.** Atlas opens the programs it needs, connects your VPN, and closes both again when it
   is done. It asks before it interrupts anything.
 - **Save space**, off until you turn it on: makes what you have watched smaller, at the same size on screen. The
@@ -24,6 +26,20 @@ guided setup for them. Which sites are searched is your choice, under **Where do
 Archive is there from the start. A list can be saved to a file and given to somebody else.
 
 Only download what you are allowed to.
+
+### Keys while watching
+
+| Key | |
+| --- | --- |
+| Space, K | pause |
+| ← →, J L | back or forward 10 seconds |
+| ↑ ↓, M | volume, sound off |
+| C | subtitles on or off |
+| G H | subtitles earlier or later |
+| [ ] | slower or faster |
+| S | skip the intro |
+| N | next episode |
+| F, P | full screen, small window |
 
 ### VPN
 

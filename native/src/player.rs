@@ -384,11 +384,10 @@ pub fn wanted_track(list: &[(String, String, String, bool)], kind: &str, name: &
     if name.is_empty() {
         return Some("no".into());
     }
-    let language = |name: &str| name.split(" (").next().unwrap_or_default().to_string();
     let of_kind = || list.iter().filter(|track| track.0 == kind);
     // these only translate signs and songs, or the few lines in another language
     let partial = |name: &str| ["sign", "song", "forced"].iter().any(|word| name.to_lowercase().contains(word));
-    let same_language = || of_kind().filter(|track| language(&track.2) == language(name));
+    let same_language = || of_kind().filter(|track| language_in(&track.2) == language_in(name));
     let found = of_kind().find(|track| track.2 == name).or_else(|| same_language().find(|track| !partial(&track.2))).or_else(|| same_language().next());
     found.map(|track| track.1.clone())
 }
@@ -406,27 +405,34 @@ fn picture(credits: Option<credits::Window>, before: f64, now: f64, small: bool,
     if ran_into && !past_scene && !leave_big { Then::Shrink } else { Then::Nothing }
 }
 
+/// the codes files use for a language, and its name
+const LANGUAGES: [(&[&str], &str); 15] = [
+    (&["en", "eng"], "English"),
+    (&["ja", "jpn"], "Japanese"),
+    (&["es", "spa"], "Spanish"),
+    (&["fr", "fre", "fra"], "French"),
+    (&["de", "ger", "deu"], "German"),
+    (&["it", "ita"], "Italian"),
+    (&["pt", "por"], "Portuguese"),
+    (&["ko", "kor"], "Korean"),
+    (&["zh", "chi", "zho"], "Chinese"),
+    (&["ru", "rus"], "Russian"),
+    (&["ar", "ara"], "Arabic"),
+    (&["hi", "hin"], "Hindi"),
+    (&["vi", "vie"], "Vietnamese"),
+    (&["th", "tha"], "Thai"),
+    (&["my", "bur", "mya"], "Burmese"),
+];
+
 fn language_name(code: &str) -> String {
-    match code {
-        "en" | "eng" => "English",
-        "ja" | "jpn" => "Japanese",
-        "es" | "spa" => "Spanish",
-        "fr" | "fre" | "fra" => "French",
-        "de" | "ger" | "deu" => "German",
-        "it" | "ita" => "Italian",
-        "pt" | "por" => "Portuguese",
-        "ko" | "kor" => "Korean",
-        "zh" | "chi" | "zho" => "Chinese",
-        "ru" | "rus" => "Russian",
-        "ar" | "ara" => "Arabic",
-        "hi" | "hin" => "Hindi",
-        "vi" | "vie" => "Vietnamese",
-        "th" | "tha" => "Thai",
-        "my" | "bur" | "mya" => "Burmese",
-        "und" => "",
-        other => other,
-    }
-    .to_string()
+    let known = LANGUAGES.iter().find(|(codes, _)| codes.contains(&code)).map(|(_, name)| *name);
+    known.unwrap_or(if code == "und" { "" } else { code }).to_string()
+}
+
+/// the language in the name of a track: "English SRT", "English [NF]" and "English (Full)" are all english
+fn language_in(name: &str) -> &str {
+    let named = LANGUAGES.iter().filter_map(|(_, language)| Some((name.find(language)?, *language)));
+    named.min().map(|(_, language)| language).unwrap_or(name.split(' ').next().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -463,6 +469,17 @@ mod tests {
         assert_eq!(wanted_track(&list, "sub", "English (SDH)").as_deref(), Some("2")); // not the one with only signs
         assert_eq!(wanted_track(&list, "sub", "").as_deref(), Some("no"));
         assert_eq!(wanted_track(&list, "audio", "English"), None);
+    }
+
+    #[test]
+    fn one_language_goes_by_many_names() {
+        for name in ["English", "English SRT", "English [NF]", "English (SDH)", "Full English subtitles"] {
+            assert_eq!(language_in(name), "English");
+        }
+        assert_eq!(language_in("nld (Volledig)"), "nld");
+        let track = |id: &str, name: &str| ("sub".to_string(), id.to_string(), name.to_string(), false);
+        let list = [track("1", "English Signs/Songs [NF]"), track("2", "English [NF]"), track("3", "Dutch")];
+        assert_eq!(wanted_track(&list, "sub", "English SRT").as_deref(), Some("2"));
     }
 
     #[test]
