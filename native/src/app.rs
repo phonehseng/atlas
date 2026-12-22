@@ -6,13 +6,16 @@ use crate::fill::Keeper;
 use crate::get::{Change, Order, Wanted};
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
+use crate::menu::{Entry, Pick};
 use crate::mpv::Event;
 use crate::page;
-use crate::player::{Mode, Player, Then};
+use crate::player::{Mode, Player, Then, Tracks, wanted_track};
 use crate::settings::Settings;
 use crate::sources::Source;
 use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
+use crate::upscale::{Method, Wish};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -26,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// something waits in the channel
 pub const WM_NOTE: u32 = WM_APP + 1;
-/// open the menu with sound and subtitle tracks (a menu runs its own message loop, so it can't open mid-click)
+/// open one of the player's menus: 0 for subtitles and sound, 1 for speed and sharpness (a menu runs its own message loop, so it can't open mid-click)
 pub const WM_TRACKS: u32 = WM_APP + 2;
 /// open windows' folder picker, for the same reason
 pub const WM_FOLDER: u32 = WM_APP + 3;
@@ -37,6 +40,9 @@ pub const WM_SOURCES: u32 = WM_APP + 5;
 /// tests ask for a picture of the page
 #[cfg(debug_assertions)]
 pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
+/// tests choose from a menu without one covering the screen (wparam: which menu, lparam: the choice, 0 for none)
+#[cfg(debug_assertions)]
+pub const WM_TEST_MENU: u32 = WM_APP + 8;
 pub const CLIP_TIMER: usize = 1;
 pub const HIDE_TIMER: usize = 2;
 /// runs only while another window covers this one
@@ -46,6 +52,12 @@ pub const PEEK_TIMER: usize = 4;
 const PEEK_DELAY: u32 = 450;
 const CLIP_DELAY: u32 = 600;
 const CONTROLS_STAY: Duration = Duration::from_millis(2500);
+/// long enough to notice the button that skips an intro
+const INTRO_STAY: Duration = Duration::from_secs(6);
+/// the click that closes a menu also reaches the picture behind it, where it would pause
+const AFTER_MENU: Duration = Duration::from_millis(250);
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const SKIP: f64 = 10.0;
 const SLIDE: f32 = 0.28;
 /// the small window, in drawing units: its first width, how small it may get, and how near an edge pulls it larger
 const MINI: f32 = 460.0;
@@ -198,6 +210,11 @@ pub struct App {
     pub zones: Vec<(Rect, Do)>,
     pub mouse: (f32, f32),
     pub dragging: Option<f32>,
+    dragging_volume: bool,
+    /// the mouse over the controls, or a place outside them
+    pub bar_mouse: (f32, f32),
+    menu_open: bool,
+    menu_closed: Instant,
     /// the title under the mouse and where it is, as last drawn
     pub hovered: Option<(usize, Rect)>,
     waiting: Option<usize>,
@@ -266,6 +283,10 @@ impl App {
             zones: Vec::new(),
             mouse: (-1.0, -1.0),
             dragging: None,
+            dragging_volume: false,
+            bar_mouse: (-1.0, -1.0),
+            menu_open: false,
+            menu_closed: Instant::now(),
             hovered: None,
             waiting: None,
             peek: None,
@@ -531,6 +552,7 @@ impl App {
         }
         if !std::path::Path::new(&self.library.items[index].path).exists() {
             self.stop();
+            self.set_mini(false);
             self.set_full(false);
             self.notice = "This video isn't on the disk any more.".into();
             return;
@@ -557,7 +579,9 @@ impl App {
                 }
             }
         }
+        let chosen = self.chosen_tracks(index);
         if let Some(player) = &mut self.player {
+            player.chosen = chosen;
             player.play(&self.library, index, mode, from_start);
         }
         self.place_video();
@@ -570,10 +594,12 @@ impl App {
             self.taste = Taste::of(&self.library);
             if player.mode == Mode::Film {
                 self.keeper.watched();
+                self.settings.set("base_volume", player.volume.into());
             }
         }
         self.controls_until = None;
         self.dragging = None;
+        self.dragging_volume = false;
         self.place_video();
     }
 
@@ -647,7 +673,7 @@ impl App {
                 Note::Segments(id, data) => {
                     self.library.learn_segments(&id, &data);
                     if let Some(player) = &mut self.player {
-                        player.find_credits(&self.library);
+                        player.find_markers(&self.library);
                     }
                 }
                 Note::Art(pixels) => {
@@ -715,7 +741,9 @@ impl App {
     fn video_event(&mut self, event: Event) {
         let Some(player) = &mut self.player else { return };
         let only_moved = matches!(event, Event::Position(_));
+        let in_intro = player.intro_end().is_some();
         let then = player.event(&mut self.library, event);
+        let intro_began = !in_intro && player.intro_end().is_some();
         // the page only changes with bigger events; the time is in the bar, which is drawn on its own
         self.dirty |= !only_moved || then != Then::Nothing;
         match then {
@@ -734,7 +762,209 @@ impl App {
             }
         }
         self.place_video();
+        if intro_began && then == Then::Nothing {
+            self.show_controls();
+            self.controls_until = Some(Instant::now() + INTRO_STAY);
+        }
         self.draw_bar();
+    }
+
+    // ---------------------------------------------------------------- the player's options
+    /// what a choice of sound is remembered for: a whole show, or one film
+    fn choice_name(&self, index: usize) -> String {
+        let item = &self.library.items[index];
+        if item.kind == Kind::Episode { item.series_id.clone() } else { item.id.clone() }
+    }
+
+    fn chosen_tracks(&self, index: usize) -> Tracks {
+        // subtitles are one choice for everything: who needs them needs them everywhere
+        let subtitles = self.settings.map("subtitles");
+        let name = subtitles.get("name").and_then(Value::as_str).unwrap_or_default();
+        let on = subtitles.get("on").and_then(Value::as_bool);
+        let sound = self.settings.map("sound").get(&self.choice_name(index)).and_then(Value::as_str).map(str::to_string);
+        // on without a language yet: the player picks one
+        let wish = on.filter(|on| !on || !name.is_empty());
+        Tracks { subtitles: wish.map(|on| if on { name.to_string() } else { String::new() }), sound }
+    }
+
+    fn choose_track(&mut self, kind: &str, id: &str, name: &str) {
+        let Some(player) = &mut self.player else { return };
+        player.choose_track(kind, id);
+        if kind == "sub" {
+            player.chosen.subtitles = Some(name.to_string());
+            let mut choice = self.settings.map("subtitles");
+            choice.insert("on".into(), (!name.is_empty()).into());
+            // turned off, the language is kept for when they come back on
+            if !name.is_empty() {
+                choice.insert("name".into(), name.into());
+            }
+            self.settings.set("subtitles", choice.into());
+        } else {
+            player.chosen.sound = Some(name.to_string());
+            let mut all = self.settings.map("sound");
+            all.insert(self.choice_name(self.current), name.into());
+            self.settings.set("sound", all.into());
+        }
+    }
+
+    /// subtitles off, or back on
+    fn toggle_subtitles(&mut self) {
+        let Some(list) = self.player.as_ref().map(Player::tracks) else { return };
+        if list.iter().any(|(kind, .., shown)| kind == "sub" && *shown) {
+            return self.choose_track("sub", "no", "");
+        }
+        let subtitles = self.settings.map("subtitles");
+        let last = subtitles.get("name").and_then(Value::as_str).unwrap_or("English");
+        let first = list.iter().find(|(kind, ..)| kind == "sub").map(|track| track.1.clone());
+        let id = wanted_track(&list, "sub", last).or(first);
+        if let Some((_, id, name, _)) = list.iter().find(|track| track.0 == "sub" && Some(&track.1) == id.as_ref()) {
+            self.choose_track("sub", id, name);
+        }
+    }
+
+    /// what the menu offers; it stays open until `picked`
+    pub fn open_menu(&mut self, options: bool) -> Vec<Entry> {
+        let Some(player) = &self.player else { return Vec::new() };
+        self.menu_open = true;
+        if options {
+            return self.speed_and_sharpness(player);
+        }
+        let list = player.tracks();
+        let of_kind = |wanted: &str| -> Vec<Entry> {
+            let these = list.iter().filter(|(kind, ..)| kind == wanted);
+            these.map(|(kind, id, name, used)| Entry::Choice(name.clone(), *used, Pick::Track(kind.clone(), id.clone(), name.clone()))).collect()
+        };
+        let shown = list.iter().any(|(kind, .., used)| kind == "sub" && *used);
+        let mut menu = vec![Entry::Choice("No subtitles".into(), !shown, Pick::Track("sub".into(), "no".into(), String::new()))];
+        menu.extend(of_kind("sub"));
+        menu.push(Entry::Choice("Open a subtitle file\u{2026}".into(), false, Pick::SubtitleFile));
+        if shown {
+            let size = |name: &str, size: f64| Entry::Choice(name.into(), player.subtitle_size == size, Pick::SubtitleSize(size));
+            menu.push(Entry::More("Size".into(), vec![size("Small", 0.75), size("Normal", 1.0), size("Large", 1.35), size("Very large", 1.75)]));
+            let delay = player.subtitle_delay;
+            let now = match delay {
+                0.0 => "As in the file".into(),
+                late if late > 0.0 => format!("Now {late} s later"),
+                early => format!("Now {} s earlier", -early),
+            };
+            let by = |words: &str, by: f64| Entry::Choice(words.into(), false, Pick::SubtitleTiming(Some(by)));
+            let mut timing = vec![Entry::Words(now), Entry::Line];
+            timing.extend([by("1 s earlier", -1.0), by("0.25 s earlier", -0.25), by("0.25 s later", 0.25), by("1 s later", 1.0)]);
+            if delay != 0.0 {
+                timing.extend([Entry::Line, Entry::Choice("Put it back".into(), false, Pick::SubtitleTiming(None))]);
+            }
+            menu.push(Entry::More("Timing".into(), timing));
+        }
+        let sound = of_kind("audio");
+        if !sound.is_empty() {
+            menu.extend([Entry::Line, Entry::Words("Sound".into())]);
+            menu.extend(sound);
+        }
+        menu
+    }
+
+    fn speed_and_sharpness(&self, player: &Player) -> Vec<Entry> {
+        let mut menu = vec![Entry::Words("Speed".into())];
+        menu.extend(SPEEDS.iter().map(|speed| {
+            let name = if *speed == 1.0 { "Normal".to_string() } else { format!("{speed}\u{d7}") };
+            Entry::Choice(name, player.speed == *speed, Pick::Speed(*speed))
+        }));
+        let (state, wish) = (player.upscaling(), Wish::from_word(&self.settings.text("upscaling")));
+        let now = match state.method {
+            _ if !state.needed => "Upscaling: not needed, the video fills the screen".to_string(),
+            None | Some(Method::Plain) => "Upscaling: off now".to_string(),
+            Some(method) => format!("Upscaling: {} now", method_name(method)),
+        };
+        menu.extend([Entry::Line, Entry::Words(now)]);
+        for (choice, _) in Wish::ALL {
+            let words = match choice {
+                Wish::Automatic => "Automatic".to_string(),
+                Wish::Always(Method::Anime) if !state.anime4k => continue,
+                Wish::Always(Method::Nvidia) if !state.nvidia => continue,
+                Wish::Always(Method::Anime) => "Anime4K, for drawn pictures".into(),
+                Wish::Always(Method::Plain) => "Off".into(),
+                Wish::Always(method) => method_name(method).into(),
+            };
+            menu.push(Entry::Choice(words, wish == choice, Pick::Upscaling(choice)));
+        }
+        menu
+    }
+
+    /// the menu closed, with a choice or without
+    pub fn picked(&mut self, pick: Option<Pick>) {
+        self.menu_open = false;
+        self.menu_closed = Instant::now();
+        match pick {
+            Some(Pick::Track(kind, id, name)) => self.choose_track(&kind, &id, &name),
+            Some(Pick::SubtitleSize(size)) => {
+                self.settings.set("sub_size", size.into());
+                if let Some(player) = &mut self.player {
+                    player.set_subtitle_size(size);
+                }
+            }
+            Some(Pick::SubtitleTiming(by)) => self.move_subtitles(by),
+            Some(Pick::Speed(speed)) => self.set_speed(speed),
+            Some(Pick::Upscaling(wish)) => {
+                self.settings.set("upscaling", wish.word().into());
+                if let Some(player) = &self.player {
+                    player.choose_upscaling(wish);
+                }
+            }
+            Some(Pick::SubtitleFile) | None => {} // the window asks for the file first
+        }
+        self.show_controls();
+    }
+
+    pub fn add_subtitles(&mut self, file: &str) {
+        if let Some(player) = &self.player {
+            player.add_subtitles(file);
+            let mut choice = self.settings.map("subtitles");
+            choice.insert("on".into(), true.into());
+            self.settings.set("subtitles", choice.into());
+        }
+    }
+
+    fn move_subtitles(&mut self, by: Option<f64>) {
+        if let Some(player) = &mut self.player {
+            player.set_subtitle_delay(by.map_or(0.0, |by| player.subtitle_delay + by));
+        }
+    }
+
+    fn set_speed(&mut self, speed: f64) {
+        if let Some(player) = &mut self.player {
+            player.set_speed(speed);
+        }
+        self.show_controls();
+    }
+
+    /// one step slower or faster
+    fn change_speed(&mut self, faster: bool) {
+        let Some(now) = self.player.as_ref().map(|p| p.speed) else { return };
+        let next = if faster { SPEEDS.iter().find(|s| **s > now) } else { SPEEDS.iter().rev().find(|s| **s < now) };
+        self.set_speed(*next.unwrap_or(&now));
+    }
+
+    fn skip(&mut self, by: f64) {
+        if let Some(player) = &mut self.player {
+            player.seek(player.position + by);
+        }
+        self.show_controls();
+    }
+
+    /// false when there is no intro now
+    fn skip_intro(&mut self) -> bool {
+        let Some(player) = &mut self.player else { return false };
+        let Some(end) = player.intro_end() else { return false };
+        player.seek(end);
+        self.show_controls();
+        true
+    }
+
+    fn toggle_mute(&mut self) {
+        if let Some(player) = &mut self.player {
+            player.toggle_mute();
+        }
+        self.show_controls();
     }
 
     fn finish(&mut self, notice: &str) {
@@ -966,7 +1196,8 @@ impl App {
     pub fn show_controls(&mut self) {
         if self.is_film() {
             let hidden = self.controls_until.is_none();
-            self.controls_until = Some(Instant::now() + CONTROLS_STAY);
+            let until = Instant::now() + CONTROLS_STAY;
+            self.controls_until = Some(self.controls_until.map_or(until, |before| before.max(until)));
             unsafe { SetTimer(Some(self.window), HIDE_TIMER, 300, None) };
             if hidden {
                 self.move_video();
@@ -976,7 +1207,7 @@ impl App {
     }
 
     pub fn maybe_hide_controls(&mut self) {
-        let waiting = self.player.as_ref().is_some_and(|p| p.paused) || self.dragging.is_some();
+        let waiting = self.player.as_ref().is_some_and(|p| p.paused) || self.dragging.is_some() || self.dragging_volume || self.menu_open;
         if waiting || self.controls_until.is_some_and(|until| until > Instant::now()) {
             return;
         }
@@ -1031,6 +1262,9 @@ impl App {
     }
 
     pub fn click_host(&mut self, x: i32, y: i32) {
+        if self.menu_closed.elapsed() < AFTER_MENU {
+            return;
+        }
         if self.mini {
             return self.grab(x, y);
         }
@@ -1056,12 +1290,19 @@ impl App {
     }
 
     pub fn press_bar(&mut self, x: i32, y: i32) {
-        let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
         let (x, y) = self.units(x, y);
-        let places = page::bar_places(area, self.mini);
+        let places = self.bar_places();
         self.show_controls();
         if places.play.holds(x, y) {
             self.toggle_pause();
+        } else if places.back.holds(x, y) {
+            self.skip(-SKIP);
+        } else if places.forward.holds(x, y) {
+            self.skip(SKIP);
+        } else if places.intro.holds(x, y) {
+            self.skip_intro();
+        } else if places.speaker.holds(x, y) {
+            self.toggle_mute();
         } else if places.close.holds(x, y) {
             self.finish("");
             let _ = unsafe { ShowWindow(self.window, SW_MINIMIZE) };
@@ -1069,16 +1310,28 @@ impl App {
             self.set_mini(!self.mini);
         } else if places.full.holds(x, y) {
             self.set_full(!self.full);
-        } else if places.tracks.holds(x, y) {
-            let _ = unsafe { PostMessageW(Some(self.window), WM_TRACKS, WPARAM(0), LPARAM(0)) };
+        } else if places.tracks.holds(x, y) || places.options.holds(x, y) {
+            let options = places.options.holds(x, y) as usize;
+            let _ = unsafe { PostMessageW(Some(self.window), WM_TRACKS, WPARAM(options), LPARAM(0)) };
         } else if places.volume.holds(x, y) {
-            let level = (x - places.volume.x - 4.0) / (places.volume.w - 8.0);
-            self.set_volume(level as f64 * 100.0);
+            unsafe { SetCapture(self.bar) };
+            self.dragging_volume = true;
+            self.drag_volume(x);
         } else if x >= places.line.x - 8.0 && x <= places.line.right() + 8.0 {
             unsafe { SetCapture(self.bar) };
             self.drag_bar(x, places.line);
         }
         self.draw_bar();
+    }
+
+    fn bar_places(&self) -> page::BarPlaces {
+        let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
+        page::bar_places(area, self.mini, self.player.as_ref().is_some_and(|p| p.intro_end().is_some()))
+    }
+
+    fn drag_volume(&mut self, x: f32) {
+        let place = self.bar_places().volume;
+        self.set_volume(((x - place.x - 4.0) / (place.w - 12.0)) as f64 * 100.0);
     }
 
     fn toggle_pause(&mut self) {
@@ -1092,15 +1345,30 @@ impl App {
     }
 
     pub fn move_on_bar(&mut self, x: i32, y: i32) {
-        let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
+        self.bar_mouse = self.units(x, y);
         if self.dragging.is_some() {
-            self.drag_bar(self.units(x, y).0, page::bar_places(area, self.mini).line);
+            self.drag_bar(self.bar_mouse.0, self.bar_places().line);
+        } else if self.dragging_volume {
+            self.drag_volume(self.bar_mouse.0);
         }
         self.show_controls();
     }
 
+    pub fn mouse_left_bar(&mut self) {
+        self.bar_mouse = (-1.0, -1.0);
+        self.draw_bar();
+    }
+
+    /// another program took the mouse in the middle of a drag, so its end never comes
+    pub fn lost_mouse(&mut self) {
+        self.dragging = None;
+        self.dragging_volume = false;
+        self.draw_bar();
+    }
+
     pub fn release_bar(&mut self) {
         let _ = unsafe { ReleaseCapture() };
+        self.dragging_volume = false;
         if let (Some(share), Some(player)) = (self.dragging.take(), &mut self.player) {
             player.seek(share as f64 * player.duration);
         }
@@ -1116,7 +1384,6 @@ impl App {
     fn set_volume(&mut self, volume: f64) {
         if let Some(player) = &mut self.player {
             player.set_volume(volume.round());
-            self.settings.set("base_volume", player.volume.into());
         }
         self.show_controls();
     }
@@ -1135,12 +1402,6 @@ impl App {
 
     pub fn key(&mut self, key: VIRTUAL_KEY) {
         let film = self.is_film();
-        let seek = |app: &mut Self, by: f64| {
-            if let Some(player) = &mut app.player {
-                player.seek(player.position + by);
-            }
-            app.show_controls();
-        };
         match key {
             VK_ESCAPE if self.mini => self.set_mini(false),
             VK_P if film => self.set_mini(!self.mini),
@@ -1158,12 +1419,25 @@ impl App {
             }
             VK_MEDIA_PLAY_PAUSE if film => self.toggle_pause(),
             VK_SPACE | VK_RETURN if matches!(self.view, View::Title(_)) && !film => self.play(self.current, false),
-            VK_LEFT if film => seek(self, -10.0),
-            VK_RIGHT if film => seek(self, 10.0),
+            VK_LEFT | VK_J if film => self.skip(-SKIP),
+            VK_RIGHT | VK_L if film => self.skip(SKIP),
+            VK_K if film => {
+                self.toggle_pause();
+                self.show_controls();
+            }
+            VK_M if film => self.toggle_mute(),
+            VK_C if film => self.toggle_subtitles(),
+            VK_G if film => self.move_subtitles(Some(-0.25)),
+            VK_H if film => self.move_subtitles(Some(0.25)),
+            VK_OEM_4 if film => self.change_speed(false),
+            VK_OEM_6 if film => self.change_speed(true),
+            VK_S | VK_RETURN if film => {
+                self.skip_intro();
+            }
             VK_UP if film => self.change_volume(5.0),
             VK_DOWN if film => self.change_volume(-5.0),
             VK_F if film && !self.mini => self.set_full(!self.full),
-            VK_N if film => {
+            VK_N | VK_MEDIA_NEXT_TRACK if film => {
                 if let Some(next) = self.library.after(self.current) {
                     self.play(next, false);
                 }
@@ -1264,6 +1538,13 @@ impl App {
     }
 
     #[cfg(debug_assertions)]
+    pub fn log_player(&self) {
+        if let Some(player) = &self.player {
+            crate::log::write(&player.facts());
+        }
+    }
+
+    #[cfg(debug_assertions)]
     pub fn save_frame(&mut self) {
         for (canvas, name) in [(&mut self.canvas, "page.raw"), (&mut self.bar_canvas, "bar.raw")] {
             canvas.as_mut().expect("only taken while drawing").save_to = Some(self.settings.folder.join(name));
@@ -1282,6 +1563,15 @@ impl App {
             canvas.end();
         }
         self.bar_canvas = Some(canvas);
+    }
+}
+
+fn method_name(method: Method) -> &'static str {
+    match method {
+        Method::Anime => "Anime4K",
+        Method::Nvidia => "NVIDIA super resolution",
+        Method::Best => "Sharp",
+        Method::Plain => "Off",
     }
 }
 

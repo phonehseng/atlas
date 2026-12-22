@@ -49,6 +49,9 @@ const DONE: &str = "\u{e73e}";
 const MINI: &str = "\u{ee49}";
 const LARGER: &str = "\u{ee47}";
 const CLOSE: &str = "\u{e711}";
+const BACK_10: &str = "\u{ed3c}";
+const FORWARD_30: &str = "\u{ed3d}";
+const OPTIONS: &str = "\u{e713}";
 
 pub const TABS: [(&str, View); 4] = [
     ("Home", View::Home),
@@ -754,60 +757,154 @@ fn side_row(app: &mut App, canvas: &mut Canvas, list: Rect, y: f32, index: usize
     y + HEIGHT
 }
 
-/// the controls: play, where you are, sound, subtitles, full screen
+/// the controls. one that has no room is empty and lies outside the bar
+#[derive(Default)]
 pub struct BarPlaces {
     pub play: Rect,
+    pub back: Rect,
+    pub forward: Rect,
+    pub intro: Rect,
     pub line: Rect,
+    /// where you are and how long it is, or the name of what the mouse is on
+    pub words: Rect,
+    pub speaker: Rect,
     pub volume: Rect,
     pub tracks: Rect,
-    pub full: Rect,
+    pub options: Rect,
     pub mini: Rect,
+    pub full: Rect,
     pub close: Rect,
 }
 
-/// in the small window only the few that fit: play, the line, back to large, and close
-pub fn bar_places(area: (f32, f32), small: bool) -> BarPlaces {
-    let (w, h) = area;
-    let none = Rect::new(-1.0, 0.0, 0.0, 0.0);
-    let full = Rect::new(w - 50.0, 0.0, 50.0, h);
-    let play = Rect::new(0.0, 0.0, 54.0, h);
-    let mini = Rect::new(full.x - 44.0, 0.0, 44.0, h);
-    if small {
-        return BarPlaces { play, line: Rect::new(60.0, 0.0, mini.x - 80.0, h), volume: none, tracks: none, full: none, mini, close: full };
-    }
-    let tracks = Rect::new(mini.x - 44.0, 0.0, 44.0, h);
-    let volume = Rect::new(tracks.x - 88.0, 0.0, 76.0, h);
-    BarPlaces { play, line: Rect::new(64.0, 0.0, volume.x - 64.0 - 170.0, h), volume, tracks, full, mini, close: none }
+/// what fits: the narrower the bar, the fewer. `intro`: there is one to skip now
+pub fn bar_places((width, height): (f32, f32), small: bool, intro: bool) -> BarPlaces {
+    let (mut left, mut right) = (0.0, width);
+    let mut from_left = |wide: f32, least: f32| {
+        if width < least {
+            return Rect::new(-1.0, 0.0, 0.0, 0.0);
+        }
+        left += wide;
+        Rect::new(left - wide, 0.0, wide, height)
+    };
+    let mut from_right = |wide: f32, least: f32| {
+        if width < least {
+            return Rect::new(-1.0, 0.0, 0.0, 0.0);
+        }
+        right -= wide;
+        Rect::new(right, 0.0, wide, height)
+    };
+    const NEVER: f32 = f32::MAX;
+    // the button takes its room from the ones that matter least
+    let taken = if intro { 108.0 } else { 0.0 };
+    let play = from_left(50.0, 0.0);
+    let back = from_left(40.0, if small { 340.0 } else { 400.0 });
+    let forward = from_left(40.0, if small { 340.0 } else { 400.0 });
+    let intro = from_left(108.0, if intro { 560.0 } else { NEVER });
+    // the small window has only the few that matter there
+    let close = from_right(46.0, if small { 0.0 } else { NEVER });
+    let full = from_right(50.0, if small { NEVER } else { 0.0 });
+    let mini = from_right(42.0, 0.0);
+    let options = from_right(42.0, if small { NEVER } else { 0.0 });
+    let tracks = from_right(42.0, if small { NEVER } else { 0.0 });
+    let volume = from_right(80.0, if small { NEVER } else { 700.0 + taken });
+    let speaker = from_right(34.0, if small { NEVER } else { 460.0 });
+    let words = from_right(150.0, if small { NEVER } else { 580.0 + taken });
+    let line = Rect::new(left + 12.0, 0.0, (right - left - 28.0).max(0.0), height);
+    BarPlaces { play, back, forward, intro, line, words, speaker, volume, tracks, options, mini, full, close }
 }
 
 pub fn draw_bar(app: &App, canvas: &mut Canvas) {
     let Some(player) = &app.player else { return };
     let area = canvas.area();
     let middle = area.1 / 2.0;
-    let places = bar_places(area, app.mini);
+    let intro = player.intro_end().is_some();
+    let places = bar_places(area, app.mini, intro);
+    let mouse = app.bar_mouse;
+    let over = |place: Rect| place.w > 0.0 && place.holds(mouse.0, mouse.1);
     canvas.clear(BACK);
-    let sign = |canvas: &mut Canvas, x: f32, text: &str, size: u16, rgb: u32| {
-        let half = size as f32 / 2.0;
-        canvas.text(text, Rect::new(x, middle - half, size as f32 + 4.0, size as f32 + 4.0), icon(size), rgb);
+    let sign = |canvas: &mut Canvas, place: Rect, text: &str, size: u16| {
+        if place.w > 0.0 {
+            let half = size as f32 / 2.0;
+            let rgb = if over(place) { ACCENT } else { TEXT };
+            canvas.text(text, Rect::new(place.x + (place.w / 2.0 - half).round(), middle - half, size as f32 + 4.0, size as f32 + 4.0), icon(size), rgb);
+        }
     };
-    sign(canvas, places.play.x + 18.0, if player.paused { PLAY } else { PAUSE }, 20, TEXT);
+    sign(canvas, places.play, if player.paused { PLAY } else { PAUSE }, 20);
+    sign(canvas, places.back, BACK_10, 20);
+    // windows has no sign for ten seconds forward: this is the arrow of its 30 above the number of the other one
+    let forward = places.forward;
+    let seam = (middle - 1.0).round();
+    canvas.start_clip(Rect { h: seam, ..forward });
+    sign(canvas, forward, FORWARD_30, 20);
+    canvas.stop_clip();
+    canvas.start_clip(Rect { y: seam, h: area.1 - seam, ..forward });
+    sign(canvas, forward, BACK_10, 20);
+    canvas.stop_clip();
+    if places.intro.w > 0.0 {
+        let pill = Rect::new(places.intro.x + 6.0, middle - 14.0, places.intro.w - 10.0, 28.0);
+        canvas.round(pill, 14.0, if over(places.intro) { ACCENT } else { TEXT });
+        canvas.text("Skip intro", Rect::new(pill.x + 16.0, middle - 9.0, pill.w - 18.0, 20.0), font(13).bold(), BACK);
+    }
+
     let line = places.line;
     let share = app.dragging.unwrap_or(if player.duration > 0.0 { (player.position / player.duration) as f32 } else { 0.0 }).clamp(0.0, 1.0);
     canvas.round(Rect::new(line.x, middle - 2.0, line.w, 4.0), 2.0, 0x3a3a42);
     canvas.round(Rect::new(line.x, middle - 2.0, (line.w * share).max(4.0), 4.0), 2.0, ACCENT);
     canvas.round(Rect::new(line.x + line.w * share - 7.0, middle - 7.0, 14.0, 14.0), 7.0, TEXT);
-    sign(canvas, places.mini.x + 13.0, if app.mini { LARGER } else { MINI }, 18, TEXT);
-    if app.mini {
-        return sign(canvas, places.close.x + 15.0, CLOSE, 16, TEXT);
-    }
-    let time = format!("{} / {}", clock(player.duration * share as f64), clock(player.duration));
-    canvas.text(&time, Rect::new(line.right() + 18.0, middle - 9.0, 120.0, 20.0), font(13), SOFT);
+    sign(canvas, places.mini, if app.mini { LARGER } else { MINI }, 18);
+    sign(canvas, places.close, CLOSE, 16);
+
+    // the words name what the mouse is on, so nobody has to guess what a sign means
+    let named = [
+        (places.back, "Back 10 seconds"),
+        (places.forward, "Forward 10 seconds"),
+        (places.speaker, if player.muted { "Sound on" } else { "Sound off" }),
+        (places.volume, "Volume"),
+        (places.tracks, "Subtitles and sound"),
+        (places.options, "Speed and sharpness"),
+        (places.mini, "Small window"),
+        (places.full, if app.full { "Leave full screen" } else { "Full screen" }),
+    ];
+    let words = if app.dragging.is_none() && over(line) {
+        clock(player.duration * ((mouse.0 - line.x) / line.w) as f64)
+    } else if let Some((_, name)) = named.iter().find(|(place, _)| over(*place)) {
+        name.to_string()
+    } else {
+        let speed = if player.speed == 1.0 { String::new() } else { format!(" \u{b7} {}\u{d7}", player.speed) };
+        format!("{} / {}{speed}", clock(player.duration * share as f64), clock(player.duration))
+    };
+    canvas.text(&words, Rect::new(places.words.x + 2.0, middle - 9.0, places.words.w - 4.0, 20.0), font(13), SOFT);
+
     let volume = places.volume;
-    sign(canvas, volume.x - 26.0, if player.volume > 0.0 { SPEAKER } else { SILENT }, 16, TEXT);
-    let level = (player.volume / 100.0) as f32;
-    canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, volume.w - 8.0, 4.0), 2.0, 0x3a3a42);
-    canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, ((volume.w - 8.0) * level).max(4.0), 4.0), 2.0, TEXT);
-    sign(canvas, places.tracks.x + 13.0, TRACKS, 18, TEXT);
-    sign(canvas, places.full.x + 15.0, if app.full { SMALL } else { FULL }, 18, TEXT);
+    sign(canvas, places.speaker, if player.volume > 0.0 && !player.muted { SPEAKER } else { SILENT }, 16);
+    if volume.w > 0.0 {
+        let level = if player.muted { 0.0 } else { (player.volume / 100.0) as f32 };
+        canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, volume.w - 12.0, 4.0), 2.0, 0x3a3a42);
+        canvas.round(Rect::new(volume.x + 4.0, middle - 2.0, ((volume.w - 12.0) * level).max(4.0), 4.0), 2.0, TEXT);
+    }
+    sign(canvas, places.tracks, TRACKS, 18);
+    sign(canvas, places.options, OPTIONS, 17);
+    sign(canvas, places.full, if app.full { SMALL } else { FULL }, 18);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_never_overlap_whatever_the_width() {
+        for width in 240..2600 {
+            for (small, intro) in [(true, false), (true, true), (false, false), (false, true)] {
+                if !small && width < 350 {
+                    continue; // the window doesn't get that narrow
+                }
+                let p = bar_places((width as f32, BAR), small, intro);
+                let row = [p.play, p.back, p.forward, p.intro, p.line, p.words, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full, p.close];
+                let row: Vec<Rect> = row.into_iter().filter(|place| place.w > 0.0).collect();
+                assert!(p.line.w >= 60.0, "{width} {small} {intro}: {}", p.line.w);
+                assert!(row.windows(2).all(|two| two[0].right() <= two[1].x), "{width} {small} {intro}");
+                assert!(row.last().unwrap().right() <= width as f32);
+            }
+        }
+    }
+}

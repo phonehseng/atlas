@@ -36,6 +36,10 @@ impl Settings {
         self.values.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
     }
 
+    pub fn map(&self, key: &str) -> Map<String, Value> {
+        self.values.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
+    }
+
     /// where the person said the films and shows are
     pub fn folders(&self) -> Vec<PathBuf> {
         self.list("library_folders").iter().filter_map(Value::as_str).map(PathBuf::from).collect()

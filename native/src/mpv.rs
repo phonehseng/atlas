@@ -1,7 +1,7 @@
 //! the few libmpv calls atlas needs, loaded when the first video plays so a browsing window stays small
 use libloading::{Library, Symbol};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use crate::upscale::{Upscaler, WATCHED};
+use crate::upscale::{State, Upscaler, WATCHED, Wish};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,8 @@ pub enum Event {
     Position(f64),
     Duration(f64),
     Paused(bool),
+    /// the file is open and its tracks and chapters are known, before its first frame
+    Loaded,
     /// the first frame after a load or a seek is on screen
     Showing,
     /// playback stopped at the end of the file, with the position it got to
@@ -32,6 +34,10 @@ struct Api {
     wake: unsafe extern "C" fn(Handle),
     /// a video that is about to start: is it a film rather than a clip, and is it anime?
     next: Mutex<Option<(bool, bool)>>,
+    /// how to upscale from now on
+    wish: Mutex<Option<Wish>>,
+    /// what the upscaler does now
+    upscaling: Mutex<State>,
 }
 
 // libmpv's client api may be called from any thread
@@ -65,6 +71,8 @@ const FORMAT_FLAG: c_int = 3;
 const FORMAT_DOUBLE: c_int = 5;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_END_FILE: c_int = 7;
+const EVENT_FILE_LOADED: c_int = 8;
+const EVENT_SEEK: c_int = 20;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
 const EVENT_PROPERTY: c_int = 22;
 const END_FILE_ERROR: c_int = 4;
@@ -114,6 +122,8 @@ impl Mpv {
                 destroy: *symbol(&dll, "mpv_terminate_destroy")?,
                 wake: *symbol(&dll, "mpv_wakeup")?,
                 next: Mutex::new(None),
+                wish: Mutex::new(None),
+                upscaling: Mutex::new(State::default()),
                 _dll: dll,
             }
         };
@@ -138,6 +148,15 @@ impl Mpv {
     pub fn begin(&self, film: bool, anime: bool) {
         *self.api.next.lock().unwrap() = Some((film, anime));
         unsafe { (self.api.wake)(self.api.handle) };
+    }
+
+    pub fn choose_upscaling(&self, wish: Wish) {
+        *self.api.wish.lock().unwrap() = Some(wish);
+        unsafe { (self.api.wake)(self.api.handle) };
+    }
+
+    pub fn upscaling(&self) -> State {
+        *self.api.upscaling.lock().unwrap()
     }
 
     pub fn command(&self, words: &[&str]) {
@@ -187,15 +206,22 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
         if let Some((film, anime)) = api.next.lock().unwrap().take() {
             upscaler.begin(film, anime);
         }
+        if let Some(wish) = api.wish.lock().unwrap().take() {
+            upscaler.choose(wish);
+        }
         for (name, value) in upscaler.orders() {
             if !api.set(name, &value) {
                 crate::log::write(&format!("mpv refused {name}={value}"));
             }
         }
+        *api.upscaling.lock().unwrap() = upscaler.state();
         let event = unsafe { &*(api.wait_event)(api.handle, upscaler.wait().unwrap_or(-1.0)) };
         match event.id {
             EVENT_SHUTDOWN => break,
+            EVENT_FILE_LOADED => on_event(Event::Loaded),
+            EVENT_SEEK => upscaler.jumped(),
             EVENT_PLAYBACK_RESTART => {
+                upscaler.jumped();
                 reported = Instant::now() - REPORT_EVERY;
                 on_event(Event::Showing);
             }

@@ -45,6 +45,45 @@ impl Method {
     }
 }
 
+/// what the person wants; it stays chosen for every video
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wish {
+    /// the best method for each video that this pc keeps up with
+    #[default]
+    Automatic,
+    Always(Method),
+}
+
+impl Wish {
+    pub const ALL: [(Self, &str); 5] = [
+        (Self::Automatic, "auto"),
+        (Self::Always(Method::Anime), "anime4k"),
+        (Self::Always(Method::Nvidia), "nvidia"),
+        (Self::Always(Method::Best), "sharp"),
+        (Self::Always(Method::Plain), "off"),
+    ];
+
+    /// its name in the settings file
+    pub fn word(self) -> &'static str {
+        Self::ALL.iter().find(|(wish, _)| *wish == self).map_or("auto", |(_, word)| word)
+    }
+
+    pub fn from_word(word: &str) -> Self {
+        Self::ALL.iter().find(|(_, known)| *known == word).map_or(Self::Automatic, |(wish, _)| *wish)
+    }
+}
+
+/// what the menu tells about upscaling
+#[derive(Clone, Copy, Debug, Default)]
+pub struct State {
+    /// in use now; None: the video has no picture yet
+    pub method: Option<Method>,
+    /// the video is smaller than its place on the screen, so there is something to do
+    pub needed: bool,
+    pub nvidia: bool,
+    pub anime4k: bool,
+}
+
 /// what mpv says about the video and the place it is shown in
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Facts {
@@ -54,6 +93,7 @@ struct Facts {
     late: i64,
     late_decoding: i64,
     screen: f64,
+    speed: f64,
 }
 
 pub struct Upscaler {
@@ -63,6 +103,7 @@ pub struct Upscaler {
     film: bool,
     anime: bool,
     heaviest: Method,
+    wish: Wish,
     now: Option<(Method, String)>,
     changed: Instant,
     paced: Option<bool>,
@@ -76,8 +117,8 @@ pub struct Upscaler {
 pub type Orders = Vec<(&'static str, String)>;
 
 /// the properties to watch
-pub const WATCHED: [&str; 8] = [
-    "video-params/w", "video-params/h", "osd-width", "osd-height", "hwdec-current", "frame-drop-count", "decoder-frame-drop-count", "display-fps",
+pub const WATCHED: [&str; 9] = [
+    "video-params/w", "video-params/h", "osd-width", "osd-height", "hwdec-current", "frame-drop-count", "decoder-frame-drop-count", "display-fps", "speed",
 ];
 
 impl Upscaler {
@@ -88,6 +129,7 @@ impl Upscaler {
             film: false,
             anime: false,
             heaviest: Method::Anime,
+            wish: Wish::Automatic,
             now: None,
             changed: Instant::now(),
             paced: None,
@@ -106,6 +148,33 @@ impl Upscaler {
         self.keep_pace = true;
         self.checked = (Instant::now(), self.late());
         self.due = Some(Instant::now() + SETTLE);
+    }
+
+    pub fn choose(&mut self, wish: Wish) {
+        self.wish = wish;
+        self.heaviest = Method::Anime;
+        self.due = Some(Instant::now());
+    }
+
+    pub fn state(&self) -> State {
+        State {
+            method: self.now.as_ref().map(|(method, _)| *method),
+            needed: self.scale().is_some_and(|scale| scale > WORTH_IT),
+            nvidia: self.rtx,
+            anime4k: !self.files.is_empty(),
+        }
+    }
+
+    /// a jump drops frames on purpose, which says nothing about keeping up
+    pub fn jumped(&mut self) {
+        self.changed = Instant::now();
+    }
+
+    /// how much larger the video is shown than it is
+    fn scale(&self) -> Option<f64> {
+        let Facts { video, place, .. } = self.facts;
+        let known = video.0 > 0.0 && video.1 > 0.0 && place.0 > 0.0 && place.1 > 0.0;
+        known.then(|| (place.0 / video.0).min(place.1 / video.1))
     }
 
     /// how smoothly the last video went, for the log
@@ -130,10 +199,13 @@ impl Upscaler {
             4 => self.facts.on_card = !matches!(value, "" | "no"),
             5 => self.facts.late = number as i64,
             6 => self.facts.late_decoding = number as i64,
-            _ => self.facts.screen = number,
+            7 => self.facts.screen = number,
+            _ => self.facts.speed = number,
         }
         if which == 5 || which == 6 {
             self.judge();
+        } else if which == 8 {
+            self.changed = Instant::now();
         } else if self.facts != before {
             self.due = Some(Instant::now() + SETTLE);
         }
@@ -142,17 +214,18 @@ impl Upscaler {
     /// late frames piling up mean this is too much for the pc
     fn judge(&mut self) {
         let late = self.late();
-        if late < self.checked.1 || self.changed.elapsed() < WARM_UP {
+        // watching faster than normal shows only some of the frames, so missing ones mean nothing
+        if late < self.checked.1 || self.changed.elapsed() < WARM_UP || self.facts.speed > 1.0 {
             self.checked = (Instant::now(), late); // still warming up, or counted from zero again for a new file
         }
         if late - self.checked.1 >= LATE && self.film && self.checked.0.elapsed() < CHECK_EVERY {
             let method = self.now.as_ref().map(|(method, _)| *method).unwrap_or(Method::Plain);
-            if method < Method::Plain {
+            if method < Method::Plain && self.wish == Wish::Automatic {
                 self.heaviest = method.lighter();
             } else {
                 self.keep_pace = false;
             }
-            crate::log::write(&format!("{} frames were late with {method:?} upscaling, so it does less now", late - self.checked.1));
+            crate::log::write(&format!("{} frames were late with {method:?} upscaling", late - self.checked.1));
             self.due = Some(Instant::now());
             self.checked = (Instant::now(), late);
         } else if self.checked.0.elapsed() >= CHECK_EVERY {
@@ -172,12 +245,18 @@ impl Upscaler {
             return orders;
         }
         self.due = None;
-        let Facts { video, place, screen, .. } = self.facts;
-        if video.0 <= 0.0 || video.1 <= 0.0 || place.0 <= 0.0 || place.1 <= 0.0 {
+        let Facts { video, screen, .. } = self.facts;
+        let Some(scale) = self.scale() else {
             return orders; // no picture yet; its size will wake this again
-        }
-        let scale = (place.0 / video.0).min(place.1 / video.1);
-        let method = choose(self.film, self.anime && !self.files.is_empty(), self.rtx && self.facts.on_card, scale).max(self.heaviest);
+        };
+        let method = match self.wish {
+            Wish::Always(_) if !self.film => Method::Plain,
+            Wish::Always(Method::Anime) if self.files.is_empty() => Method::Best,
+            Wish::Always(method) => method,
+            Wish::Automatic => {
+                choose(self.film, self.anime && !self.files.is_empty(), self.rtx && self.facts.on_card, scale).max(self.heaviest)
+            }
+        };
         let method = if method == Method::Nvidia && !(self.rtx && self.facts.on_card) { Method::Best } else { method };
         let method = if scale <= WORTH_IT { Method::Plain } else { method };
         // nvidia's filter works for one exact size
@@ -240,6 +319,28 @@ fn files() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_is_kept_whatever_the_video_is() {
+        let mut upscaler = film(true, true);
+        for wish in [Method::Best, Method::Plain, Method::Anime] {
+            upscaler.choose(Wish::Always(wish));
+            assert_eq!(method(&mut upscaler), wish);
+        }
+        for (wish, word) in Wish::ALL {
+            assert_eq!((Wish::from_word(word), wish.word()), (wish, word));
+        }
+    }
+
+    #[test]
+    fn frames_left_out_by_watching_faster_change_nothing() {
+        let mut upscaler = film(true, false);
+        method(&mut upscaler);
+        upscaler.learn(8, "2");
+        upscaler.changed = Instant::now().checked_sub(WARM_UP).unwrap();
+        upscaler.learn(5, "500");
+        assert!(upscaler.due.is_none());
+    }
 
     fn film(anime: bool, rtx: bool) -> Upscaler {
         let mut upscaler = Upscaler { rtx, files: vec!["a".into()], ..Upscaler::new() };

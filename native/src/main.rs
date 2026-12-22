@@ -14,6 +14,7 @@ mod jellyfin;
 mod library;
 mod log;
 mod lookup;
+mod menu;
 mod mpv;
 mod page;
 mod player;
@@ -90,6 +91,8 @@ fn main() -> Result<()> {
             lpfnWndProc: Some(handler),
             hInstance: module,
             hCursor: arrow,
+            // the number build.rs gives it; without this the title bar and alt+tab show a blank one
+            hIcon: unsafe { LoadIconW(Some(module), PCWSTR(1 as *const u16)) }.unwrap_or_default(),
             // the colour before the first frame, so nothing flashes white
             hbrBackground: if class == HOST { HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0) } else { unsafe { CreateSolidBrush(back) } },
             lpszClassName: class,
@@ -195,14 +198,23 @@ fn point(lparam: LPARAM) -> (i32, i32) {
     (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32)
 }
 
+/// windows only says that the mouse left a window when it is asked to
+fn tell_when_left(window: HWND) {
+    let mut leave = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+    // tests move a mouse that isn't really there, and windows would report at once that it left
+    if !(cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some()) {
+        let _ = unsafe { TrackMouseEvent(&mut leave) };
+    }
+}
+
 extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let (x, y) = point(lparam);
     let done = match message {
         WM_NOTE => with_app(App::read_notes),
-        WM_TRACKS => Some(track_menu(window)),
+        WM_TRACKS => Some(player_menu(window, wparam.0 == 1)),
         app::WM_SOURCES => {
             let save = wparam.0 == 1;
-            if let Some(file) = choose_file(window, save) {
+            if let Some(file) = choose_file(window, if save { File::SaveSources } else { File::Sources }) {
                 with_app(|app| app.change_sources(if save { Change::Save(file) } else { Change::Load(file) }));
             }
             Some(())
@@ -222,6 +234,18 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             Some(())
         }
         #[cfg(debug_assertions)]
+        app::WM_TEST_MENU => {
+            let entries = with_app(|app| app.open_menu(wparam.0 == 1)).unwrap_or_default();
+            let pick = menu::answer(entries, lparam.0 as usize);
+            with_app(|app| {
+                if pick == Some(menu::Pick::SubtitleFile) {
+                    app.add_subtitles(&std::env::var("ATLAS_SUBTITLE").unwrap_or_default());
+                }
+                app.picked(pick);
+                app.log_player();
+            })
+        }
+        #[cfg(debug_assertions)]
         app::WM_SAVE_FRAME => with_app(App::save_frame),
         WM_PAINT => with_app(|app| {
             let _ = unsafe { ValidateRect(Some(window), None) };
@@ -239,16 +263,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             Some(())
         }
         WM_MOUSEMOVE => {
-            let mut leave = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: window,
-                dwHoverTime: 0,
-            };
-            // tests move a mouse that isn't really there, and windows would report at once that it left
-            if !(cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some()) {
-                let _ = unsafe { TrackMouseEvent(&mut leave) };
-            }
+            tell_when_left(window);
             with_app(|app| app.mouse_moved(x, y))
         }
         WM_MOUSELEAVE => with_app(App::mouse_left),
@@ -319,7 +334,12 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.press_bar(x, y)),
-        WM_MOUSEMOVE => with_app(|app| app.move_on_bar(x, y)),
+        WM_MOUSEMOVE => {
+            tell_when_left(window);
+            with_app(|app| app.move_on_bar(x, y))
+        }
+        WM_MOUSELEAVE => with_app(App::mouse_left_bar),
+        WM_CAPTURECHANGED => with_app(App::lost_mouse),
         WM_LBUTTONUP => with_app(App::release_bar),
         _ => None,
     };
@@ -370,6 +390,9 @@ fn close(window: HWND) {
 
 /// windows' own folder picker; None when the person closed it
 fn choose_folder(window: HWND) -> Option<String> {
+    if unattended() {
+        return None;
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let picker: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -383,8 +406,24 @@ fn choose_folder(window: HWND) -> Option<String> {
     }
 }
 
-/// a file for the list of sources, to write or to read
-fn choose_file(window: HWND, save: bool) -> Option<PathBuf> {
+/// a test that clicks everywhere has nobody to answer a dialog
+fn unattended() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("ATLAS_UNATTENDED").is_some()
+}
+
+/// what a file is chosen for
+#[derive(Clone, Copy, PartialEq)]
+enum File {
+    SaveSources,
+    Sources,
+    Subtitles,
+}
+
+fn choose_file(window: HWND, what: File) -> Option<PathBuf> {
+    if unattended() {
+        return None;
+    }
+    let save = what == File::SaveSources;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let picker: IFileDialog = if save {
@@ -392,8 +431,13 @@ fn choose_file(window: HWND, save: bool) -> Option<PathBuf> {
         } else {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?
         };
-        picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Atlas sources"), pszSpec: w!("*.atlas-sources") }]).ok()?;
-        picker.SetDefaultExtension(w!("atlas-sources")).ok()?;
+        if what == File::Subtitles {
+            let kinds = w!("*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup");
+            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Subtitles"), pszSpec: kinds }]).ok()?;
+        } else {
+            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Atlas sources"), pszSpec: w!("*.atlas-sources") }]).ok()?;
+            picker.SetDefaultExtension(w!("atlas-sources")).ok()?;
+        }
         if save {
             picker.SetFileName(w!("My sources")).ok()?;
         }
@@ -405,34 +449,16 @@ fn choose_file(window: HWND, save: bool) -> Option<PathBuf> {
     }
 }
 
-/// windows' own menu with the sound and subtitle tracks; it runs a message loop, so the app isn't held meanwhile
-fn track_menu(window: HWND) {
-    let Some(tracks) = with_app(|app| app.player.as_ref().map(|p| p.tracks())).flatten() else { return };
-    let subtitles_off = !tracks.iter().any(|(kind, _, _, chosen)| kind == "sub" && *chosen);
-    let mut choices: Vec<(String, String, String, bool)> = vec![("sub".into(), "no".into(), "No subtitles".into(), subtitles_off)];
-    choices.extend(tracks.iter().filter(|t| t.0 == "sub").cloned());
-    let subtitles = choices.len();
-    choices.extend(tracks.iter().filter(|t| t.0 == "audio").cloned());
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (n, (_, _, name, chosen)) in choices.iter().enumerate() {
-            if n == subtitles {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Sound"));
-            }
-            let mark = if *chosen { MF_CHECKED } else { MF_UNCHECKED };
-            let _ = AppendMenuW(menu, MF_STRING | mark, n + 1, &HSTRING::from(name.replace('&', "&&")));
-        }
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, at.x, at.y, None, window, None).0;
-        let _ = DestroyMenu(menu);
-        if let Some((kind, id, _, _)) = (picked as usize).checked_sub(1).and_then(|n| choices.get(n)) {
-            with_app(|app| {
-                if let Some(player) = &app.player {
-                    player.choose_track(kind, id);
-                }
-            });
-        }
+/// the player's menus. they run a message loop, so the app isn't held meanwhile
+fn player_menu(window: HWND, options: bool) {
+    if unattended() {
+        return;
+    }
+    let Some(entries) = with_app(|app| app.open_menu(options)).filter(|entries| !entries.is_empty()) else { return };
+    let pick = menu::show(window, entries);
+    let file = pick == Some(menu::Pick::SubtitleFile);
+    with_app(|app| app.picked(pick));
+    if file && let Some(file) = choose_file(window, File::Subtitles) {
+        with_app(|app| app.add_subtitles(&file.display().to_string()));
     }
 }

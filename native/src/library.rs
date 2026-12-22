@@ -68,6 +68,7 @@ pub struct Library {
     episodes: HashMap<String, Vec<usize>>,
     watched: HashMap<String, Watched>,
     outros: HashMap<String, (f64, f64)>,
+    intros: HashMap<String, (f64, f64)>,
 }
 
 const TABLES: &str = "
@@ -111,9 +112,7 @@ impl Library {
             let mut rows = db.prepare("SELECT id, data FROM segments")?;
             for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))? {
                 let (id, data) = row?;
-                if let Some(outro) = data.as_deref().and_then(outro) {
-                    library.outros.insert(id, outro);
-                }
+                library.learn_segments(&id, data.as_deref().unwrap_or_default());
             }
         }
         library.db = Some(db);
@@ -189,10 +188,13 @@ impl Library {
         }
     }
 
-    /// what a server said about an episode's credits
+    /// what a server said about an episode's intro and credits
     pub fn learn_segments(&mut self, id: &str, data: &str) {
-        if let Some(outro) = outro(data) {
+        if let Some(outro) = segment(data, "Outro") {
             self.outros.insert(id.to_string(), outro);
+        }
+        if let Some(intro) = segment(data, "Intro") {
+            self.intros.insert(id.to_string(), intro);
         }
     }
 
@@ -216,6 +218,11 @@ impl Library {
     pub fn credits(&self, index: usize, duration: f64) -> Option<credits::Window> {
         let (start, end) = *self.outros.get(&self.items[index].id)?;
         credits::window(start, end, duration)
+    }
+
+    pub fn intro(&self, index: usize, duration: f64) -> Option<(f64, f64)> {
+        let (start, end) = *self.intros.get(&self.items[index].id)?;
+        credits::intro(start, end, duration)
     }
 
     pub fn shelf(&self, shelf: Shelf) -> Vec<usize> {
@@ -382,9 +389,10 @@ fn genres(genre: &str) -> Vec<String> {
         .collect()
 }
 
-fn outro(data: &str) -> Option<(f64, f64)> {
+/// the last part of this kind
+fn segment(data: &str, kind: &str) -> Option<(f64, f64)> {
     let list: Value = serde_json::from_str(data).ok()?;
-    let last = list.as_array()?.iter().rev().find(|segment| segment["type"] == "Outro")?;
+    let last = list.as_array()?.iter().rev().find(|segment| segment["type"] == kind)?;
     Some((last["start"].as_f64()?, last["end"].as_f64().unwrap_or(0.0)))
 }
 

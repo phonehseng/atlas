@@ -29,6 +29,12 @@ pub fn window(start: f64, end: f64, duration: f64) -> Option<Window> {
     Some(Window { shrink_at: start, back_at: scene.then_some(end) })
 }
 
+/// an intro worth a button to skip it, or None when the marker isn't to be trusted
+pub fn intro(start: f64, end: f64, duration: f64) -> Option<(f64, f64)> {
+    let length = end - start;
+    (duration > 0.0 && start < duration * 0.5 && (15.0..=240.0).contains(&length)).then_some((start, end))
+}
+
 /// did playback reach the real end? a dropped connection or a damaged file also reports an end
 pub fn finished(position: f64, duration: f64) -> bool {
     duration <= 0.0 || position >= duration - EARLY_END.max(duration * 0.02)
@@ -58,6 +64,14 @@ mod tests {
     #[test]
     fn a_marker_in_the_middle_is_ignored() {
         assert_eq!(window(500.0, 620.0, 1400.0), None);
+    }
+
+    #[test]
+    fn only_a_believable_intro_can_be_skipped() {
+        assert_eq!(intro(60.0, 150.0, 1420.0), Some((60.0, 150.0)));
+        assert_eq!(intro(0.0, 5.0, 1420.0), None);
+        assert_eq!(intro(0.0, 900.0, 1420.0), None);
+        assert_eq!(intro(1200.0, 1290.0, 1420.0), None);
     }
 
     #[test]
