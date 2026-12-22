@@ -26,6 +26,9 @@ pub const CLIP_TIMER: usize = 1;
 pub const HIDE_TIMER: usize = 2;
 /// runs only while another window covers this one
 pub const COVERED_TIMER: usize = 3;
+pub const PEEK_TIMER: usize = 4;
+/// how long the mouse rests on a title before its preview opens: passing over it on the way elsewhere shouldn't
+const PEEK_DELAY: u32 = 450;
 const CLIP_DELAY: u32 = 600;
 const CONTROLS_STAY: Duration = Duration::from_millis(2500);
 const SLIDE: f32 = 0.28;
@@ -74,6 +77,14 @@ impl Post {
     }
 }
 
+/// the card with a clip and a description that opens over a title the mouse rests on
+pub struct Peek {
+    pub title: usize,
+    pub from: Rect,
+    pub card: Rect,
+    pub since: Instant,
+}
+
 struct Slide {
     from: Rect,
     since: Instant,
@@ -107,6 +118,10 @@ pub struct App {
     pub zones: Vec<(Rect, Do)>,
     pub mouse: (f32, f32),
     pub dragging: Option<f32>,
+    /// the title under the mouse and where it is, as last drawn
+    pub hovered: Option<(usize, Rect)>,
+    waiting: Option<usize>,
+    pub peek: Option<Peek>,
     pub dirty: bool,
     /// something drawn is still fading or sliding
     pub moving: bool,
@@ -154,6 +169,9 @@ impl App {
             zones: Vec::new(),
             mouse: (-1.0, -1.0),
             dragging: None,
+            hovered: None,
+            waiting: None,
+            peek: None,
             dirty: true,
             moving: false,
             full: false,
@@ -215,6 +233,12 @@ impl App {
             self.shown_since = Instant::now();
             self.glows.clear();
         }
+        if let View::Title(title) = view
+            && self.title_of(self.current) != title
+        {
+            self.current = self.entry(title);
+            self.season = self.library.items[self.current].season;
+        }
         self.view = view;
         self.scroll = scroll;
         self.scroll_to = scroll;
@@ -222,25 +246,84 @@ impl App {
     }
 
     fn leave_page(&mut self) {
+        self.peek = None;
         self.notice.clear();
         self.stop();
         self.set_full(false);
     }
 
     fn open(&mut self, index: usize) {
-        let item = &self.library.items[index];
         // an episode opens its show, with that episode ready to play
-        let title = if item.kind == Kind::Episode { self.library.find(&item.series_id).unwrap_or(index) } else { index };
-        let current = match self.library.items[title].kind {
-            Kind::Series if index == title => self.library.up_next(title).or(self.library.episodes(title).first().copied()),
-            _ => Some(index),
-        };
+        let title = self.title_of(index);
+        let current = if index == title { self.entry(title) } else { index };
+        // a preview that is already playing carries on in its larger place
+        let clip = self.peek.take().and_then(|_| self.player.take()).filter(|player| player.item == current);
         self.go(View::Title(title));
-        let Some(current) = current else { return };
         self.current = current;
         self.season = self.library.items[current].season;
-        if self.settings.flag("previews", true) {
+        if clip.is_some() {
+            self.player = clip;
+            self.place_video();
+        } else if self.settings.flag("previews", true) {
             unsafe { SetTimer(Some(self.window), CLIP_TIMER, CLIP_DELAY, None) };
+        }
+    }
+
+    /// the film or show something belongs to
+    fn title_of(&self, index: usize) -> usize {
+        let Some(item) = self.library.items.get(index) else { return index };
+        if item.kind == Kind::Episode { self.library.find(&item.series_id).unwrap_or(index) } else { index }
+    }
+
+    /// what a title starts with: itself, or the episode of a show that is next
+    pub fn entry(&self, title: usize) -> usize {
+        if self.library.items[title].kind != Kind::Series {
+            return title;
+        }
+        self.library.up_next(title).or(self.library.episodes(title).first().copied()).unwrap_or(title)
+    }
+
+    // ---------------------------------------------------------------- previews
+    /// after each drawing: is the mouse still on the open card, or resting on another title?
+    pub fn follow_mouse(&mut self) {
+        if let Some(peek) = &self.peek {
+            if peek.card.holds(self.mouse.0, self.mouse.1) {
+                return;
+            }
+            self.close_peek();
+        }
+        let title = self.hovered.map(|(title, _)| title);
+        if title != self.waiting {
+            self.waiting = title;
+            unsafe {
+                let _ = KillTimer(Some(self.window), PEEK_TIMER);
+                if title.is_some() {
+                    SetTimer(Some(self.window), PEEK_TIMER, PEEK_DELAY, None);
+                }
+            }
+        }
+    }
+
+    pub fn open_peek(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.window), PEEK_TIMER) };
+        let Some((title, from)) = self.hovered else { return };
+        if self.scroll != self.scroll_to || self.peek.is_some() || !self.settings.flag("previews", true) {
+            self.waiting = None; // still scrolling: ask again once it rests
+            return;
+        }
+        let card = page::card_place(from, self.canvas().area());
+        self.peek = Some(Peek { title, from, card, since: Instant::now() });
+        self.dirty = true;
+        let item = self.entry(title);
+        if std::path::Path::new(&self.library.items[item].path).is_file() {
+            self.run(item, Mode::Clip, false);
+        }
+    }
+
+    fn close_peek(&mut self) {
+        if self.peek.take().is_some() {
+            self.stop();
+            self.dirty = true;
         }
     }
 
@@ -328,6 +411,7 @@ impl App {
         while let Ok(note) = self.notes.try_recv() {
             match note {
                 Note::Library(library) => {
+                    self.close_peek();
                     self.library = library;
                     self.taste = Taste::of(&self.library);
                     self.loaded = true;
@@ -385,6 +469,9 @@ impl App {
         }
         let area = self.canvas().area();
         let big = self.full && !player.in_credits;
+        if let Some(peek) = &self.peek {
+            return (peek.since.elapsed().as_secs_f32() >= page::GROW).then(|| page::card_picture(peek.card));
+        }
         Some(if big { Rect::new(0.0, 0.0, area.0, area.1) } else { page::video_place(area) })
     }
 
@@ -417,6 +504,8 @@ impl App {
 
     fn move_video(&mut self) {
         let place = self.current_place();
+        // a clip lets the mouse through to the page behind it
+        let _ = unsafe { EnableWindow(self.host, self.is_film()) };
         set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
         let over = self.full && self.player.as_ref().is_some_and(|p| !p.in_credits);
         let shown = self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
@@ -458,6 +547,7 @@ impl App {
 
     /// the size of the window changed
     pub fn resized(&mut self) {
+        self.close_peek();
         self.dirty = true;
         if !self.full {
             self.video = Rect::default();
@@ -546,6 +636,7 @@ impl App {
         if self.full && self.player.as_ref().is_some_and(|p| !p.in_credits) {
             return self.change_volume(notches as f64 * 5.0);
         }
+        self.close_peek();
         self.scroll_to = (self.scroll_to - notches * 130.0).clamp(0.0, self.deepest);
         self.dirty = true;
     }
@@ -713,6 +804,7 @@ impl App {
                 if fresh {
                     self.art.forget();
                 }
+                self.hovered = None;
                 page::draw(self, &mut canvas);
                 if !canvas.end() {
                     unsafe { SetTimer(Some(self.window), COVERED_TIMER, 200, None) };
@@ -723,6 +815,10 @@ impl App {
         }
         self.canvas = Some(canvas);
         self.dirty |= self.moving;
+        self.follow_mouse();
+        if self.peek.is_some() && self.video.w == 0.0 {
+            self.place_video(); // the card has grown enough for its clip
+        }
     }
 
     /// windows says when a window is covered but not when it can be seen again, so this asks now and then

@@ -317,6 +317,16 @@ impl Canvas {
         brush
     }
 
+    /// a see-through rounded shape, for soft shadows
+    pub fn shade(&self, rect: Rect, radius: f32, opacity: f32) {
+        let brush = self.ink(0);
+        unsafe {
+            brush.SetOpacity(opacity);
+            let shape = D2D1_ROUNDED_RECT { rect: rect.raw(), radiusX: radius, radiusY: radius };
+            self.parts().context.FillRoundedRectangle(&shape, brush);
+        }
+    }
+
     /// a see-through layer over what's drawn already
     pub fn veil(&self, rect: Rect, rgb: u32, opacity: f32) {
         let brush = self.ink(rgb);

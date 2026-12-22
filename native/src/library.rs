@@ -37,6 +37,8 @@ pub struct Item {
     pub overview: String,
     pub genres: Vec<String>,
     pub age: String,
+    /// what others thought of it, out of ten; 0 when nobody said
+    pub rating: f64,
     pub runtime: f64,
     pub path: String,
     pub added: f64,
@@ -287,6 +289,7 @@ fn parse(data: &str) -> Option<Item> {
         overview: text("overview"),
         genres: value["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect(),
         age: text("age"),
+        rating: value["rating"].as_f64().unwrap_or(0.0),
         runtime: value["runtime"].as_f64().unwrap_or(0.0),
         path: text("path"),
         added: value["added"].as_f64().unwrap_or(0.0),

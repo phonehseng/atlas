@@ -101,6 +101,7 @@ impl Player {
         let same_file = self.showing && self.item == item && self.mode == Mode::Clip && mode == Mode::Film;
         let title = &library.items[item];
         let resume = if from_start { 0.0 } else { library.watched(item).position };
+        // a title whose length isn't known yet starts its clip by share instead
         let start = if mode == Mode::Clip { title.runtime * CLIP_AT } else { (resume - 3.0).max(0.0) };
         self.item = item;
         self.mode = mode;
@@ -118,7 +119,8 @@ impl Player {
             self.showing = false;
             self.position = start;
             self.duration = title.runtime;
-            self.mpv.set("start", &start.to_string());
+            let share = mode == Mode::Clip && title.runtime == 0.0;
+            self.mpv.set("start", &if share { format!("{}%", CLIP_AT * 100.0) } else { start.to_string() });
             self.mpv.command(&["loadfile", &title.path]);
         }
         self.mpv.set("pause", "no");

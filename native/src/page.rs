@@ -1,6 +1,6 @@
 //! what the window shows: dark, quiet pages of pictures, and a watch page with the list beside the video
 use crate::app::{App, Do, View};
-use crate::gfx::{Canvas, Rect, font, icon};
+use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{Kind, Library, Shelf};
 use crate::player::Mode;
 
@@ -25,6 +25,10 @@ const ROUND: f32 = 10.0;
 /// seconds a picture takes to fade in, and a page
 const FADE: f32 = 0.22;
 const TURN: f32 = 0.16;
+/// seconds a preview card takes to open
+pub const GROW: f32 = 0.18;
+/// room for the words on a preview card
+const CARD_WORDS: f32 = 172.0;
 
 // signs in windows' icon fonts
 const PLAY: &str = "\u{f5b0}";
@@ -105,7 +109,100 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         canvas.veil(Rect::new(0.0, 0.0, area.0, area.1), BACK, 1.0 - age / TURN);
         app.moving = true;
     }
+    if app.peek.is_some() {
+        app.hovered = None;
+    }
+    card(app, canvas);
     header(app, canvas, area);
+}
+
+/// a preview card opens around the title it belongs to, but always whole inside the window
+pub fn card_place(from: Rect, area: (f32, f32)) -> Rect {
+    let (left, usable) = column(area.0);
+    let width = (from.w * 1.45).clamp(360.0, 480.0).min(usable);
+    let height = (width * 9.0 / 16.0).floor() + CARD_WORDS;
+    let x = from.x + (from.w - width) / 2.0;
+    let y = from.y + (from.h - height) / 2.0;
+    let lowest = (area.1 - height - 12.0).max(TOP);
+    Rect::new(x.clamp(left - 12.0, left + usable - width + 12.0).round(), y.clamp(TOP, lowest).round(), width.floor(), height)
+}
+
+pub fn card_picture(card: Rect) -> Rect {
+    Rect { h: card.h - CARD_WORDS, ..card }
+}
+
+/// is it worth watching? a clip, the facts, and what it's about
+fn card(app: &mut App, canvas: &mut Canvas) {
+    let Some(peek) = &app.peek else { return };
+    let (title, goal) = (peek.title, peek.card);
+    let age = (peek.since.elapsed().as_secs_f32() / GROW).min(1.0);
+    let place = peek.from.toward(goal, 1.0 - (1.0 - age).powi(3));
+    app.moving |= age < 1.0;
+    for step in 1..=6 {
+        let out = step as f32 * 4.0;
+        let soft = Rect::new(place.x - out, place.y - out + 6.0, place.w + out * 2.0, place.h + out * 2.0);
+        canvas.shade(soft, ROUND + out, 0.10 * age);
+    }
+    canvas.round(place, ROUND, RAISED);
+    // the clip has square corners, so the picture it replaces has them as well
+    let picture = Rect { h: (place.w * 9.0 / 16.0).floor().min(place.h), ..place };
+    canvas.fill(picture, PANEL);
+    let art = app.library.items[title].art.clone();
+    if let Some(shown) = app.art.get(&art, (goal.w * canvas.scale) as u32) {
+        canvas.draw_picture(&shown.picture, picture, 0.0, 1.0);
+    } else if let Some(shown) = app.art.get(&art, (peek_width(app) * canvas.scale) as u32) {
+        canvas.draw_picture(&shown.picture, picture, 0.0, 1.0); // the smaller copy until the sharp one is here
+    }
+    app.zones.push((goal, Do::Open(title)));
+    if age < 1.0 {
+        return;
+    }
+    let item = &app.library.items[title];
+    let (x, wide) = (goal.x + 16.0, goal.w - 32.0);
+    let mut y = picture.bottom() + 13.0;
+    let name = if item.kind == Kind::Episode { &item.series_name } else { &item.name };
+    canvas.text(name, Rect::new(x, y, wide, 24.0), font(17).bold(), TEXT);
+    y += 26.0;
+    canvas.text(&facts(&app.library, title), Rect::new(x, y, wide, 18.0), font(13), SOFT);
+    y += 25.0;
+    let about = about(&app.library, title);
+    let about = if about.is_empty() { "There is no description for this one." } else { about };
+    canvas.text(about, Rect::new(x, y, wide, goal.bottom() - y - 12.0), font(14).wrap(), 0xdcdce2);
+}
+
+fn peek_width(app: &App) -> f32 {
+    app.peek.as_ref().map(|peek| peek.from.w).unwrap_or(CELL)
+}
+
+/// what a title is about; an episode without words of its own borrows its show's
+fn about(library: &Library, index: usize) -> &str {
+    let item = &library.items[index];
+    let show = library.find(&item.series_id).map(|show| library.items[show].overview.as_str()).unwrap_or_default();
+    if item.overview.is_empty() { show } else { &item.overview }
+}
+
+/// the short facts that help to decide: how good, how old, how long, for whom, what kind
+fn facts(library: &Library, index: usize) -> String {
+    let item = &library.items[index];
+    let show = library.find(&item.series_id).map(|show| &library.items[show]).unwrap_or(item);
+    let mut facts = Vec::new();
+    if show.rating > 0.0 {
+        facts.push(format!("\u{2605} {:.1}", show.rating));
+    }
+    facts.push(year(show.year));
+    match item.kind {
+        Kind::Series => {
+            let mut seasons: Vec<i64> = library.episodes(index).iter().map(|e| library.items[*e].season).filter(|s| *s > 0).collect();
+            seasons.dedup();
+            facts.push(format!("{} season{}", seasons.len(), if seasons.len() == 1 { "" } else { "s" }));
+        }
+        _ if item.runtime > 0.0 => facts.push(length(item.runtime)),
+        _ => {}
+    }
+    facts.push(show.age.clone());
+    facts.extend(show.genres.iter().take(3).cloned());
+    facts.retain(|fact| !fact.is_empty());
+    facts.join(" \u{b7} ")
 }
 
 fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
@@ -199,6 +296,9 @@ fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &
 
 fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
     let over = place.y + place.h > TOP && app.mouse.1 > TOP && place.holds(app.mouse.0, app.mouse.1);
+    if over {
+        app.hovered = Some((index, place));
+    }
     let glow = app.glow(GLOW_CELL + index as u64, over);
     let picture = Rect::new(place.x, place.y, place.w, place.h - CAPTION);
     let grow = 3.0 * glow;
@@ -286,20 +386,8 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     let item = app.library.items[title].clone();
     canvas.text(&item.name, Rect::new(left, y, video.w, 38.0), font(28).bold(), TEXT);
     y += 42.0;
-    let playing = &app.library.items[current];
-    let mut facts = vec![year(item.year), item.age.clone()];
-    if playing.runtime > 0.0 {
-        facts.push(length(playing.runtime));
-    }
-    facts.extend(item.genres.iter().take(3).cloned());
-    facts.retain(|fact| !fact.is_empty());
-    canvas.text(&facts.join(" · "), Rect::new(left, y, video.w, 20.0), font(14), SOFT);
-    y += 32.0;
-    if playing.kind == Kind::Episode {
-        let name = episode_name(&app.library, current);
-        canvas.text(&name, Rect::new(left, y, video.w, 22.0), font(15).bold(), TEXT);
-        y += 32.0;
-    }
+    canvas.text(&facts(&app.library, title), Rect::new(left, y, video.w, 20.0), font(14), SOFT);
+    y += 34.0;
     if !app.notice.is_empty() {
         canvas.text(&app.notice.clone(), Rect::new(left, y, video.w, 22.0), font(15).bold(), ALERT);
         y += 32.0;
@@ -324,10 +412,21 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         }
         y += 60.0;
     }
-    let about = &app.library.items[current].overview;
-    let about = if about.is_empty() { item.overview.clone() } else { about.clone() };
-    let room = (area.1 - y - 16.0).max(0.0);
-    canvas.text(&about, Rect::new(left, y, video.w.min(820.0), room), font(15).wrap(), 0xcfcfd6);
+    // what the show is about, then what this episode is about
+    let wide = video.w.min(820.0);
+    let mut words = |canvas: &mut Canvas, text: &str, look: Font, rgb: u32| {
+        let room = area.1 - y - 12.0;
+        if !text.is_empty() && room > 18.0 {
+            canvas.text(text, Rect::new(left, y, wide, room), look, rgb);
+            y += canvas.measure(text, look, wide).1.min(room) + 12.0;
+        }
+    };
+    words(canvas, &item.overview, font(15).wrap(), 0xdcdce2);
+    let playing = &app.library.items[current];
+    if playing.kind == Kind::Episode {
+        words(canvas, &episode_name(&app.library, current), font(15).bold(), TEXT);
+        words(canvas, &playing.overview, font(14).wrap(), SOFT);
+    }
 
     let side = video.right() + 28.0;
     let list = Rect::new(side, TOP, left + usable - side + 8.0, area.1 - TOP);

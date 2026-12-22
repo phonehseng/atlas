@@ -192,7 +192,10 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
                 hwndTrack: window,
                 dwHoverTime: 0,
             };
-            let _ = unsafe { TrackMouseEvent(&mut leave) };
+            // tests move a mouse that isn't really there, and windows would report at once that it left
+            if !(cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some()) {
+                let _ = unsafe { TrackMouseEvent(&mut leave) };
+            }
             with_app(|app| app.mouse_moved(x, y))
         }
         WM_MOUSELEAVE => with_app(App::mouse_left),
@@ -210,6 +213,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_TIMER => with_app(|app| match wparam.0 {
             app::CLIP_TIMER => app.start_clip(),
             app::HIDE_TIMER => app.maybe_hide_controls(),
+            app::PEEK_TIMER => app.open_peek(),
             _ => app.maybe_uncovered(),
         }),
         WM_CLOSE => {
