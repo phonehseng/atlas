@@ -25,7 +25,8 @@ DEFAULTS = {
     "rtx_hdr": False,
     "stable_volume": True,
     "autoplay_next": True,
-    "fullscreen_on_play": True,  # playing a video makes the window fullscreen (back to a window when it ends)
+    "fullscreen_on_play": True,
+    "mini_on_exit_fullscreen": True,  # leaving fullscreen mid-video: a corner player over the title's page  # playing a video makes the window fullscreen (back to a window when it ends)
     "skip_intros": False,    # skip automatically (the Skip Intro button shows either way)
     "previews": True,
     "sub_lang": "eng",

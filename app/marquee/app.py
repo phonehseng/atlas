@@ -78,6 +78,14 @@ class App:
             print("window frame refresh failed:", e)
 
     def notify_ui(self, event, data=None):
+        """Tell the page about something. evaluate_js waits for the page's answer, which arrives on the window's
+        thread: called from that thread it would wait forever ("Not responding"), so from there it hands off."""
+        try:
+            if not self.window.native.InvokeRequired:
+                threading.Thread(target=self.notify_ui, args=(event, data), daemon=True).start()
+                return
+        except Exception:
+            pass
         try:
             self.window.evaluate_js(f"window.marquee && marquee.onEvent({json.dumps(event)}, {json.dumps(data or {})})")
         except Exception as e:

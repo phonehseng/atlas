@@ -310,7 +310,10 @@ class Player:
         self.playing = True
         self._last_report = time.time()
         self._pos = max(0.0, start)
+        was_mini = self.mini
         self._ui(self._show_full)  # picked from the Up-next page: the credits tile goes back to full size first
+        if was_mini:  # from this thread: the page answers on the window's thread, which must not be the one waiting
+            self.app.notify_ui("credits-closed", {"item_id": item.get("Id")})
         if st.get("fullscreen_on_play", True) and not self.app.fullscreen and not self.pip and not self.mini:
             self.app.toggle_fullscreen()   # "Fullscreen when playing"; stop() goes back to a window
             self._set("fullscreen", True)
@@ -591,7 +594,6 @@ class Player:
     def _show_full(self):
         if self.mini:
             self._unmini_now()
-            self.app.notify_ui("credits-closed", {"item_id": (self.item or {}).get("Id")})
         self._show()
 
     def _show(self):
@@ -733,10 +735,14 @@ class Player:
                     self._ui(self._pip_exit)
                     time.sleep(0.1)
                 self._announce = True  # say what the upscaler does at the new size
+                leaving = bool(self.app.fullscreen)
                 self.app.toggle_fullscreen()
                 self._set("fullscreen", bool(self.app.fullscreen))
                 time.sleep(0.15)
-                self.focus()
+                if leaving and self.playing and not self.pip and not self.mini and                         settings.load().get("mini_on_exit_fullscreen", True):
+                    self.to_browse()  # like YouTube: the video keeps playing in a corner, the episodes behind it
+                else:
+                    self.focus()
             elif action == "next" and self.next_item:
                 self.play(self.next_item["Id"], start=0)
             elif action == "quality" and self.item:
@@ -1482,12 +1488,16 @@ class Player:
     def to_mini(self, reason="ui"):
         """Shrink the video into the bottom-right of the app window (about a quarter wide, rounded), so the page
         behind it can show what to watch next. The credits keep playing."""
-        if not self.playing or self.mini or self.pip:
+        browsing = self.mini and getattr(self, "_mini_kind", None) == "browse"
+        if not self.playing or (self.mini and not browsing) or self.pip:
             return
         item = self.item or {}
-        self.mini = True
-        self._set("mini", True)
-        self._ui(lambda: self._animate_panel(True))
+        self._mini_kind = "credits"
+        self._set("mini_kind", "credits")
+        if not browsing:
+            self.mini = True
+            self._set("mini", True)
+            self._ui(lambda: self._animate_panel(True))
         nxt = self.next_item or {}
         dur = self.mpv.duration or 0
         pos = self._position()
@@ -1502,6 +1512,20 @@ class Player:
         self.app.notify_ui("credits", payload)
         for fn in list(self.on_credits):
             threading.Thread(target=fn, args=(payload,), daemon=True).start()
+
+    def to_browse(self):
+        """Leaving fullscreen: the video keeps playing in the corner tile and the app shows the title's page
+        (its episodes) behind it. Clicking the tile (or Esc) brings it back. The credits still open Up next."""
+        if not self.playing or self.mini or self.pip:
+            return
+        item = self.item or {}
+        self.mini, self._mini_kind = True, "browse"
+        self._set("mini_kind", "browse")
+        self._set("mini", True)
+        self._ui(lambda: self._animate_panel(True))
+        self.app.notify_ui("player-mini", {
+            "item_id": item.get("_catalog_id") or item.get("Id"), "series_id": item.get("SeriesId"),
+            "type": item.get("Type"), "season": item.get("ParentIndexNumber")})
 
     def skip_after_credits(self):
         """Jump to the scene after the credits (the next one still ahead), back at full size."""
@@ -1518,11 +1542,17 @@ class Player:
         """Back to the full video (keep watching the credits)."""
         if not self.mini:
             return
-        self.mini = False
+        kind = getattr(self, "_mini_kind", None)
+        self.mini, self._mini_kind = False, None
         self._set("mini", False)
-        self.mpv.command("script-message", "marquee-keep-credits")  # no autoplay: they're watching the credits
+        if kind != "browse":
+            self.mpv.command("script-message", "marquee-keep-credits")  # no autoplay: they're watching the credits
         self._ui(lambda: self._animate_panel(False))
         self.app.notify_ui("credits-closed", {"item_id": (self.item or {}).get("Id")})
+        self.app.notify_ui("player-full", {})
+        if kind == "browse" and not self.app.fullscreen and settings.load().get("fullscreen_on_play", True):
+            self.app.toggle_fullscreen()  # back the way it came: fullscreen
+            self._set("fullscreen", True)
         self.focus()
 
     def _animate_panel(self, to_mini):
@@ -1592,7 +1622,7 @@ class Player:
         self.panel.Dock = DockStyle.Fill
         self._round_video(0, 0, 0)
         if self.mini:
-            self.mini = False
+            self.mini, self._mini_kind = False, None
             try:
                 self._set("mini", False)
             except Exception:

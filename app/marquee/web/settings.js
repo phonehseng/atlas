@@ -46,7 +46,7 @@ const KW = {
   previews: 'hover trailer clip preview autoplay', details_autoplay: 'title page trailer background video autoplay',
   quality: '4k uhd 2160p 1080p hd resolution bitrate transcode', upscaler: '4k upscale upscaling sharpen nvidia rtx vsr super resolution anime4k scaling',
   sdr_to_hdr: 'hdr rtx tone mapping brightness 4k', rtx_hdr: 'hdr nvidia', hwdec: 'hardware decoding gpu nvdec dxva acceleration glitches hwdec',
-  seek_step: 'seek skip arrow keys jump rewind forward', autoplay_next: 'binge next episode continuous', fullscreen_on_play: 'fullscreen full screen maximise maximize window play', credits_mini: 'credits up next end',
+  seek_step: 'seek skip arrow keys jump rewind forward', autoplay_next: 'binge next episode continuous', fullscreen_on_play: 'fullscreen full screen maximise maximize window play', mini_on_exit_fullscreen: 'mini player corner pip youtube exit leave fullscreen episodes', credits_mini: 'credits up next end',
   interpolation: 'smooth motion frame interpolation judder 60fps fps', skip_intros: 'skip intro opening recap',
   stable_volume: 'loudness normalize volume compressor', night_mode: 'night quiet loudness dynamic range neighbours',
   voice_focus: 'dialogue voice speech clarity isolation hear', dialogue_boost: 'dialogue speech voice', base_volume: 'volume loud level start',

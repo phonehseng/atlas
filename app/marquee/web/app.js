@@ -44,12 +44,14 @@ window.marquee = {
       if (window.MarqueeStorage && MarqueeStorage.onEvent(name, data)) return;
       if (window.MarqueeUpdate && MarqueeUpdate.onEvent(name, data)) return;
       if (window.MarqueeCast && MarqueeCast.onEvent(name, data)) return;
-      if (name === 'playback-ended') { fetch('/api/taste/update', { method: 'POST' }).catch(() => {}); closeUpNext(); afterPlayback(data && data.id); }
+      if (name === 'playback-ended') { S.playerMini = false; fetch('/api/taste/update', { method: 'POST' }).catch(() => {}); closeUpNext(); afterPlayback(data && data.id); }
       else if (name === 'library-changed') onLibraryChanged(data);
       else if (name === 'userdata-changed') onUserdataChanged(data);
       else if (name === 'watched-changed') onWatchedChanged(data || {});
       else if (name === 'connection') onConnection(data || {});
       else if (name === 'credits') openUpNext(data || {});
+      else if (name === 'player-mini') onPlayerMini(data || {});
+      else if (name === 'player-full') { S.playerMini = false; }
       else if (name === 'credits-closed') closeUpNext();
       else if (name === 'atlas-ending') onAtlasEnding(data || {});
       else if (name === 'atlas-answer') atlasToast(data || {});
@@ -1356,6 +1358,15 @@ function beginDetails(kind, id, opts) {
   return { seq, fresh };
 }
 
+/* Fullscreen was left mid-video: the video plays on in the corner, and the title's page (on the episode being
+   watched) opens behind it, like YouTube. */
+function onPlayerMini(d) {
+  S.playerMini = true;
+  stopHero(true);
+  if (d.type === 'Episode' && d.series_id) openDetails(d.series_id, { season: d.season, focus: d.item_id });
+  else if (d.item_id) openDetails(d.item_id);
+}
+
 async function openDetails(id, opts = {}) {
   const seed = S.items.get(id);
   if (seed && (seed.type === 'Episode' || seed.type === 'Season') && seed.series_id) return openDetails(seed.series_id, { season: seed.season, focus: seed.type === 'Episode' ? seed.id : null, ...opts });
@@ -1800,7 +1811,7 @@ function stopHero(instant) {
   if (instant || reduced.matches) kill(); else setTimeout(kill, 600);
 }
 async function heroPreview(seq) {
-  if (S.settings.details_autoplay === false) return;
+  if (S.settings.details_autoplay === false || S.playerMini) return;   // the video in the corner keeps the sound
   let src = null;
   if (D.kind === 'item') {
     try {
@@ -2741,6 +2752,7 @@ function playbackPane(s) {
       ${has('sdr_to_hdr') ? seg('sdr_to_hdr', [['auto', 'Auto'], ['off', 'Off']], 'SDR to HDR', 'Brightens standard video on an HDR screen.') : sw('rtx_hdr', 'RTX HDR', 'Turns SDR video into HDR on supported NVIDIA cards.')}`;
   const watching = `
       ${has('fullscreen_on_play') ? sw('fullscreen_on_play', 'Fullscreen when playing', 'Playing something fills the screen; Atlas goes back to a window when it ends.') : ''}
+      ${has('mini_on_exit_fullscreen') ? sw('mini_on_exit_fullscreen', 'Leaving fullscreen shows the episodes', 'Like YouTube: the video keeps playing in a corner while the title’s page opens behind it. Click the video to go back.') : ''}
       ${has('ai_while_watching') ? sw('ai_while_watching', 'AI while watching', 'Off: nothing runs in the background during a film (the AI frees its graphics memory; end-of-film comments use prepared lines). Questions you ask still work.') : ''}
       ${sw('autoplay_next', 'Autoplay next episode', '')}
       ${has('credits_mini') ? sw('credits_mini', 'Up next during the credits', 'When the credits roll, the video shrinks to a corner and what to watch next appears.') : ''}

@@ -1361,8 +1361,9 @@ on_left = function(e)
     on_left({event = "down"}); on_left({event = "up"})
     return
   end
-  if e.event == "down" and state.mini then  -- the credits tile: a click brings the video back
-    send("restore"); state.next_cancelled = true  -- keep watching the credits
+  if e.event == "down" and state.mini then  -- the corner tile: a click brings the video back
+    send("restore")
+    if ud("mini_kind", "") ~= "browse" then state.next_cancelled = true end  -- the credits tile: keep watching them
     down_at = nil
     return
   end
@@ -1654,7 +1655,7 @@ local keys = {
   {"N", function() if ud("has_next", false) then send("next") end end},
   {"ESC", function()
     if state.scene_pick then scene_pick_close(0)
-    elseif state.mini then send("restore"); state.next_cancelled = true
+    elseif state.mini then send("restore"); if ud("mini_kind", "") ~= "browse" then state.next_cancelled = true end
     elseif state.menu then close_menu()
     elseif state.card then state.card = nil
     elseif state.clip then clip_mode(false)
