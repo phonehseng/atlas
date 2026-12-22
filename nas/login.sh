@@ -4,8 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 echo "NordVPN service credentials, from your Nord Account under NordVPN, manual setup."
 read -r -p "Username: " user
-read -r -s -p "Password (nothing shows while you type): " password
-echo
+# nothing shows while pasting, so it is easy to paste twice. nordvpn's are 24 long
+while true; do
+    read -r -s -p "Password (paste it once, nothing will show, then press Enter): " password
+    echo
+    [ "${#password}" -eq 24 ] && break
+    read -r -p "That was ${#password} characters, and NordVPN's are normally 24. Try again? [Y/n] " again
+    [[ "$again" =~ ^[Nn] ]] && break
+done
 [ -n "$user" ] && [ -n "$password" ] || { echo "Both are needed. Nothing was changed."; exit 1; }
 umask 077
 rm -f vpn.env
