@@ -38,6 +38,8 @@ pub const ESSENTIAL: [&str; 4] = ["qbittorrent", "prowlarr", "sonarr", "radarr"]
 const FOLDERS: [&str; 2] = ["\\Media Stack", "\\Media Server"];
 /// the slowest start worth waiting for, on an old pc with a hard drive
 const SLOW_START: Duration = Duration::from_secs(120);
+/// how long the sites that were given up on may take to answer before the search begins without them
+const SLOW_SITE: Duration = Duration::from_secs(8);
 
 enum Runs {
     /// with its name
@@ -202,6 +204,15 @@ impl Helpers {
                 return Err(Trouble::Other("Searches couldn't be sent through the VPN.".into()));
             }
         }
+        // prowlarr first: the others only hear from the sites it hasn't given up on
+        if let Some(server) = self.server("prowlarr") {
+            forgive_sites(server);
+        }
+        std::thread::scope(|scope| {
+            for server in ["sonarr", "radarr"].iter().filter_map(|id| self.server(id)) {
+                scope.spawn(|| forgive(server));
+            }
+        });
         Ok(())
     }
 
@@ -583,6 +594,50 @@ fn data_folder(arguments: &str) -> Option<&str> {
         // `"-data=D:\Some Folder"`: the quote opened before the name
         None if arguments[..start].matches('"').count() % 2 == 1 => rest.split('"').next(),
         None => rest.split_whitespace().next(),
+    }
+}
+
+/// prowlarr leaves a site alone for up to a day when it didn't answer, also when it was only the connection that was gone
+fn forgive_sites(server: &Server) {
+    let blocked = list(server, "/api/v1/indexerstatus");
+    let sites = list(server, "/api/v1/indexer").into_iter().filter(|site| blocked.iter().any(|one| one["indexerId"] == site["id"]));
+    test_each(server, "/api/v1/indexer/test", sites.collect());
+}
+
+/// sonarr and radarr do the same with everything that didn't answer them. while atlas keeps those programs closed that is
+/// all of them, and a search would find nothing
+fn forgive(server: &Server) {
+    let health = list(server, "/api/v3/health");
+    for (part, kind) in [("Indexer", "indexer"), ("DownloadClient", "downloadclient")] {
+        if health.iter().any(|one| one["source"].as_str().is_some_and(|source| source.starts_with(part))) {
+            test_each(server, &format!("/api/v3/{kind}/test"), list(server, &format!("/api/v3/{kind}")));
+        }
+    }
+}
+
+fn list(server: &Server, path: &str) -> Vec<Value> {
+    server.get(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// a test that goes well makes them count again. all at the same time, and the slowest ones finish on their own: a site
+/// behind a browser check can take a minute, and the others are enough to begin with
+fn test_each(server: &Server, path: &str, all: Vec<Value>) {
+    let (done, waiting) = std::sync::mpsc::channel();
+    let count = all.len();
+    for one in all {
+        let (server, path, done) = (server.clone(), path.to_string(), done.clone());
+        std::thread::spawn(move || {
+            if let Err(why) = server.call("POST", &path, Some(&one.to_string())) {
+                crate::log::write(&format!("{} is left out for now: {why}", one["name"].as_str().unwrap_or_default()));
+            }
+            let _ = done.send(());
+        });
+    }
+    let since = Instant::now();
+    for _ in 0..count {
+        if waiting.recv_timeout(SLOW_SITE.saturating_sub(since.elapsed())).is_err() {
+            break;
+        }
     }
 }
 
