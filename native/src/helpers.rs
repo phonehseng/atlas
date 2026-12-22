@@ -1,14 +1,13 @@
 //! the programs that do the downloading: finds them on this pc, starts them when they are needed and closes them again.
 //! only what atlas started is ever closed; a program that was already running belongs to the person
 use crate::http::Server;
+use crate::vpn::Vpn;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SUCCESS, HANDLE};
-use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_ALL_INTERFACES, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
-use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SERVICE_ALREADY_RUNNING, HANDLE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Services::*;
@@ -53,14 +52,17 @@ struct Part {
 
 pub struct Helpers {
     parts: Vec<Part>,
-    vpn: Option<Vpn>,
+    pub vpn: Option<Vpn>,
     memory: PathBuf,
 }
 
-/// programs that must not go online while the vpn is off
-struct Vpn {
-    adapter: String,
-    guarded: Vec<String>,
+/// why nothing can be downloaded now
+pub enum Trouble {
+    /// the vpn with this name isn't connected
+    /// and whether going without is a choice
+    Vpn(String, bool),
+    /// a sentence for the person
+    Other(String),
 }
 
 fn ident(name: &str) -> String {
@@ -69,7 +71,7 @@ fn ident(name: &str) -> String {
 
 impl Helpers {
     /// to be used on the thread that called this
-    pub fn find(home: &Path) -> Self {
+    pub fn find(home: &Path, use_vpn: bool) -> Self {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // tests have a folder of their own, so they can never touch the real programs
         let test = if cfg!(debug_assertions) { std::env::var("ATLAS_TASK_FOLDER").ok() } else { None };
@@ -78,12 +80,12 @@ impl Helpers {
             None => FOLDERS.iter().map(|folder| folder.to_string()).collect(),
         };
         let mut parts = Vec::new();
-        let mut vpn = None;
+        let mut guard = None;
         for folder in folders {
             for (name, arguments, task) in tasks(&folder).unwrap_or_default() {
                 let Some((id, port, closes)) = PARTS.into_iter().find(|part| part.0 == ident(&name)) else { continue };
                 if id == "mediasorterwatcher" {
-                    vpn = Vpn::of(&arguments);
+                    guard = Some(arguments.clone());
                 }
                 parts.push(Part { id, runs: Runs::Task(task), server: address(id, port, &arguments), closes, ours: false });
             }
@@ -99,6 +101,8 @@ impl Helpers {
             }
         }
         parts.sort_by_key(|part| PARTS.iter().position(|known| known.0 == part.id));
+        let tied = tied_adapter(guard.as_deref()).filter(|_| test.is_none());
+        let vpn = Vpn::find(tied.as_deref(), test.is_some()).filter(|vpn| use_vpn || vpn.tied);
         let mut helpers = Self { parts, vpn, memory: home.join("started.json") };
         helpers.remember_ours();
         helpers
@@ -114,17 +118,20 @@ impl Helpers {
     }
 
     pub fn any_ours(&self) -> bool {
-        self.parts.iter().any(|part| part.ours)
+        self.parts.iter().any(|part| part.ours) || self.vpn.as_ref().is_some_and(|vpn| vpn.ours)
     }
 
     /// everything needed for downloading is on and answers. the error is a sentence for the person
-    pub fn start(&mut self) -> Result<(), String> {
+    pub fn start(&mut self) -> Result<(), Trouble> {
         if !self.complete() {
-            return Err("The download programs aren't set up on this PC yet.".into());
+            return Err(Trouble::Other("The download programs aren't set up on this PC yet.".into()));
         }
-        // a search through a guarded program would leave from the home connection
-        if self.vpn.as_ref().is_some_and(|vpn| !vpn.up()) {
-            return Err("Turn on your VPN first, then try again.".into());
+        // before anything else: a search would leave from the home connection otherwise
+        let connected = self.vpn.as_mut().is_none_or(Vpn::connect);
+        self.save_ours();
+        if !connected {
+            let (name, tied) = self.vpn.as_ref().map(|vpn| (vpn.name.clone(), vpn.tied)).unwrap_or_default();
+            return Err(Trouble::Vpn(name, !tied));
         }
         let mut failed = None;
         for part in self.parts.iter_mut().filter(|part| !part.running()) {
@@ -140,17 +147,47 @@ impl Helpers {
         }
         self.save_ours();
         if let Some(why) = failed {
-            return Err(why);
+            return Err(Trouble::Other(why));
         }
         let since = Instant::now();
         while let Some(late) = self.parts.iter().find(|part| ESSENTIAL.contains(&part.id) && !part.answers()) {
             if since.elapsed() > SLOW_START {
-                return Err(format!("{} is taking very long to start.", late.id));
+                return Err(Trouble::Other(format!("{} is taking very long to start.", late.id)));
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+        self.tie_downloads();
         Ok(())
     }
+
+    /// qbittorrent only talks through the vpn, so a dropped connection stops it instead of showing the home address.
+    /// a choice somebody already made there stays
+    fn tie_downloads(&self) {
+        let (Some(adapter), Some(server)) = (self.vpn.as_ref().and_then(Vpn::adapter), self.server("qbittorrent")) else { return };
+        let read = |path: &str| server.get(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+        if read("/api/v2/app/preferences")["current_network_interface"] != "" {
+            return;
+        }
+        let offered = read("/api/v2/app/networkInterfaceList");
+        if let Some(one) = offered.as_array().into_iter().flatten().find(|one| one["name"] == adapter.as_str()) {
+            let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter});
+            let _ = server.form("/api/v2/app/setPreferences", &format!("json={}", crate::http::escape(&wish.to_string())));
+        }
+    }
+
+    /// something is still on its way in qbittorrent, also when it was not asked for here. sharing finished ones is not
+    pub fn downloading(&self) -> bool {
+        const MOVING: [&str; 6] = ["downloading", "forcedDL", "metaDL", "forcedMetaDL", "allocating", "moving"];
+        let list = self.server("qbittorrent").and_then(|server| server.get("/api/v2/torrents/info").ok());
+        let list: Value = list.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        list.as_array().into_iter().flatten().any(|one| one["state"].as_str().is_some_and(|state| MOVING.contains(&state)))
+    }
+
+    /// the vpn dropped while it is needed
+    pub fn unprotected(&self) -> bool {
+        self.vpn.as_ref().is_some_and(|vpn| !vpn.up())
+    }
+
 
     /// closes what atlas started, and nothing else
     pub fn stop(&mut self) {
@@ -170,6 +207,10 @@ impl Helpers {
                 }
             });
         }
+        // last, so nothing is left running without it
+        if let Some(vpn) = &mut self.vpn {
+            vpn.disconnect();
+        }
         self.save_ours();
     }
 
@@ -182,11 +223,14 @@ impl Helpers {
         for part in &mut self.parts {
             part.ours = kept["ours"].as_array().into_iter().flatten().any(|id| id == part.id) && part.running();
         }
+        if let Some(vpn) = &mut self.vpn {
+            vpn.ours = kept["vpn"] == true && vpn.up();
+        }
     }
 
     fn save_ours(&self) {
         let ours: Vec<&str> = self.parts.iter().filter(|part| part.ours).map(|part| part.id).collect();
-        let _ = std::fs::write(&self.memory, json!({"boot": boot(), "ours": ours}).to_string());
+        let _ = std::fs::write(&self.memory, json!({"boot": boot(), "ours": ours, "vpn": self.vpn.as_ref().is_some_and(|vpn| vpn.ours)}).to_string());
     }
 }
 
@@ -391,48 +435,21 @@ fn data_folder(arguments: &str) -> Option<&str> {
     }
 }
 
-impl Vpn {
-    /// mediasorter guards the vpn, and its own files say for whom
-    fn of(arguments: &str) -> Option<Self> {
-        let script = arguments.split('"').find(|part| part.to_lowercase().ends_with("mediasorter.py"))?;
-        let home = Path::new(script).parent()?;
-        let config: Value = serde_json::from_str(std::fs::read_to_string(home.join("config.json")).ok()?.trim_start_matches('\u{feff}')).ok()?;
-        let guarded: Vec<String> = config["vpn_apps"].as_array()?.iter().filter_map(|app| app["task"].as_str().map(ident)).collect();
-        let guard = std::fs::read_to_string(home.join("vpnguard.py")).ok()?;
-        let line = guard.lines().find(|line| line.starts_with("VPN_ADAPTER"))?;
-        let adapter = line.split(['"', '\'']).nth(1)?.to_string();
-        (!guarded.is_empty()).then_some(Self { adapter, guarded })
-    }
-
-    fn up(&self) -> bool {
-        debug_assert!(!self.guarded.is_empty());
-        adapter_up(&self.adapter)
-    }
-}
-
-fn adapter_up(name: &str) -> bool {
-    let mut size = 32 * 1024u32;
-    loop {
-        // the list has pointers in it, so it needs their alignment
-        let mut list = vec![0u64; size as usize / 8 + 1];
-        let first = list.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-        let before = size;
-        let answer = unsafe { GetAdaptersAddresses(0, GAA_FLAG_INCLUDE_ALL_INTERFACES, None, Some(first), &mut size) };
-        if answer != ERROR_SUCCESS.0 {
-            if size > before {
-                continue; // it said how much room it needs
-            }
-            return false;
-        }
-        let mut at = first;
-        while let Some(adapter) = unsafe { at.as_ref() } {
-            if unsafe { adapter.FriendlyName.to_string() }.is_ok_and(|known| known == name) {
-                return adapter.OperStatus == IfOperStatusUp;
-            }
-            at = adapter.Next;
-        }
-        return false;
-    }
+/// the adapter this setup insists on: mediasorter's guard names one, or qbittorrent is tied to it
+fn tied_adapter(guard: Option<&str>) -> Option<String> {
+    let guarded = || {
+        let script = guard?.split('"').find(|part| part.to_lowercase().ends_with("mediasorter.py"))?;
+        let words = std::fs::read_to_string(Path::new(script).with_file_name("vpnguard.py")).ok()?;
+        let line = words.lines().find(|line| line.starts_with("VPN_ADAPTER"))?;
+        Some(line.split(['"', '\'']).nth(1)?.to_string())
+    };
+    let tied = || {
+        let file = PathBuf::from(std::env::var_os("APPDATA")?).join(r"qBittorrent\qBittorrent.ini");
+        let words = std::fs::read_to_string(file).ok()?;
+        let name = words.lines().find_map(|line| line.strip_prefix(r"Session\InterfaceName="))?;
+        Some(name.trim().to_string()).filter(|name| !name.is_empty())
+    };
+    guarded().or_else(tied)
 }
 
 #[cfg(test)]
@@ -445,10 +462,5 @@ mod tests {
         assert_eq!(data_folder(r#"-data="D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder(r#""-data=D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder("-nobrowser"), None);
-    }
-
-    #[test]
-    fn an_adapter_that_is_not_there_is_not_up() {
-        assert!(!adapter_up("no such adapter"));
     }
 }

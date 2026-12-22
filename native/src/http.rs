@@ -28,6 +28,16 @@ impl Server {
     }
 
     pub fn call(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
+        self.send(method, path, json.map(|json| ("application/json", json)))
+    }
+
+    /// the way qbittorrent wants its settings
+    pub fn form(&self, path: &str, fields: &str) -> Result<Vec<u8>, String> {
+        self.send("POST", path, Some(("application/x-www-form-urlencoded", fields)))
+    }
+
+    /// body: what kind it is, and the body itself
+    fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
         let (secure, host, port, base) = parts(&self.address).ok_or("no server is set up")?;
         let mut headers = String::from("Accept: */*\r\n");
         if !self.token.is_empty() {
@@ -39,10 +49,10 @@ impl Server {
         if !self.key.is_empty() {
             headers.push_str(&format!("X-Api-Key: {}\r\n", self.key));
         }
-        if json.is_some() {
-            headers.push_str("Content-Type: application/json\r\n");
+        if let Some((kind, _)) = body {
+            headers.push_str(&format!("Content-Type: {kind}\r\n"));
         }
-        let body = json.unwrap_or_default().as_bytes();
+        let body = body.map(|(_, body)| body).unwrap_or_default().as_bytes();
         let failed = |e: windows::core::Error| e.message();
         let opened = |raw: *mut core::ffi::c_void| if raw.is_null() { Err(windows::core::Error::from_thread().message()) } else { Ok(Handle(raw)) };
         unsafe {

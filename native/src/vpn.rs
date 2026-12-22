@@ -1,0 +1,239 @@
+//! the person's vpn: finds which one they have, connects it before anything is downloaded and disconnects it afterwards.
+//! one that atlas can't switch is waited for instead. a connection the person made themselves is never ended
+use serde_json::Value;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_ALL_INTERFACES, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// how long a vpn may take to connect
+const PATIENCE: Duration = Duration::from_secs(45);
+/// a new connection needs a moment before programs find their way through it
+const SETTLE: Duration = Duration::from_secs(3);
+
+struct Known {
+    name: &'static str,
+    /// below the program files folder
+    program: &'static str,
+    connect: &'static [&'static [&'static str]],
+    disconnect: &'static [&'static str],
+    /// a part of its network adapter's name or description, in small letters
+    adapter: &'static str,
+}
+
+/// the ones with commands of their own
+const KNOWN: [Known; 5] = [
+    Known { name: "NordVPN", program: r"NordVPN\NordVPN.exe", connect: &[&["-c"]], disconnect: &["-d"], adapter: "nord" },
+    Known { name: "Mullvad", program: r"Mullvad VPN\resources\mullvad.exe", connect: &[&["connect"]], disconnect: &["disconnect"], adapter: "mullvad" },
+    Known {
+        name: "Private Internet Access",
+        program: r"Private Internet Access\piactl.exe",
+        connect: &[&["background", "enable"], &["connect"]], // without the first it only works while its window is open
+        disconnect: &["disconnect"],
+        adapter: "pia",
+    },
+    Known { name: "ExpressVPN", program: r"ExpressVPN\services\ExpressVPN.CLI.exe", connect: &[&["connect"]], disconnect: &["disconnect"], adapter: "expressvpn" },
+    Known { name: "Windscribe", program: r"Windscribe\windscribe-cli.exe", connect: &[&["connect"]], disconnect: &["disconnect"], adapter: "windscribe" },
+];
+/// others, known only by the adapter they bring along. the person switches these
+const OTHERS: [(&str, &str); 7] = [
+    ("Proton VPN", "proton"),
+    ("Surfshark", "surfshark"),
+    ("CyberGhost", "cyberghost"),
+    ("IVPN", "ivpn"),
+    ("your VPN", "wireguard"),
+    ("your VPN", "openvpn"),
+    ("your VPN", "tap-windows"),
+];
+
+pub struct Vpn {
+    pub name: String,
+    program: Option<PathBuf>,
+    connect: Vec<Vec<String>>,
+    disconnect: Vec<String>,
+    adapter: String,
+    /// tests have a file instead of an adapter
+    test: Option<PathBuf>,
+    pub ours: bool,
+    /// this setup is built around it, so going without isn't offered
+    pub tied: bool,
+}
+
+struct Adapter {
+    name: String,
+    /// name and description in small letters
+    words: String,
+    up: bool,
+}
+
+impl Vpn {
+    /// `tied`: the adapter this setup's own guard or qbittorrent insists on. None: the person has no vpn, which is up to them
+    pub fn find(tied: Option<&str>, testing: bool) -> Option<Self> {
+        if testing {
+            return Self::for_test(); // a test never switches the real one
+        }
+        let adapters = adapters();
+        let tied_words = tied.map(|tied| adapters.iter().find(|one| one.name == tied).map(|one| one.words.clone()).unwrap_or(tied.to_lowercase()));
+        let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+        let installed = KNOWN.iter().filter_map(|known| Some((known, roots.iter().map(|root| root.join(known.program)).find(|path| path.is_file())?)));
+        for (known, program) in installed {
+            // with two of them installed, the one this setup is tied to counts
+            if tied_words.as_ref().is_none_or(|words| words.contains(known.adapter)) {
+                let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+                return Some(Self {
+                    name: known.name.into(),
+                    program: Some(program),
+                    connect: known.connect.iter().map(|words| owned(words)).collect(),
+                    disconnect: owned(known.disconnect),
+                    adapter: known.adapter.into(),
+                    test: None,
+                    ours: false,
+                    tied: tied.is_some(),
+                });
+            }
+        }
+        let by_hand = |name: &str, adapter: String| Self { name: name.into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter, test: None, ours: false, tied: tied.is_some() };
+        if let Some(words) = tied_words {
+            let name = OTHERS.iter().find(|(_, part)| words.contains(part)).map(|(name, _)| *name).unwrap_or("your VPN");
+            return Some(by_hand(name, tied?.to_lowercase()));
+        }
+        OTHERS.iter().find(|(_, part)| adapters.iter().any(|one| one.words.contains(part))).map(|(name, part)| by_hand(name, part.to_string()))
+    }
+
+    /// {"program", "connect": [], "disconnect": [], "file": there while connected}
+    fn for_test() -> Option<Self> {
+        let told: Value = serde_json::from_str(&std::env::var("ATLAS_VPN").ok()?).ok()?;
+        let words = |key: &str| told[key].as_array().into_iter().flatten().filter_map(|word| word.as_str().map(str::to_string)).collect::<Vec<_>>();
+        Some(Self {
+            name: "Test VPN".into(),
+            program: told["program"].as_str().map(PathBuf::from),
+            connect: vec![words("connect")],
+            disconnect: words("disconnect"),
+            adapter: String::new(),
+            test: told["file"].as_str().map(PathBuf::from),
+            ours: false,
+            tied: false,
+        })
+    }
+
+    /// atlas can switch it, instead of only waiting for it
+    pub fn switches(&self) -> bool {
+        self.program.is_some()
+    }
+
+    pub fn up(&self) -> bool {
+        match &self.test {
+            Some(file) => file.exists(),
+            None => adapters().iter().any(|one| one.up && one.words.contains(&self.adapter)),
+        }
+    }
+
+    /// the adapter's name while it is connected
+    pub fn adapter(&self) -> Option<String> {
+        adapters().into_iter().find(|one| one.up && one.words.contains(&self.adapter)).map(|one| one.name).filter(|_| self.test.is_none())
+    }
+
+    /// true once it is really connected
+    pub fn connect(&mut self) -> bool {
+        if self.up() {
+            return true;
+        }
+        let Some(program) = self.program.clone() else { return false };
+        self.ours = true; // from here on it is ours to end, also when connecting takes longer than atlas waits
+        for words in &self.connect {
+            run(&program, words);
+        }
+        let since = Instant::now();
+        while !self.up() {
+            if since.elapsed() > PATIENCE {
+                crate::log::write(&format!("{} did not connect", self.name));
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(SETTLE);
+        self.up()
+    }
+
+    pub fn disconnect(&mut self) {
+        if let Some(program) = self.program.clone().filter(|_| self.ours) {
+            run(&program, &self.disconnect);
+        }
+        self.ours = false;
+    }
+}
+
+/// some of these programs answer and end, others stay open as the vpn's own window, so nothing waits for them long
+fn run(program: &Path, words: &[String]) {
+    let started = Command::new(program)
+        .args(words)
+        .current_dir(program.parent().unwrap_or(Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn();
+    match started {
+        Ok(mut child) => {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(10) && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Err(why) => crate::log::write(&format!("{} did not run: {why}", program.display())),
+    }
+}
+
+fn adapters() -> Vec<Adapter> {
+    let mut size = 32 * 1024u32;
+    loop {
+        // the list has pointers in it, so it needs their alignment
+        let mut list = vec![0u64; size as usize / 8 + 1];
+        let first = list.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+        let before = size;
+        let answer = unsafe { GetAdaptersAddresses(0, GAA_FLAG_INCLUDE_ALL_INTERFACES, None, Some(first), &mut size) };
+        if answer != ERROR_SUCCESS.0 {
+            if size > before {
+                continue; // it said how much room it needs
+            }
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut at = first;
+        while let Some(adapter) = unsafe { at.as_ref() } {
+            let (name, about) = unsafe { (adapter.FriendlyName.to_string().unwrap_or_default(), adapter.Description.to_string().unwrap_or_default()) };
+            // without an address of its own nothing can go through it yet
+            let mut address = adapter.FirstUnicastAddress;
+            let mut reachable = false;
+            while let Some(one) = unsafe { address.as_ref() } {
+                reachable |= unsafe { one.Address.lpSockaddr.as_ref() }.is_some_and(|socket| socket.sa_family == AF_INET);
+                address = one.Next;
+            }
+            found.push(Adapter { words: format!("{name} {about}").to_lowercase(), name, up: adapter.OperStatus == IfOperStatusUp && reachable });
+            at = adapter.Next;
+        }
+        return found;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sees_the_adapters_of_this_pc() {
+        // every pc has at least the one that talks to itself
+        assert!(adapters().iter().any(|one| one.up));
+    }
+
+    #[test]
+    fn one_that_cannot_be_switched_is_only_waited_for() {
+        let mut vpn = Vpn { name: "x".into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter: "no such adapter".into(), test: None, ours: false, tied: false };
+        assert!(!vpn.switches() && !vpn.connect() && !vpn.ours);
+    }
+}

@@ -563,6 +563,9 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
             canvas.round(line, 2.0, RAISED);
             canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
             quiet_button(app, canvas, left - 16.0, y + 12.0, "Cancel", Do::Cancel(title));
+            if matches!(stage, Stage::Vpn(_, true)) {
+                quiet_button(app, canvas, left + 70.0, y + 12.0, "Continue without a VPN", Do::WithoutVpn);
+            }
             return y + 64.0;
         }
     }

@@ -74,6 +74,7 @@ pub enum Do {
     /// download a title; for a show, all of it or only the first season
     Get(usize, bool),
     Cancel(usize),
+    WithoutVpn,
     AddSource(String),
     RemoveSource(i64),
     /// true: write the sources to a file. false: read them from one
@@ -292,6 +293,10 @@ impl App {
             }
             Do::Cancel(title) => {
                 let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
+            }
+            Do::WithoutVpn => {
+                self.settings.set("use_vpn", false.into());
+                let _ = self.orders.send(Order::WithoutVpn);
             }
             Do::AddSource(site) => self.change_sources(Change::Add(site)),
             Do::RemoveSource(number) => self.change_sources(Change::Remove(number)),

@@ -21,6 +21,7 @@ mod settings;
 mod sources;
 mod taste;
 mod upscale;
+mod vpn;
 
 use app::{App, Note, Post, WM_FOLDER, WM_NOTE, WM_TRACKS};
 use get::Change;
@@ -110,7 +111,7 @@ fn main() -> Result<()> {
     };
     let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
     let asks = discover::start(settings.folder.clone(), post.clone());
-    let orders = get::start(settings.folder.clone(), post.clone());
+    let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     let factories = gfx::Factories::new()?;
     let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, orders, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));

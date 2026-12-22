@@ -2,7 +2,7 @@
 //! and closes the programs again once nothing is left to do
 use crate::app::{Note, Post};
 use crate::discover;
-use crate::helpers::Helpers;
+use crate::helpers::{Helpers, Trouble};
 use crate::http::Server;
 use crate::library::{Item, Kind, now};
 use crate::sources::{self, Source};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// how often progress is looked at while something is going on
 const LOOK: Duration = Duration::from_secs(4);
 /// subtitles and tidying up still happen after a download arrived
-const IDLE: Duration = Duration::from_secs(600);
+const IDLE: Duration = Duration::from_secs(300);
 /// a search that found nothing by then won't find anything today
 const SEARCH: f64 = 180.0;
 /// a download nobody shares doesn't keep the programs on forever
@@ -32,6 +32,8 @@ pub enum Order {
     Get(Item, bool),
     /// changed their mind
     Cancel(String),
+    /// this person downloads without a vpn
+    WithoutVpn,
     /// the sites downloads come from
     Sources(Change),
     /// the window is closing: say when the programs are closed too. true: finish the downloads first
@@ -50,6 +52,8 @@ pub enum Change {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
+    /// waits until the person connected the vpn with this name; true: they may also go without
+    Vpn(String, bool),
     Starting,
     Searching,
     /// how far, from 0 to 1, and the seconds left when known
@@ -63,11 +67,12 @@ pub enum Stage {
 impl Stage {
     /// closing now would interrupt it
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding)
+        matches!(self, Self::Vpn(..) | Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding)
     }
 
     pub fn words(&self) -> String {
         match self {
+            Self::Vpn(name, _) => format!("Connect {name} and this starts by itself."),
             Self::Starting => "Getting ready\u{2026}".into(),
             Self::Searching => "Looking for it\u{2026}".into(),
             Self::Downloading(share, left) => {
@@ -98,15 +103,16 @@ pub struct Wanted {
     moved: f64,
 }
 
-pub fn start(home: PathBuf, post: Post) -> Sender<Order> {
+pub fn start(home: PathBuf, use_vpn: bool, post: Post) -> Sender<Order> {
     let (sender, orders) = channel();
-    std::thread::spawn(move || Getter::new(&home, post).work(&orders));
+    std::thread::spawn(move || Getter::new(&home, use_vpn, post).work(&orders));
     sender
 }
 
 struct Getter {
     file: PathBuf,
     home: PathBuf,
+    use_vpn: bool,
     helpers: Option<Helpers>,
     wanted: Vec<Wanted>,
     post: Post,
@@ -115,11 +121,11 @@ struct Getter {
 }
 
 impl Getter {
-    fn new(home: &Path, post: Post) -> Self {
+    fn new(home: &Path, use_vpn: bool, post: Post) -> Self {
         let file = home.join("wanted.json");
         let kept: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
-        Self { file, home: home.to_path_buf(), helpers: None, wanted, post, last_busy: Instant::now(), closing: false }
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, post, last_busy: Instant::now(), closing: false }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
@@ -141,8 +147,11 @@ impl Getter {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             if self.busy() {
+                self.keep_protected();
                 self.look();
                 self.last_busy = Instant::now();
+            } else if self.helpers.as_ref().is_some_and(|helpers| helpers.any_ours() && helpers.downloading()) {
+                self.last_busy = Instant::now(); // something that was added in qbittorrent itself
             }
             let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
             if !self.busy() && (self.closing || on && self.last_busy.elapsed() > idle()) {
@@ -168,6 +177,12 @@ impl Getter {
                     self.tell();
                 }
             }
+            Order::WithoutVpn => {
+                self.use_vpn = false;
+                if let Some(helpers) = &mut self.helpers {
+                    helpers.vpn = None;
+                }
+            }
             Order::Sources(change) => {
                 let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
                 self.post.send(Note::Sources(list, words));
@@ -185,7 +200,10 @@ impl Getter {
 
     /// the list as it is after the change, and a sentence when there is something to say
     fn sources(&mut self, change: Change) -> Result<(Vec<Source>, String), String> {
-        self.helpers().start()?;
+        self.helpers().start().map_err(|why| match why {
+            Trouble::Vpn(name, _) => format!("Connect {name} first, then open this page again."),
+            Trouble::Other(why) => why,
+        })?;
         let server = self.helpers().server("prowlarr").cloned().ok_or("Prowlarr isn't set up on this PC yet.")?;
         let failed = |why: String| {
             crate::log::write(&format!("sources: {why}"));
@@ -208,22 +226,44 @@ impl Getter {
     }
 
     fn helpers(&mut self) -> &mut Helpers {
-        let home = &self.home;
-        self.helpers.get_or_insert_with(|| Helpers::find(home))
+        let (home, use_vpn) = (&self.home, self.use_vpn);
+        self.helpers.get_or_insert_with(|| Helpers::find(home, use_vpn))
     }
 
     fn switch_on(&mut self) {
         if let Err(why) = self.helpers().start() {
+            let stage = match why {
+                Trouble::Vpn(name, choice) => Stage::Vpn(name, choice),
+                Trouble::Other(why) => Stage::Failed(why),
+            };
+            let before: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
             for one in self.wanted.iter_mut().filter(|one| one.stage.busy()) {
-                one.stage = Stage::Failed(why.clone());
+                one.stage = stage.clone();
             }
-            self.tell();
+            if self.wanted.iter().map(|one| &one.stage).ne(&before) {
+                self.tell();
+            }
         } else if let Some(server) = self.helpers().server("prowlarr").cloned()
             && let Err(why) = sources::first(&server)
         {
             crate::log::write(&format!("sources: {why}"));
         }
         self.last_busy = Instant::now();
+    }
+
+    /// a vpn that dropped is connected again, or waited for, before anything goes on
+    fn keep_protected(&mut self) {
+        let waiting = self.wanted.iter().any(|one| matches!(one.stage, Stage::Vpn(..)));
+        let down = self.helpers().unprotected();
+        // one that can only be waited for is looked at, not started, until it is there
+        let can_switch = self.helpers().vpn.as_ref().is_some_and(|vpn| vpn.switches());
+        if down && (can_switch || !waiting) || !down && waiting {
+            for one in self.wanted.iter_mut().filter(|one| matches!(one.stage, Stage::Vpn(..)) && !down) {
+                one.stage = Stage::Starting;
+                one.since = now();
+            }
+            self.switch_on();
+        }
     }
 
     fn switch_off(&mut self) {
@@ -246,7 +286,7 @@ impl Getter {
         let before: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
         let mut queues: HashMap<bool, Vec<Value>> = HashMap::new();
         for at in 0..self.wanted.len() {
-            if !self.wanted[at].stage.busy() {
+            if !self.wanted[at].stage.busy() || matches!(self.wanted[at].stage, Stage::Vpn(..)) {
                 continue;
             }
             let film = self.wanted[at].item.kind == Kind::Movie;
