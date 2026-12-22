@@ -68,7 +68,10 @@ struct RawEndFile {
 // numbers from mpv's client.h
 const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
+const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
+const FORMAT_MAP: c_int = 8;
+const FORMAT_BYTES: c_int = 9;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
@@ -259,6 +262,176 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
     }
     upscaler.report();
     unsafe { (api.destroy)(api.handle) };
+}
+
+/// mpv's own way to hand over a value of any kind; the union in front is as wide as a pointer
+#[repr(C)]
+struct Node {
+    value: *mut c_void,
+    format: c_int,
+}
+
+#[repr(C)]
+struct NodeList {
+    count: c_int,
+    values: *const Node,
+    keys: *const *const c_char,
+}
+
+#[repr(C)]
+struct Bytes {
+    data: *const u8,
+    size: usize,
+}
+
+/// takes single small frames from a file without showing or playing it. it belongs to one thread, which may wait for it
+pub struct Stills {
+    handle: Handle,
+    set_property: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
+    command: unsafe extern "C" fn(Handle, *const *const c_char, *mut Node) -> c_int,
+    wait_event: unsafe extern "C" fn(Handle, f64) -> *mut RawEvent,
+    free_node: unsafe extern "C" fn(*mut Node),
+    destroy: unsafe extern "C" fn(Handle),
+    _dll: Library,
+}
+
+/// a frame that takes longer than this isn't worth waiting for
+const PATIENCE: Duration = Duration::from_secs(5);
+
+impl Stills {
+    pub fn open(path: &str, at: f64, room: (u32, u32)) -> Result<Self, String> {
+        let dll = unsafe { Library::new(dll_path()) }.map_err(|e| format!("the video player is missing: {e}"))?;
+        let (width, height) = room;
+        let stills = unsafe {
+            let create: Symbol<unsafe extern "C" fn() -> Handle> = symbol(&dll, "mpv_create")?;
+            let initialize: unsafe extern "C" fn(Handle) -> c_int = *symbol(&dll, "mpv_initialize")?;
+            let stills = Self {
+                set_property: *symbol(&dll, "mpv_set_property_string")?,
+                command: *symbol(&dll, "mpv_command_ret")?,
+                wait_event: *symbol(&dll, "mpv_wait_event")?,
+                free_node: *symbol(&dll, "mpv_free_node_contents")?,
+                destroy: *symbol(&dll, "mpv_terminate_destroy")?,
+                handle: create(),
+                _dll: dll,
+            };
+            if stills.handle.is_null() {
+                return Err("the video player didn't start".into());
+            }
+            for (name, value) in [
+                ("vo", "null"),
+                ("ao", "null"),
+                ("aid", "no"),
+                ("sid", "no"),
+                ("audio-file-auto", "no"),
+                ("sub-auto", "no"),
+                ("pause", "yes"),
+                ("idle", "yes"),
+                ("keep-open", "yes"),
+                ("ytdl", "no"),
+                ("load-scripts", "no"),
+                // the graphics card is busy with the film itself, and one frame at a time is little work
+                ("hwdec", "no"),
+                // more threads would each want another frame before the first one comes out
+                ("vd-lavc-threads", "1"),
+                ("vd-lavc-fast", "yes"),
+                ("vd-lavc-skiploopfilter", "all"),
+                ("hr-seek", "no"),
+                ("cache", "no"),
+                ("demuxer-readahead-secs", "0"),
+                ("demuxer-max-bytes", "8MiB"),
+                ("demuxer-max-back-bytes", "0"),
+                ("start", &at.to_string()),
+                ("vf", &format!("lavfi=[scale=w='min({width},{height}*dar)':h='min({height},{width}/dar)':flags=bilinear,setsar=1]")),
+            ] {
+                if (stills.set_property)(stills.handle, text(name).as_ptr(), text(value).as_ptr()) < 0 {
+                    crate::log::write(&format!("mpv doesn't take {name}={value} for frames"));
+                }
+            }
+            if initialize(stills.handle) < 0 {
+                return Err("the video player didn't start".into());
+            }
+            stills
+        };
+        stills.command(&["loadfile", path], None);
+        Ok(stills)
+    }
+
+    /// the frame nearest to this time that can be shown without the ones before it, which is what makes this quick
+    pub fn take_at(&mut self, at: f64) -> Option<(u32, u32, Vec<u8>)> {
+        // what is left from an earlier frame that came too late would be taken for this one
+        while unsafe { &*(self.wait_event)(self.handle, 0.0) }.id != 0 {}
+        self.command(&["seek", &at.to_string(), "absolute+keyframes"], None).then_some(())?;
+        self.take()
+    }
+
+    /// waits for the frame that was asked for: its width, height and pixels, four bytes each
+    pub fn take(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match unsafe { &*(self.wait_event)(self.handle, left.as_secs_f64()) }.id {
+                EVENT_PLAYBACK_RESTART => break,
+                EVENT_SHUTDOWN | EVENT_END_FILE => return None,
+                _ => {}
+            }
+        }
+        let mut answer = Node { value: std::ptr::null_mut(), format: 0 };
+        if !self.command(&["screenshot-raw", "video", "bgr0"], Some(&mut answer)) {
+            return None;
+        }
+        let picture = unsafe { read_picture(&answer) };
+        unsafe { (self.free_node)(&mut answer) };
+        picture
+    }
+
+    fn command(&self, words: &[&str], answer: Option<&mut Node>) -> bool {
+        let words: Vec<CString> = words.iter().map(|word| text(word)).collect();
+        let mut pointers: Vec<*const c_char> = words.iter().map(|word| word.as_ptr()).collect();
+        pointers.push(std::ptr::null());
+        unsafe { (self.command)(self.handle, pointers.as_ptr(), answer.map_or(std::ptr::null_mut(), |node| node as *mut Node)) >= 0 }
+    }
+}
+
+impl Drop for Stills {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { (self.destroy)(self.handle) };
+        }
+    }
+}
+
+/// the answer to screenshot-raw: a list with "w", "h", "stride" and "data"
+unsafe fn read_picture(answer: &Node) -> Option<(u32, u32, Vec<u8>)> {
+    if answer.format != FORMAT_MAP {
+        return None;
+    }
+    let (mut width, mut height, mut stride, mut data) = (0usize, 0usize, 0usize, &[][..]);
+    unsafe {
+        let list = &*(answer.value as *const NodeList);
+        for n in 0..list.count as usize {
+            let node = &*list.values.add(n);
+            match (CStr::from_ptr(*list.keys.add(n)).to_bytes(), node.format) {
+                (b"w", FORMAT_INT64) => width = node.value as usize,
+                (b"h", FORMAT_INT64) => height = node.value as usize,
+                (b"stride", FORMAT_INT64) => stride = node.value as usize,
+                (b"data", FORMAT_BYTES) => {
+                    let bytes = &*(node.value as *const Bytes);
+                    data = std::slice::from_raw_parts(bytes.data, bytes.size);
+                }
+                _ => {}
+            }
+        }
+    }
+    if width == 0 || height == 0 || stride < width * 4 || data.len() < stride * (height - 1) + width * 4 {
+        return None;
+    }
+    let mut pixels: Vec<u8> = data.chunks(stride).take(height).flat_map(|row| &row[..width * 4]).copied().collect();
+    // the fourth byte is unused by mpv, but means see-through when it is drawn
+    pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    Some((width as u32, height as u32, pixels))
 }
 
 unsafe fn symbol<'a, T>(dll: &'a Library, name: &str) -> Result<Symbol<'a, T>, String> {

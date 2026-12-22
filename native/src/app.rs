@@ -3,6 +3,7 @@ use crate::art::{Art, Pixels};
 use crate::autostart;
 use crate::discover::Ask;
 use crate::fill::Keeper;
+use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Wanted};
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
@@ -20,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
@@ -130,6 +132,8 @@ pub enum Note {
     /// an episode's id and where its credits are
     Segments(String, String),
     Art(Pixels),
+    /// a picture for the timeline
+    Frame(Frame),
     /// numbered by player, so the last words of a closed one are ignored
     Video(u32, Event),
 }
@@ -180,6 +184,13 @@ pub struct App {
     pub bar: HWND,
     canvas: Option<Canvas>,
     bar_canvas: Option<Canvas>,
+    /// the small window above the timeline, what it shows, and the last picture that was asked for
+    frame_window: HWND,
+    frame_canvas: Option<Canvas>,
+    frames: Option<Sender<Spot>>,
+    pub still: Option<Frame>,
+    still_picture: Option<ID2D1Bitmap>,
+    still_wish: Option<Spot>,
     pub settings: Settings,
     pub library: Library,
     pub loaded: bool,
@@ -262,13 +273,19 @@ pub struct App {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
             bar,
             canvas: Some(Canvas::new(window, factories)),
             bar_canvas: Some(Canvas::new(bar, factories)),
+            frame_window,
+            frame_canvas: Some(Canvas::new(frame_window, factories)),
+            frames: None,
+            still: None,
+            still_picture: None,
+            still_wish: None,
             settings,
             library: Library::default(),
             loaded: false,
@@ -656,6 +673,11 @@ impl App {
                 Note::Looked => {
                     self.looked = true;
                     self.dirty = true;
+                }
+                Note::Frame(frame) => {
+                    self.still = Some(frame);
+                    self.still_picture = None;
+                    self.place_frame();
                 }
                 Note::Suggestions(items) => {
                     let titles = self.library.add_missing(items);
@@ -1066,6 +1088,7 @@ impl App {
             self.video = Rect::default();
             let _ = unsafe { ShowWindow(self.host, SW_HIDE) };
             let _ = unsafe { ShowWindow(self.bar, SW_HIDE) };
+            self.place_frame();
             return;
         };
         if target != self.video {
@@ -1092,14 +1115,82 @@ impl App {
         // a clip lets the mouse through to the page behind it
         let _ = unsafe { EnableWindow(self.host, self.is_film()) };
         set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
-        let over = self.mini || self.full && self.player.as_ref().is_some_and(|p| !p.in_credits);
+        let over = self.bar_covers();
         let shown = self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
         if shown {
-            let y = if over { place.bottom() - page::BAR } else { place.bottom() };
-            set_place(self.bar, HWND_TOP, Rect::new(place.x, y, place.w, page::BAR), self.canvas().scale);
+            set_place(self.bar, HWND_TOP, self.bar_place(), self.canvas().scale);
         } else {
             let _ = unsafe { ShowWindow(self.bar, SW_HIDE) };
         }
+        self.place_frame();
+    }
+
+    /// are the controls on the picture instead of below it?
+    fn bar_covers(&self) -> bool {
+        self.mini || self.full && self.player.as_ref().is_some_and(|p| !p.in_credits)
+    }
+
+    fn bar_place(&self) -> Rect {
+        let place = self.current_place();
+        let y = if self.bar_covers() { place.bottom() - page::BAR } else { place.bottom() };
+        Rect::new(place.x, y, place.w, page::BAR)
+    }
+
+    /// where on the timeline the mouse is, from 0 to 1, when a picture of that place should be shown
+    fn pointed(&self) -> Option<f32> {
+        // the small window has no room for it
+        if self.mini || !self.is_film() || !unsafe { IsWindowVisible(self.bar) }.as_bool() {
+            return None;
+        }
+        let line = self.bar_places().line;
+        let over = line.w > 0.0 && line.holds(self.bar_mouse.0, self.bar_mouse.1) && !self.dragging_volume;
+        self.dragging.or_else(|| over.then(|| (self.bar_mouse.0 - line.x) / line.w))
+    }
+
+    /// shows the picture for the place the mouse is on, and asks for it when it isn't there yet. until then the last one stays
+    fn place_frame(&mut self) {
+        let share = self.pointed();
+        let film = self.player.as_ref().filter(|player| player.duration > 0.0).map(|player| (player.item, player.duration));
+        let (Some(share), Some((item, duration))) = (share, film) else {
+            self.still_wish = None;
+            let _ = unsafe { ShowWindow(self.frame_window, SW_HIDE) };
+            return;
+        };
+        let scale = self.canvas().scale;
+        let path = &self.library.items[item].path;
+        let room = ((page::STILL.0 * scale) as u32, (page::STILL.1 * scale) as u32);
+        let wish = Spot::new(path, share as f64, duration, room);
+        if self.still.as_ref().is_some_and(|still| still.path != *path) {
+            self.still = None;
+        }
+        if self.still_wish.as_ref() != Some(&wish) {
+            let frames = self.frames.get_or_insert_with(|| frames::start(self.post.clone()));
+            let _ = frames.send(wish.clone());
+            self.still_wish = Some(wish);
+        }
+        let Some(still) = &self.still else {
+            let _ = unsafe { ShowWindow(self.frame_window, SW_HIDE) };
+            return;
+        };
+        let bar = self.bar_place();
+        let line = self.bar_places().line;
+        let place = page::still_place(bar, bar.x + line.x + line.w * share, (still.width as f32 / scale, still.height as f32 / scale));
+        set_place(self.frame_window, HWND_TOP, place, scale);
+        self.draw_frame();
+    }
+
+    pub fn draw_frame(&mut self) {
+        let (Some(share), Some(still)) = (self.pointed(), &self.still) else { return };
+        let time = self.player.as_ref().map_or(0.0, |player| player.duration * share as f64);
+        let mut canvas = self.frame_canvas.take().expect("only taken while drawing");
+        if let Ok(fresh) = canvas.begin() {
+            if fresh || self.still_picture.is_none() {
+                self.still_picture = canvas.picture(&still.pixels, still.width, still.height).ok();
+            }
+            page::draw_still(&mut canvas, self.still_picture.as_ref(), time);
+            canvas.end();
+        }
+        self.frame_canvas = Some(canvas);
     }
 
     pub fn set_full(&mut self, full: bool) {
@@ -1622,7 +1713,7 @@ impl App {
 
     #[cfg(debug_assertions)]
     pub fn save_frame(&mut self) {
-        for (canvas, name) in [(&mut self.canvas, "page.raw"), (&mut self.bar_canvas, "bar.raw")] {
+        for (canvas, name) in [(&mut self.canvas, "page.raw"), (&mut self.bar_canvas, "bar.raw"), (&mut self.frame_canvas, "still.raw")] {
             canvas.as_mut().expect("only taken while drawing").save_to = Some(self.settings.folder.join(name));
         }
         self.dirty = true;
@@ -1630,6 +1721,7 @@ impl App {
     }
 
     pub fn draw_bar(&mut self) {
+        self.place_frame();
         if !unsafe { IsWindowVisible(self.bar) }.as_bool() {
             return;
         }

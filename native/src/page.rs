@@ -4,6 +4,7 @@ use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{Kind, Library, Shelf};
 use crate::player::Mode;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 pub const BACK: u32 = 0x0e0e11;
 const PANEL: u32 = 0x1b1b20;
@@ -22,6 +23,10 @@ const CELL: f32 = 236.0;
 /// room under a picture for a title and one quieter line
 const CAPTION: f32 = 54.0;
 pub const BAR: f32 = 52.0;
+/// the most room a picture above the timeline takes
+pub const STILL: (f32, f32) = (240.0, 135.0);
+const STILL_EDGE: f32 = 2.0;
+const STILL_WORDS: f32 = 24.0;
 const ROUND: f32 = 10.0;
 /// seconds a picture takes to fade in, and a page
 const FADE: f32 = 0.22;
@@ -856,6 +861,24 @@ pub fn bar_places((width, height): (f32, f32), small: bool, intro: bool) -> BarP
     let words = from_right(150.0, if small { NEVER } else { 580.0 + taken });
     let line = Rect::new(left + 12.0, 0.0, (right - left - 28.0).max(0.0), height);
     BarPlaces { play, back, forward, intro, line, words, speaker, volume, tracks, options, mini, full, close }
+}
+
+/// where the picture above the timeline goes: over the mouse, but never past the ends of the controls
+pub fn still_place(bar: Rect, x: f32, picture: (f32, f32)) -> Rect {
+    let (w, h) = (picture.0 + STILL_EDGE * 2.0, picture.1 + STILL_EDGE + STILL_WORDS);
+    let left = (x - w / 2.0).min(bar.right() - w - 8.0).max(bar.x + 8.0);
+    Rect::new(left, bar.y - h - 6.0, w, h)
+}
+
+pub fn draw_still(canvas: &mut Canvas, picture: Option<&ID2D1Bitmap>, time: f64) {
+    let (w, h) = canvas.area();
+    canvas.clear(PANEL);
+    if let Some(picture) = picture {
+        canvas.draw_picture(picture, Rect::new(STILL_EDGE, STILL_EDGE, w - STILL_EDGE * 2.0, h - STILL_EDGE - STILL_WORDS), 0.0, 1.0);
+    }
+    let words = clock(time);
+    let wide = canvas.measure(&words, font(13).bold(), w).0;
+    canvas.text(&words, Rect::new(((w - wide) / 2.0).round(), h - STILL_WORDS + 3.0, wide + 2.0, 20.0), font(13).bold(), TEXT);
 }
 
 pub fn draw_bar(app: &App, canvas: &mut Canvas) {

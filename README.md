@@ -10,7 +10,7 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   one click away.
 - **Previews and descriptions** before you decide.
 - **A smooth player** (mpv) with a small window that stays on top when you minimize, and sharper pictures for videos
-  that are smaller than your screen.
+  that are smaller than your screen. Resting the mouse on the timeline shows a picture of that moment.
 - **Everything a player needs**: subtitles with their size and timing, your own subtitle files, speed, skipping ten seconds
   or the intro, and a choice of how videos are sharpened. Subtitles stay on, or off, for everything once you choose.
 - **Downloads only when you ask.** Atlas opens the programs it needs, connects your VPN, and closes both again when it

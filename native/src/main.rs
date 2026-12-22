@@ -6,6 +6,7 @@ mod autostart;
 mod credits;
 mod discover;
 mod fill;
+mod frames;
 mod get;
 mod gfx;
 mod helpers;
@@ -53,6 +54,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 const MAIN: PCWSTR = w!("AtlasWindow");
 const HOST: PCWSTR = w!("AtlasVideo");
 const BAR: PCWSTR = w!("AtlasControls");
+const FRAME: PCWSTR = w!("AtlasFrame");
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -85,7 +87,7 @@ fn main() -> Result<()> {
     let module: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let back = COLORREF(page::BACK.swap_bytes() >> 8); // windows writes colours the other way round
     let arrow = unsafe { LoadCursorW(None, IDC_ARROW)? };
-    for (class, handler) in [(MAIN, main_window as WndProc), (HOST, video_window), (BAR, bar_window)] {
+    for (class, handler) in [(MAIN, main_window as WndProc), (HOST, video_window), (BAR, bar_window), (FRAME, frame_window)] {
         let class = WNDCLASSW {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(handler),
@@ -110,6 +112,7 @@ fn main() -> Result<()> {
     let window = make(MAIN, &HSTRING::from("Atlas"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, size, None)?;
     let host = make(HOST, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, (0, 0), Some(window))?;
     let bar = make(BAR, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
+    let frame = make(FRAME, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
     dark_frame(window, back);
     // how a second start finds this window
     unsafe { SetPropW(window, &name, Some(HANDLE(window.0)))? };
@@ -126,7 +129,7 @@ fn main() -> Result<()> {
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new(graphics)?;
-    let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, orders, saver, post, notes);
+    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, orders, saver, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 
@@ -357,6 +360,20 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         _ => None,
     };
     done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+/// the small picture above the timeline. the mouse goes through it to the video
+extern "system" fn frame_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_PAINT => {
+            let _ = unsafe { ValidateRect(Some(window), None) };
+            with_app(App::draw_frame);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
 }
 
 /// closing never leaves a download program behind, and never interrupts a download without asking
