@@ -8,7 +8,7 @@ media=${1:?"which folder has the movies and shows in it?"}
 [ -d "$media" ] || { echo "there is no folder $media"; exit 1; }
 
 # made beforehand, because docker would make them as root
-mkdir -p data/{vpn,qbittorrent,prowlarr,radarr,sonarr,seerr}
+mkdir -p data/{vpn,qbittorrent,prowlarr,radarr,sonarr,bazarr,atlas}
 # hidden, so media servers don't list what isn't finished
 mkdir -p "$media/.atlas-downloads"
 

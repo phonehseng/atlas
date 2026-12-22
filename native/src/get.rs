@@ -522,7 +522,7 @@ fn second_chance(server: &Server, film: bool, number: i64) -> Result<(), String>
     let path = if film { format!("/api/v3/blocklist/movie?movieId={number}") } else { format!("/api/v3/blocklist?pageSize=1000&seriesIds={number}") };
     let answer = read(server, &path)?;
     let list = if film { &answer } else { &answer["records"] };
-    let before = crate::jellyfin::date(now() - SECOND_CHANCE);
+    let before = crate::library::date(now() - SECOND_CHANCE);
     let old: Vec<i64> = list.as_array().into_iter().flatten().filter(|one| one[owner(film)] == number && one["date"].as_str().is_some_and(|date| date < before.as_str())).filter_map(|one| one["id"].as_i64()).collect();
     if old.is_empty() {
         return Ok(());

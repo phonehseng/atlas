@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -176,10 +177,48 @@ def sites(prowlarr):
             print(line)
 
 
+def subtitles(radarr, sonarr):
+    """english ones, for what isn't spoken in english. these sites need no account"""
+    settings = HERE / "data/bazarr/config/config.yaml"
+    for _ in range(30):
+        if settings.exists() and "apikey:" in settings.read_text():
+            break
+        time.sleep(2)
+    key = re.search(r"^auth:\n(?:  .*\n)*?  apikey: '?([^'\s]+)", settings.read_text(), re.M).group(1)
+    english = [{"profileId": 1, "name": "English", "cutoff": None, "mustContain": [], "mustNotContain": [],
+                "originalFormat": False, "tag": None, "items": [{
+                    "id": 1, "language": "en", "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}]}]
+    form = [("languages-enabled", "en"), ("languages-profiles", json.dumps(english))]
+    for program, port in (radarr, 7878), (sonarr, 8989):
+        form += [(f"settings-general-use_{program.name}", "true"), (f"settings-{program.name}-ip", program.name),
+                 (f"settings-{program.name}-port", port), (f"settings-{program.name}-apikey", program.key)]
+    for name, value in {
+        "serie_default_enabled": "true", "serie_default_profile": 1, "movie_default_enabled": "true", "movie_default_profile": 1,
+        # subtitles inside the file count, and its own sound tells which language is spoken
+        "use_embedded_subs": "true", "parse_embedded_audio_track": "true", "minimum_score": 80,
+    }.items():
+        form.append((f"settings-general-{name}", value))
+    # moves subtitles to where the speech is
+    form.append(("settings-subsync-use_subsync", "true"))
+    form += [("settings-general-enabled_providers", site) for site in ("gestdown", "podnapisi", "yifysubtitles")]
+    request = urllib.request.Request("http://127.0.0.1:6767/api/system/settings", urllib.parse.urlencode(form).encode(), {"X-API-KEY": key})
+    for attempt in range(10):
+        try:
+            with urllib.request.urlopen(request, timeout=60):
+                print("bazarr: english subtitles for what isn't in english")
+                return
+        except OSError as error:
+            why = error
+            time.sleep(3)
+    sys.exit(f"bazarr didn't take its settings: {why}")
+
+
 radarr, sonarr = Program("radarr", 7878, "v3"), Program("sonarr", 8989, "v3")
 library(radarr, "Movies")
 library(sonarr, "TVShows")
+library(sonarr, "Anime")
 prowlarr = Program("prowlarr", 9696, "v1")
 searches(prowlarr, [(radarr, 7878), (sonarr, 8989)])
 downloads([(radarr, "movies"), (sonarr, "shows")])
 sites(prowlarr)
+subtitles(radarr, sonarr)

@@ -1,0 +1,299 @@
+// atlas in a browser: signs in at jellyfin, shows what is there and what could be, and asks atlas to get more
+"use strict";
+
+const main = document.querySelector("main");
+const top_ = document.querySelector("header");
+const search = document.querySelector("#search");
+
+/** what this browser remembers */
+const kept = {
+  get: (key) => localStorage.getItem("atlas." + key) || "",
+  set: (key, value) => (value ? localStorage.setItem("atlas." + key, value) : localStorage.removeItem("atlas." + key)),
+};
+if (!kept.get("device")) kept.set("device", Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, "0")).join(""));
+
+let jellyfin = "";
+/** counts pages, so an answer that comes late doesn't end up on another one */
+let page = 0;
+let timer = 0;
+
+/** makes an element. text is always only text, whatever a title is called */
+function el(name, set = {}, ...inside) {
+  const made = document.createElement(name);
+  for (const [key, value] of Object.entries(set)) {
+    if (key === "class") made.className = value;
+    else if (key.startsWith("on")) made.addEventListener(key.slice(2), value);
+    else if (key in made) made[key] = value;
+    else made.setAttribute(key, value);
+  }
+  made.append(...inside.filter((one) => one !== null && one !== undefined && one !== false));
+  return made;
+}
+
+/** jellyfin: films that are here, and who watched what */
+async function jelly(path, body, method) {
+  const token = kept.get("token");
+  const who = `MediaBrowser Client="Atlas", Device="Browser", DeviceId="${kept.get("device")}", Version="2.0.0"` + (token ? `, Token="${token}"` : "");
+  const answer = await fetch(jellyfin + path, {
+    method: method || (body ? "POST" : "GET"),
+    headers: { Authorization: who, ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body),
+  });
+  if (answer.status === 401 && token) signOut();
+  if (!answer.ok) throw Object.assign(new Error("jellyfin answered " + answer.status), { status: answer.status });
+  const text = await answer.text();
+  return text ? JSON.parse(text) : null;
+}
+
+/** atlas: what could be here, and what is on its way */
+async function atlas(path, body) {
+  const answer = await fetch("/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { "X-Atlas-Token": kept.get("token") },
+    body: body && JSON.stringify(body),
+  });
+  if (answer.status === 401) signOut();
+  if (!answer.ok) throw new Error("atlas answered " + answer.status);
+  return answer.json();
+}
+
+const user = () => kept.get("user");
+const list = async (path) => (await jelly(path)).Items || [];
+const minutes = (ticks) => Math.round(ticks / 6e8);
+
+/** the wide picture of something at jellyfin */
+function picture(item, width = 480) {
+  const from = (id, kind, tag) => `${jellyfin}/Items/${id}/Images/${kind}?maxWidth=${width}&quality=85&tag=${tag}`;
+  if (item.Type === "Episode" && item.ImageTags?.Primary) return from(item.Id, "Primary", item.ImageTags.Primary);
+  if (item.BackdropImageTags?.length) return from(item.Id, "Backdrop/0", item.BackdropImageTags[0]);
+  if (item.ParentBackdropImageTags?.length) return from(item.ParentBackdropItemId, "Backdrop/0", item.ParentBackdropImageTags[0]);
+  return item.ImageTags?.Primary ? from(item.Id, "Primary", item.ImageTags.Primary) : "";
+}
+
+function image(address) {
+  return address ? el("img", { src: address, loading: "lazy", alt: "", onerror: (event) => event.target.remove() }) : null;
+}
+
+function card(item) {
+  const share = item.UserData?.PlayedPercentage;
+  const episode = item.Type === "Episode";
+  const under = episode ? `S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.ProductionYear || "";
+  const to = episode || (share > 0 && item.Type === "Movie") ? `#/watch/${item.Id}` : `#/title/${item.Id}`;
+  return el("a", { class: "card", href: to },
+    el("div", { class: "art" }, image(picture(item)), share > 0 && el("div", { class: "bar" }, el("i", { style: `width:${share}%` }))),
+    el("b", {}, episode ? item.SeriesName : item.Name), el("small", {}, String(under)));
+}
+
+function missing(item) {
+  return el("a", { class: "card missing", href: `#/get/${item.kind}/${item.id}` },
+    el("div", { class: "art" }, image(item.art)), el("b", {}, item.name), el("small", {}, String(item.year || "")));
+}
+
+function shelf(name, cards, kind = "row") {
+  return cards.length ? el("section", {}, el("h2", {}, name), el("div", { class: kind }, ...cards)) : null;
+}
+
+/** imdb numbers of everything that is here already */
+let here = null;
+async function owned() {
+  if (!here || Date.now() - here.at > 60000) {
+    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&fields=ProviderIds&enableImages=false`);
+    here = { at: Date.now(), ids: new Map(items.map((item) => [item.ProviderIds?.Imdb, item.Id])), items };
+  }
+  return here;
+}
+
+function show(number, ...inside) {
+  if (number !== page) return false;
+  main.replaceChildren(...inside.filter(Boolean));
+  return true;
+}
+
+/** what is on its way, kept up to date while the page is open */
+function getting() {
+  const box = el("div");
+  const number = page;
+  let count = -1;
+  const look = async () => {
+    if (number !== page) return;
+    try {
+      const rows = await atlas("getting");
+      box.replaceChildren(...rows.map((one) => el("div", { class: "getting" },
+        el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words)),
+        el("button", { onclick: () => atlas("cancel", { id: one.id }).then(look) }, "Cancel"),
+        one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))));
+      if (count > rows.length) here = null; // something arrived
+      count = rows.length;
+    } catch { /* the next look may work */ }
+    if (number === page) timer = setTimeout(look, 4000);
+  };
+  look();
+  return box;
+}
+
+async function home(number) {
+  const [carry, next, latest, have] = await Promise.all([
+    list(`/UserItems/Resume?userId=${user()}&limit=12&mediaTypes=Video`), list(`/Shows/NextUp?userId=${user()}&limit=12`),
+    jelly(`/Items/Latest?userId=${user()}&limit=20`), owned()]);
+  const known = new Set(carry.map((item) => item.Id));
+  const more = el("div", { class: "grid" });
+  const end = el("div", { style: "height:1px" });
+  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", latest.map(card)),
+    el("h2", {}, "You could get these"), more, end)) return;
+
+  // goes on for as long as somebody scrolls
+  let step = 0, busy = false;
+  const seen = new Set();
+  const fill = async () => {
+    if (busy || number !== page) return;
+    busy = true;
+    try {
+      const found = await atlas(`discover?step=${step}`);
+      step += 1;
+      more.append(...found.filter((item) => !have.ids.has(item.id) && !seen.has(item.id) && seen.add(item.id)).map(missing));
+    } catch { step += 1; }
+    busy = false;
+    if (step < 300 && end.getBoundingClientRect().top < innerHeight * 2) setTimeout(fill, 300);
+  };
+  new IntersectionObserver((entries) => entries[0].isIntersecting && fill(), { rootMargin: "800px" }).observe(end);
+}
+
+async function all(number, kind, name) {
+  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=${kind}&sortBy=SortName&enableUserData=true`);
+  show(number, el("h1", {}, name), items.length ? el("div", { class: "grid" }, ...items.map(card)) : el("p", { class: "soft" }, "Nothing here yet. Search for something to get it."));
+}
+
+async function find(number, text) {
+  const words = encodeURIComponent(text);
+  const [mine, others, have] = await Promise.all([
+    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&searchTerm=${words}&limit=24`), atlas(`search?q=${words}`).catch(() => null), owned()]);
+  const rest = (others || []).filter((item) => !have.ids.has(item.id));
+  show(number, shelf("Ready to watch", mine.map(card), "grid"), shelf("You could get these", rest.map(missing), "grid"),
+    !mine.length && !rest.length && el("p", { class: "soft" }, others ? `Nothing found for “${text}”.` : "Atlas can't look for more right now. Try again in a moment."));
+}
+
+/** a file for this device, for places with bad internet */
+const keep = (item) => el("a", { class: "button", href: `${jellyfin}/Items/${item.Id}/Download?ApiKey=${kept.get("token")}`, download: "" }, "Keep on this device");
+
+async function title(number, id) {
+  const item = await jelly(`/Items/${id}?userId=${user()}`);
+  const facts = [item.ProductionYear, item.RunTimeTicks && item.Type === "Movie" && `${minutes(item.RunTimeTicks)} min`, item.CommunityRating && `★ ${item.CommunityRating.toFixed(1)}`, item.OfficialRating, (item.Genres || []).slice(0, 3).join(", ")];
+  let first = item, rows = null, under = null;
+  if (item.Type === "Series") {
+    const [episodes, next] = await Promise.all([list(`/Shows/${id}/Episodes?userId=${user()}&fields=Overview`), list(`/Shows/NextUp?userId=${user()}&seriesId=${id}&limit=1`)]);
+    first = next[0] || episodes[0];
+    const seasons = [...new Set(episodes.map((one) => one.ParentIndexNumber))];
+    rows = el("div");
+    under = seasons.length > 1 ? el("div", { class: "buttons" }) : null;
+    const pick = (season) => {
+      rows.replaceChildren(...episodes.filter((one) => one.ParentIndexNumber === season).map((one) => el("div", { class: "episode" },
+        el("a", { class: "card", href: `#/watch/${one.Id}` }, el("div", { class: "art" }, image(picture(one)), one.UserData?.PlayedPercentage > 0 && el("div", { class: "bar" }, el("i", { style: `width:${one.UserData.PlayedPercentage}%` })))),
+        el("a", { href: `#/watch/${one.Id}` }, el("b", { class: one.UserData?.Played ? "soft" : "" }, `${one.IndexNumber}. ${one.Name}`), el("p", {}, one.Overview || "")), keep(one))));
+      if (under) for (const button of under.children) button.classList.toggle("chosen", button.value === String(season));
+    };
+    under?.append(...seasons.map((season) => el("button", { value: String(season), onclick: () => pick(season) }, season ? `Season ${season}` : "Specials")));
+    if (episodes.length) pick(first?.ParentIndexNumber ?? seasons[0]);
+  }
+  const at = first?.UserData?.PlaybackPositionTicks;
+  const label = first?.Type === "Episode" ? `${at ? "Continue" : "Play"} S${first.ParentIndexNumber} E${first.IndexNumber}` : at ? `Continue at ${minutes(at)} min` : "Play";
+  show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
+    el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
+      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" && keep(item)),
+      el("p", {}, item.Overview || ""))), under, rows);
+}
+
+async function wanted(number, kind, id) {
+  const [item, have, rows] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
+  if (have.ids.has(id)) return void location.replace(`#/title/${have.ids.get(id)}`);
+  let size = Number(kept.get("size")) || 0;
+  const sizes = el("div", { class: "buttons" });
+  const paint = () => sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
+    el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)));
+  paint();
+  const words = el("p", { class: "soft" });
+  const ask = (every) => async () => {
+    try {
+      await atlas("get", { id, kind, all: every, size });
+      buttons.replaceChildren(el("b", {}, "Atlas is getting it. It shows up here when it is ready."));
+      sizes.remove();
+    } catch { words.textContent = "That didn't work. Try again in a moment."; }
+  };
+  const coming = rows.some((one) => one.id === id);
+  const buttons = el("div", { class: "buttons" }, ...(coming ? [el("b", {}, "This is on its way already.")]
+    : kind === "movie" ? [el("button", { class: "main", onclick: ask(true) }, "Get it")]
+    : [el("button", { class: "main", onclick: ask(false) }, "Get season 1"), item.seasons > 1 && el("button", { onclick: ask(true) }, `Get all ${item.seasons} seasons`)].filter(Boolean)));
+  const facts = [item.year, item.minutes && `${item.minutes} min`, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
+  show(number, el("div", { class: "title" }, image(item.art) || el("div"),
+    el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, !coming && sizes, words, el("p", {}, item.overview))));
+}
+
+function door() {
+  const name = el("input", { placeholder: "Name", autocomplete: "username", required: true, "aria-label": "Name" });
+  const password = el("input", { type: "password", placeholder: "Password", autocomplete: "current-password", "aria-label": "Password" });
+  const words = el("p", { class: "alert", role: "alert" });
+  const enter = async (event) => {
+    event.preventDefault();
+    words.textContent = "";
+    try {
+      const answer = await jelly("/Users/AuthenticateByName", { Username: name.value, Pw: password.value });
+      kept.set("token", answer.AccessToken);
+      kept.set("user", answer.User.Id);
+      go();
+    } catch (why) {
+      words.textContent = why.status === 401 ? "That name or password isn't right." : "Jellyfin isn't answering. Try again in a moment.";
+    }
+  };
+  top_.hidden = true;
+  main.replaceChildren(el("form", { class: "door", onsubmit: enter }, el("h1", {}, "Atlas"), el("p", { class: "soft" }, "Sign in with your Jellyfin account."), name, password, el("button", { class: "main" }, "Sign in"), words));
+  name.focus();
+}
+
+function signOut() {
+  kept.set("token", "");
+  kept.set("user", "");
+  here = null;
+  go();
+}
+
+async function go() {
+  page += 1;
+  clearTimeout(timer);
+  closePlayer();
+  if (!kept.get("token")) return door();
+  top_.hidden = false;
+  const number = page;
+  const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
+  for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);
+  if (where !== "search") search.value = "";
+  if (where !== "search") scrollTo(0, 0);
+  try {
+    if (where === "movies") await all(number, "Movie", "Movies");
+    else if (where === "shows") await all(number, "Series", "Shows");
+    else if (where === "search") await find(number, one);
+    else if (where === "title") await title(number, one);
+    else if (where === "get") await wanted(number, one, two);
+    else if (where === "watch") await openPlayer(one);
+    else await home(number);
+  } catch (why) {
+    console.error(why);
+    show(number, el("p", { class: "soft", style: "margin-top:20px" }, "This page didn't load. "), el("button", { onclick: go }, "Try again"));
+  }
+}
+
+let typing = 0;
+search.addEventListener("input", () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    const text = search.value.trim();
+    const to = text ? "#/search/" + encodeURIComponent(text) : "#/";
+    // one step back leaves the search, not one letter
+    if (location.hash.startsWith("#/search/") && text) { history.replaceState(null, "", to); go(); } else location.hash = to;
+  }, 350);
+});
+document.querySelector("#leave").addEventListener("click", () => jelly("/Sessions/Logout", undefined, "POST").catch(() => {}).then(signOut));
+addEventListener("hashchange", go);
+
+fetch("/api/jellyfin").then((answer) => answer.json()).then(({ address }) => {
+  jellyfin = address.includes("://") ? address.replace(/\/$/, "") : `${location.protocol}//${location.hostname}:${address}`;
+  go();
+});

@@ -48,18 +48,23 @@ fn work(file: &PathBuf, asks: &Receiver<Ask>, post: &Post) {
                 }
             }
             Ask::About(id, kind) => {
-                let Ok(answer) = ask_site(&format!("/meta/{}/{}.json", word(kind), http::escape(&id))) else { continue };
-                if let Some(mut item) = item(&answer["meta"]) {
-                    let mut seasons: Vec<i64> =
-                        answer["meta"]["videos"].as_array().into_iter().flatten().filter_map(|v| v["season"].as_i64()).filter(|s| *s > 0).collect();
-                    seasons.sort_unstable();
-                    seasons.dedup();
-                    item.seasons = seasons.len() as i64;
+                if let Some(item) = about(&id, kind) {
                     post.send(Note::About(Box::new(item)));
                 }
             }
         }
     }
+}
+
+/// everything about one title. None: it can't be looked up now, or there is no such title
+pub fn about(id: &str, kind: Kind) -> Option<Item> {
+    let answer = ask_site(&format!("/meta/{}/{}.json", word(kind), http::escape(id))).ok()?;
+    let mut item = item(&answer["meta"])?;
+    let mut seasons: Vec<i64> = answer["meta"]["videos"].as_array().into_iter().flatten().filter_map(|v| v["season"].as_i64()).filter(|s| *s > 0).collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    item.seasons = seasons.len() as i64;
+    Some(item)
 }
 
 fn ask_site(path: &str) -> Result<Value, String> {
@@ -109,7 +114,7 @@ fn suggest(file: &PathBuf, genres: &[String], post: &Post) {
 
 /// one step takes the next films and shows of one genre, so a page that goes on stays varied: first every genre's best,
 /// then what comes after those. None: the site can't be reached now
-fn more(step: usize, genres: &[String]) -> Option<Vec<Item>> {
+pub fn more(step: usize, genres: &[String]) -> Option<Vec<Item>> {
     let (genre, skip) = place(step, genres);
     let path = |kind: &str| format!("/catalog/{kind}/top/{genre}skip={skip}.json");
     let (films, shows) = std::thread::scope(|scope| {
@@ -131,7 +136,7 @@ fn place(step: usize, genres: &[String]) -> (String, usize) {
 }
 
 /// None: the site can't be reached, which is not the same as finding nothing
-fn search(text: &str) -> Option<Vec<Item>> {
+pub fn search(text: &str) -> Option<Vec<Item>> {
     let ask = |kind: &str| -> Option<Vec<Item>> {
         let answer = ask_site(&format!("/catalog/{kind}/top/search={}.json", http::escape(text))).ok()?;
         Some(answer["metas"].as_array().into_iter().flatten().filter_map(item).collect())
@@ -158,7 +163,7 @@ fn search(text: &str) -> Option<Vec<Item>> {
 
 /// something announced for next year can't be watched
 fn released(title: &Value) -> bool {
-    let today = crate::jellyfin::date(now());
+    let today = crate::library::date(now());
     title["released"].as_str().is_some_and(|date| date < today.as_str())
 }
 

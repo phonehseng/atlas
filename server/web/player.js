@@ -1,0 +1,255 @@
+// the player: plays the file as it is when the browser can, and lets jellyfin convert it when not
+"use strict";
+
+let playing = null;
+
+/** what this browser can play by itself */
+function abilities(most) {
+  const test = document.createElement("video");
+  const can = (kind) => test.canPlayType(kind) !== "";
+  const video = ["h264", can('video/mp4; codecs="hvc1.2.4.L153"') && "hevc", can('video/mp4; codecs="av01.0.08M.10"') && "av1", "vp9"].filter(Boolean).join(",");
+  const sound = ["aac", "mp3", "opus", "flac", can('audio/mp4; codecs="ac-3"') && "ac3", can('audio/mp4; codecs="ec-3"') && "eac3"].filter(Boolean).join(",");
+  return {
+    MaxStreamingBitrate: most, MaxStaticBitrate: most,
+    DirectPlayProfiles: [{ Type: "Video", Container: "mp4,m4v,webm", VideoCodec: video, AudioCodec: sound }],
+    TranscodingProfiles: [{ Type: "Video", Context: "Streaming", Protocol: "hls", Container: "mp4", VideoCodec: video.includes("hevc") ? "hevc,h264" : "h264", AudioCodec: "aac", MaxAudioChannels: "2", BreakOnNonKeyFrames: true }],
+    // pictures as subtitles have to be drawn into the film
+    SubtitleProfiles: [{ Format: "vtt", Method: "External" }, ...["pgssub", "dvdsub", "dvbsub"].map((Format) => ({ Format, Method: "Encode" }))],
+  };
+}
+
+const clock = (seconds) => {
+  const s = Math.max(0, Math.floor(seconds || 0)), two = (n) => String(n).padStart(2, "0");
+  return (s >= 3600 ? Math.floor(s / 3600) + ":" + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ":" + two(s % 60);
+};
+
+function loadHls() {
+  if (window.Hls) return Promise.resolve();
+  return new Promise((done, failed) => document.head.append(Object.assign(document.createElement("script"), { src: "/hls.js", onload: done, onerror: failed })));
+}
+
+function closePlayer() {
+  playing?.close();
+  playing = null;
+}
+
+async function openPlayer(id) {
+  const number = page;
+  const item = await jelly(`/Items/${id}?userId=${user()}`);
+  const segments = await jelly(`/MediaSegments/${id}`).catch(() => null);
+  let after = null;
+  if (item.SeriesId) {
+    const near = await list(`/Shows/${item.SeriesId}/Episodes?userId=${user()}&adjacentTo=${id}`).catch(() => []);
+    after = near[near.findIndex((one) => one.Id === id) + 1] || null;
+  }
+  if (number !== page) return;
+  playing = new Player(item, segments?.Items || [], after);
+  await playing.start((item.UserData?.PlaybackPositionTicks || 0) / 1e7);
+}
+
+class Player {
+  constructor(item, segments, after) {
+    Object.assign(this, { item, segments, after, sound: null, words: null, hls: null, source: null, closed: false });
+    this.video = el("video", { playsInline: true, crossOrigin: "anonymous" });
+    this.line = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Place in the film", oninput: () => this.seek(Number(this.line.value)) });
+    this.time = el("span");
+    this.stop = el("button", { onclick: () => this.toggle(), "aria-label": "Play or pause" }, "Pause");
+    this.say = el("div", { class: "say", hidden: true });
+    this.jump = el("button", { class: "main next", hidden: true });
+    this.speed = el("select", { "aria-label": "Speed", onchange: () => { this.video.playbackRate = Number(this.speed.value); } },
+      ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => el("option", { value: rate, selected: rate === 1 }, rate === 1 ? "Normal speed" : rate + "×")));
+    this.quality = el("select", { "aria-label": "Quality", onchange: () => { kept.set("rate", this.quality.value); this.start(this.video.currentTime); } },
+      ...[["", "Best quality"], ["8000000", "Less data"], ["3000000", "Slow internet"]].map(([value, name]) => el("option", { value, selected: value === kept.get("rate") }, name)));
+    this.sounds = el("select", { "aria-label": "Sound", onchange: () => { this.sound = Number(this.sounds.value); this.start(this.video.currentTime); } });
+    this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
+    const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
+    this.box = el("div", { id: "watch" }, this.video, this.say,
+      el("div", { class: "over", onclick: (event) => event.target === event.currentTarget && this.toggle() },
+        el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"), el("b", {}, name)),
+        el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time,
+          el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, el("button", { onclick: () => this.full() }, "Full screen"))), this.jump);
+    document.body.append(this.box);
+
+    const on = (what, does) => this.video.addEventListener(what, does);
+    on("timeupdate", () => this.tick());
+    on("play", () => { this.stop.textContent = "Pause"; this.report("Progress"); });
+    on("pause", () => { this.stop.textContent = "Play"; this.wake(); this.report("Progress"); });
+    on("waiting", () => this.tell("Loading…"));
+    on("playing", () => this.tell(""));
+    // the next one only starts when this one is really over
+    on("ended", () => (this.after ? location.replace(`#/watch/${this.after.Id}`) : this.leave()));
+    this.keys = (event) => this.key(event);
+    this.gone = () => this.report("Stopped", true);
+    addEventListener("keydown", this.keys);
+    addEventListener("pagehide", this.gone);
+    this.box.addEventListener("pointermove", () => this.wake());
+    this.reporter = setInterval(() => !this.video.paused && this.report("Progress"), 10000);
+    this.wake();
+  }
+
+  /** begins, or begins again with another sound, quality or subtitle, at this second */
+  async start(at) {
+    const turn = (this.turn = (this.turn || 0) + 1);
+    this.tell("Loading…");
+    if (this.source) this.report("Stopped");
+    try {
+      const most = Number(kept.get("rate")) || 200000000;
+      const body = { UserId: user(), DeviceProfile: abilities(most), MaxStreamingBitrate: most, AutoOpenLiveStream: false };
+      if (this.sound !== null) body.AudioStreamIndex = this.sound;
+      body.SubtitleStreamIndex = this.drawn ?? -1;
+      const answer = await jelly(`/Items/${this.item.Id}/PlaybackInfo?userId=${user()}`, body);
+      if (turn !== this.turn || this.closed) return;
+      const source = answer.MediaSources?.[0];
+      if (!source) throw new Error(answer.ErrorCode || "nothing to play");
+      this.source = source;
+      this.session = answer.PlaySessionId;
+      this.length = source.RunTimeTicks / 1e7;
+      this.line.max = this.length;
+      this.offer();
+      this.hls?.destroy();
+      this.hls = null;
+      if (source.SupportsDirectPlay) {
+        this.video.src = `${jellyfin}/Videos/${this.item.Id}/stream?static=true&mediaSourceId=${source.Id}&ApiKey=${kept.get("token")}`;
+      } else {
+        const address = jellyfin + source.TranscodingUrl;
+        await loadHls().catch(() => {});
+        if (turn !== this.turn || this.closed) return;
+        if (window.Hls?.isSupported()) {
+          // reads far ahead, so a weak moment of the internet passes unnoticed
+          this.hls = new Hls({ startPosition: at, maxBufferLength: 300, maxMaxBufferLength: 900, maxBufferSize: 400e6, backBufferLength: 60 });
+          this.hls.on(Hls.Events.ERROR, (_, problem) => problem.fatal && this.fail(problem.details));
+          this.hls.loadSource(address);
+          this.hls.attachMedia(this.video);
+        } else this.video.src = address;
+      }
+      this.video.onerror = () => this.fail(this.video.error?.message);
+      this.video.addEventListener("loadedmetadata", () => {
+        if (at > 1 && Math.abs(this.video.currentTime - at) > 2) this.video.currentTime = at;
+        this.video.playbackRate = Number(this.speed.value);
+        this.showWords();
+      }, { once: true });
+      // a browser may insist on a click first
+      await this.video.play().catch((why) => why.name === "NotAllowedError" && this.tell("Press play"));
+      this.report("");
+    } catch (why) {
+      this.fail(why.message);
+    }
+  }
+
+  fail(why) {
+    console.error("player:", why);
+    this.tell("This didn't play. Go back and try again.");
+  }
+
+  tell(words) {
+    this.say.textContent = words;
+    this.say.hidden = !words;
+  }
+
+  streams(kind) {
+    return this.source.MediaStreams.filter((one) => one.Type === kind);
+  }
+
+  /** the sounds and subtitles there are. a language chosen once is chosen for every film */
+  offer() {
+    const name = (one) => one.DisplayTitle || one.Language || "Unknown";
+    const sounds = this.streams("Audio");
+    const now = this.sound ?? this.source.DefaultAudioStreamIndex;
+    this.sounds.replaceChildren(...sounds.map((one) => el("option", { value: one.Index, selected: one.Index === now }, name(one))));
+    this.sounds.hidden = sounds.length < 2;
+    const subs = this.streams("Subtitle");
+    if (this.words === null) {
+      const language = kept.get("subs");
+      const fit = language && (subs.find((one) => one.Language === language && one.IsTextSubtitleStream && !one.IsForced) || subs.find((one) => one.Language === language && one.IsTextSubtitleStream));
+      this.words = fit ? fit.Index : -1;
+    }
+    this.subs.replaceChildren(el("option", { value: -1 }, "No subtitles"), ...subs.map((one) => el("option", { value: one.Index, selected: one.Index === this.words }, name(one))));
+    this.subs.hidden = !subs.length;
+  }
+
+  chooseWords(value) {
+    this.words = Number(value);
+    const one = this.streams("Subtitle").find((sub) => sub.Index === this.words);
+    kept.set("subs", one?.Language || "");
+    const drawn = one && !one.IsTextSubtitleStream ? one.Index : undefined;
+    if (drawn !== this.drawn) {
+      this.drawn = drawn;
+      this.start(this.video.currentTime);
+    } else this.showWords();
+  }
+
+  showWords() {
+    this.video.replaceChildren();
+    const one = this.streams("Subtitle").find((sub) => sub.Index === this.words && sub.IsTextSubtitleStream);
+    if (!one) return;
+    const track = el("track", { kind: "subtitles", srclang: one.Language || "en", default: true,
+      src: `${jellyfin}/Videos/${this.item.Id}/${this.source.Id}/Subtitles/${one.Index}/0/Stream.vtt?ApiKey=${kept.get("token")}` });
+    this.video.append(track);
+    track.track.mode = "showing";
+  }
+
+  tick() {
+    const at = this.video.currentTime;
+    this.line.value = at;
+    this.time.textContent = `${clock(at)} / ${clock(this.length)}`;
+    const inside = this.segments.find((one) => at >= one.StartTicks / 1e7 && at < one.EndTicks / 1e7 - 1);
+    const outro = inside?.Type === "Outro" && this.after;
+    this.jump.hidden = !(outro || inside?.Type === "Intro");
+    if (!this.jump.hidden) {
+      this.jump.textContent = outro ? "Next episode" : "Skip intro";
+      this.jump.onclick = () => (outro ? location.replace(`#/watch/${this.after.Id}`) : this.seek(inside.EndTicks / 1e7));
+    }
+  }
+
+  /** tells jellyfin where we are, so every tv and phone goes on from there */
+  report(what, leaving) {
+    if (!this.source) return;
+    const body = { ItemId: this.item.Id, MediaSourceId: this.source.Id, PlaySessionId: this.session, PositionTicks: Math.round(this.video.currentTime * 1e7),
+      IsPaused: this.video.paused, CanSeek: true, PlayMethod: this.source.SupportsDirectPlay ? "DirectPlay" : "Transcode" };
+    const path = "/Sessions/Playing" + (what && "/" + what);
+    if (leaving) {
+      fetch(jellyfin + path, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", Authorization: `MediaBrowser Token="${kept.get("token")}"` }, body: JSON.stringify(body) });
+    } else jelly(path, body).catch(() => {});
+  }
+
+  seek(to) { this.video.currentTime = Math.min(Math.max(to, 0), this.length - 1); this.tick(); }
+  step(by) { this.seek(this.video.currentTime + by); this.wake(); }
+  toggle() { if (this.video.paused) this.video.play(); else this.video.pause(); this.wake(); }
+  leave() { if (history.length > 1) history.back(); else location.hash = "#/"; }
+
+  full() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (this.box.requestFullscreen) this.box.requestFullscreen();
+    else this.video.webkitEnterFullscreen?.(); // iphones only know this one
+  }
+
+  key(event) {
+    if (event.target.matches?.("select, input[type=search]")) return;
+    const does = { " ": () => this.toggle(), k: () => this.toggle(), ArrowLeft: () => this.step(-10), ArrowRight: () => this.step(10), f: () => this.full(), m: () => { this.video.muted = !this.video.muted; } }[event.key];
+    // a button that has the focus reacts to space itself
+    if (does && !(event.key === " " && event.target.matches?.("button"))) {
+      event.preventDefault();
+      does();
+    }
+  }
+
+  wake() {
+    this.box.classList.remove("calm");
+    clearTimeout(this.resting);
+    this.resting = setTimeout(() => !this.video.paused && this.box.classList.add("calm"), 3000);
+  }
+
+  close() {
+    this.closed = true;
+    this.report("Stopped");
+    clearInterval(this.reporter);
+    clearTimeout(this.resting);
+    removeEventListener("keydown", this.keys);
+    removeEventListener("pagehide", this.gone);
+    this.hls?.destroy();
+    this.video.removeAttribute("src");
+    this.video.load();
+    if (document.fullscreenElement) document.exitFullscreen();
+    this.box.remove();
+  }
+}

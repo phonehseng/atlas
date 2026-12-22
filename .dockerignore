@@ -1,0 +1,7 @@
+# only what the nas version is built from
+*
+!native/src
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src
+!server/web

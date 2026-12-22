@@ -74,13 +74,35 @@ services:
     volumes: ["./data/sonarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
 
-  # the page where anyone at home can ask for something
-  seerr:
-    image: ghcr.io/seerr-team/seerr:latest
-    container_name: atlas-seerr
-    init: true
+  # finds english subtitles for what isn't spoken in english
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: atlas-bazarr
+    environment: *person
+    ports: ["${LISTEN:-127.0.0.1}:6767:6767"]
+    volumes: ["./data/bazarr:/config", "${MEDIA}:/data/media"]
+    restart: unless-stopped
+
+  # the page to watch and ask for things on, for every phone and computer at home. people sign in with their jellyfin account
+  atlas:
+    image: atlas-server
+    build: { context: "https://github.com/phonehseng/atlas.git#${ATLAS_VERSION:-atlas-2.0}", dockerfile: server/Dockerfile }
+    container_name: atlas
     user: "${PUID}:${PGID}"
-    environment: { TZ: "${TZ:-America/New_York}" }
-    ports: ["${LISTEN:-127.0.0.1}:5055:5055"]
-    volumes: ["./data/seerr:/app/config"]
+    environment:
+      # jellyfin runs beside this group, so it is reached the way everyone at home reaches it
+      ATLAS_JELLYFIN: "http://host.docker.internal:${JELLYFIN_PORT:-8096}"
+      ATLAS_JELLYFIN_PUBLIC: "${JELLYFIN_PUBLIC:-${JELLYFIN_PORT:-8096}}"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # the one door to all of this that is open to the network
+    ports: ["0.0.0.0:8700:8700"]
+    volumes:
+      - ./data/atlas:/data
+      # only to read the key each made for itself
+      - ./data/prowlarr:/programs/prowlarr:ro
+      - ./data/radarr:/programs/radarr:ro
+      - ./data/sonarr:/programs/sonarr:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
