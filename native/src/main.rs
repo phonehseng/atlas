@@ -5,7 +5,9 @@ mod art;
 mod credits;
 mod discover;
 mod fill;
+mod get;
 mod gfx;
+mod helpers;
 mod http;
 mod jellyfin;
 mod library;
@@ -28,7 +30,10 @@ use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetSt
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{
+    TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS, TaskDialogIndirect, WM_MOUSELEAVE,
+};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
@@ -94,15 +99,16 @@ fn main() -> Result<()> {
 
     let (sender, notes) = channel();
     let post = Post::new(sender, window);
-    let server = http::Server { address: settings.text("server"), token: settings.secret("token") };
+    let server = http::Server { address: settings.text("server"), token: settings.secret("token"), ..Default::default() };
     let art = {
         let post = post.clone();
         art::Art::start(settings.folder.clone(), server.clone(), move |pixels| post.send(Note::Art(pixels)))
     };
     let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
     let asks = discover::start(settings.folder.clone(), post.clone());
+    let orders = get::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new()?;
-    let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, post, notes);
+    let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, orders, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 
@@ -154,6 +160,10 @@ fn show_open_window(name: &HSTRING) {
         window = found;
         if unsafe { GetPropW(window, name) }.0 as isize == window.0 as isize {
             unsafe {
+                // it may be hidden, finishing downloads
+                if !IsWindowVisible(window).as_bool() {
+                    let _ = ShowWindow(window, SW_SHOW);
+                }
                 if IsIconic(window).as_bool() {
                     let _ = ShowWindow(window, SW_RESTORE);
                 }
@@ -175,6 +185,14 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
     let done = match message {
         WM_NOTE => with_app(App::read_notes),
         WM_TRACKS => Some(track_menu(window)),
+        app::WM_CLOSED => {
+            let _ = unsafe { DestroyWindow(window) };
+            Some(())
+        }
+        WM_SHOWWINDOW if wparam.0 != 0 => {
+            with_app(App::stay);
+            None
+        }
         WM_FOLDER => {
             if let Some(folder) = choose_folder(window) {
                 with_app(|app| app.use_folder(folder));
@@ -230,8 +248,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             _ => app.maybe_uncovered(),
         }),
         WM_CLOSE => {
-            with_app(App::stop); // remembers the place before anything is torn down
-            let _ = unsafe { DestroyWindow(window) };
+            close(window);
             Some(())
         }
         WM_DESTROY => {
@@ -285,6 +302,48 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         _ => None,
     };
     done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+/// closing never leaves a download program behind, and never interrupts a download without asking
+fn close(window: HWND) {
+    let Some(names) = with_app(|app| {
+        app.stop(); // remembers the place before anything is torn down
+        app.downloading()
+    }) else {
+        return;
+    };
+    let mut finish = false;
+    if !names.is_empty() {
+        const FINISH: i32 = 101;
+        const STOP: i32 = 102;
+        let buttons = [
+            TASKDIALOG_BUTTON { nButtonID: FINISH, pszButtonText: w!("Finish downloading, then close\nAtlas stays out of sight until it is done") },
+            TASKDIALOG_BUTTON { nButtonID: STOP, pszButtonText: w!("Close now\nThe download carries on the next time you open Atlas") },
+        ];
+        let heading = HSTRING::from(match names.as_slice() {
+            [one] => format!("{one} is still downloading"),
+            more => format!("{} titles are still downloading", more.len()),
+        });
+        let question = TASKDIALOGCONFIG {
+            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: window,
+            dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            dwCommonButtons: TDCBF_CANCEL_BUTTON,
+            pszWindowTitle: w!("Atlas"),
+            pszMainInstruction: PCWSTR(heading.as_ptr()),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: FINISH,
+            ..Default::default()
+        };
+        let mut answer = 0;
+        if unsafe { TaskDialogIndirect(&question, Some(&mut answer), None, None) }.is_err() || answer != FINISH && answer != STOP {
+            return;
+        }
+        finish = answer == FINISH;
+    }
+    let _ = unsafe { ShowWindow(window, SW_HIDE) };
+    with_app(|app| app.close_helpers(finish));
 }
 
 /// windows' own folder picker; None when the person closed it

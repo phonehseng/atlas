@@ -61,6 +61,12 @@ fn ask_site(path: &str) -> Result<Value, String> {
     serde_json::from_slice(&http::Server::public(SITE).get(path)?).map_err(|e| e.to_string())
 }
 
+/// a show's number at tvdb, which is what sonarr goes by
+pub fn tvdb(id: &str) -> Result<i64, String> {
+    let show = ask_site(&format!("/meta/series/{}.json", http::escape(id)))?;
+    show["meta"]["tvdb_id"].as_i64().ok_or("its tvdb number is not known".into())
+}
+
 fn word(kind: Kind) -> &'static str {
     if kind == Kind::Movie { "movie" } else { "series" }
 }

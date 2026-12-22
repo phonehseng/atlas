@@ -2,6 +2,7 @@
 use crate::art::{Art, Pixels};
 use crate::discover::Ask;
 use crate::fill::Keeper;
+use crate::get::{Order, Wanted};
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::mpv::Event;
@@ -26,6 +27,8 @@ pub const WM_NOTE: u32 = WM_APP + 1;
 pub const WM_TRACKS: u32 = WM_APP + 2;
 /// open windows' folder picker, for the same reason
 pub const WM_FOLDER: u32 = WM_APP + 3;
+/// the download programs are closed, so the app can end
+pub const WM_CLOSED: u32 = WM_APP + 4;
 /// tests ask for a picture of the page
 #[cfg(debug_assertions)]
 pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
@@ -63,6 +66,9 @@ pub enum Do {
     Video,
     /// choose where the films and shows are
     Folder,
+    /// download a title; for a show, all of it or only the first season
+    Get(usize, bool),
+    Cancel(usize),
 }
 
 pub enum Note {
@@ -74,6 +80,9 @@ pub enum Note {
     /// what a search found beyond the library
     Found(String, Vec<Item>),
     About(Box<Item>),
+    /// everything being downloaded, whenever something about it changes
+    Getting(Vec<Wanted>),
+    Closed,
     /// an episode's id and where its credits are
     Segments(String, String),
     Art(Pixels),
@@ -136,6 +145,8 @@ pub struct App {
     pub looked: bool,
     keeper: Keeper,
     asks: Sender<Ask>,
+    orders: Sender<Order>,
+    pub getting: Vec<Wanted>,
     asked: bool,
     /// the last search beyond the library, and what it found
     pub found: (String, Vec<usize>),
@@ -185,7 +196,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -199,6 +210,8 @@ impl App {
             looked: false,
             keeper,
             asks,
+            orders,
+            getting: Vec::new(),
             asked: false,
             found: (String::new(), Vec::new()),
             taste: Taste::of(&Library::default()),
@@ -258,10 +271,38 @@ impl App {
                 self.scroll_to = 0.0;
             }
             Do::Video => self.click_video(),
+            Do::Get(title, all) => {
+                let _ = self.orders.send(Order::Get(self.library.items[title].clone(), all));
+            }
+            Do::Cancel(title) => {
+                let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
+            }
             Do::Folder => {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
             }
         }
+    }
+
+    /// how far a title is on its way here
+    pub fn wanted(&self, title: usize) -> Option<&Wanted> {
+        self.getting.iter().find(|one| one.item.id == self.library.items[title].id)
+    }
+
+    /// the names of what closing would interrupt
+    pub fn downloading(&self) -> Vec<String> {
+        self.getting.iter().filter(|one| one.stage.busy()).map(|one| one.item.name.clone()).collect()
+    }
+
+    pub fn close_helpers(&self, finish: bool) {
+        if self.orders.send(Order::Close(finish)).is_err() {
+            let _ = unsafe { PostMessageW(Some(self.window), WM_CLOSED, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// the window is back, so nothing closes behind its back
+    pub fn stay(&mut self) {
+        let _ = self.orders.send(Order::Stay);
+        self.dirty = true;
     }
 
     fn go(&mut self, view: View) {
@@ -490,6 +531,14 @@ impl App {
                 Note::Found(query, items) => {
                     self.found = (query, self.library.add_missing(items));
                     self.dirty = true;
+                }
+                Note::Getting(list) => {
+                    self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
+                    self.getting = list;
+                    self.dirty = true;
+                }
+                Note::Closed => {
+                    let _ = unsafe { PostMessageW(Some(self.window), WM_CLOSED, WPARAM(0), LPARAM(0)) };
                 }
                 Note::About(item) => {
                     self.library.describe(*item);

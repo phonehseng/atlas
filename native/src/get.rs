@@ -1,0 +1,469 @@
+//! getting a title: starts the download programs, asks sonarr or radarr for it, follows it until it is in the library
+//! and closes the programs again once nothing is left to do
+use crate::app::{Note, Post};
+use crate::discover;
+use crate::helpers::Helpers;
+use crate::http::Server;
+use crate::library::{Item, Kind, now};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+/// how often progress is looked at while something is going on
+const LOOK: Duration = Duration::from_secs(4);
+/// subtitles and tidying up still happen after a download arrived
+const IDLE: Duration = Duration::from_secs(600);
+/// a search that found nothing by then won't find anything today
+const SEARCH: f64 = 180.0;
+/// a download nobody shares doesn't keep the programs on forever
+const STUCK: f64 = 1800.0;
+
+/// tests can't wait that long
+fn idle() -> Duration {
+    let test = if cfg!(debug_assertions) { std::env::var("ATLAS_IDLE").ok() } else { None };
+    test.and_then(|seconds| seconds.parse().ok()).map(Duration::from_secs).unwrap_or(IDLE)
+}
+
+pub enum Order {
+    /// a title, and for a show whether to get all of it or only the first season
+    Get(Item, bool),
+    /// changed their mind
+    Cancel(String),
+    /// the window is closing: say when the programs are closed too. true: finish the downloads first
+    Close(bool),
+    /// the window is wanted again after all
+    Stay,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
+    Starting,
+    Searching,
+    /// how far, from 0 to 1, and the seconds left when known
+    Downloading(f32, Option<u64>),
+    Adding,
+    NotFound,
+    Failed(String),
+    Done,
+}
+
+impl Stage {
+    /// closing now would interrupt it
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding)
+    }
+
+    pub fn words(&self) -> String {
+        match self {
+            Self::Starting => "Getting ready\u{2026}".into(),
+            Self::Searching => "Looking for it\u{2026}".into(),
+            Self::Downloading(share, left) => {
+                let left = match left {
+                    Some(seconds) if *seconds >= 5400 => format!(" · about {} hours left", (seconds + 1800) / 3600),
+                    Some(seconds) if *seconds >= 90 => format!(" · about {} minutes left", (seconds + 30) / 60),
+                    Some(_) => " · almost there".into(),
+                    None => String::new(),
+                };
+                format!("Downloading {}%{left}", (share * 100.0) as i32)
+            }
+            Self::Adding => "Adding it to your library\u{2026}".into(),
+            Self::NotFound => "Couldn't find it right now. Try again another day.".into(),
+            Self::Failed(why) => why.clone(),
+            Self::Done => "Ready to watch".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub item: Item,
+    pub stage: Stage,
+    all: bool,
+    /// its number in sonarr or radarr; 0 until it is asked for
+    number: i64,
+    since: f64,
+    moved: f64,
+}
+
+pub fn start(home: PathBuf, post: Post) -> Sender<Order> {
+    let (sender, orders) = channel();
+    std::thread::spawn(move || Getter::new(&home, post).work(&orders));
+    sender
+}
+
+struct Getter {
+    file: PathBuf,
+    home: PathBuf,
+    helpers: Option<Helpers>,
+    wanted: Vec<Wanted>,
+    post: Post,
+    last_busy: Instant,
+    closing: bool,
+}
+
+impl Getter {
+    fn new(home: &Path, post: Post) -> Self {
+        let file = home.join("wanted.json");
+        let kept: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
+        Self { file, home: home.to_path_buf(), helpers: None, wanted, post, last_busy: Instant::now(), closing: false }
+    }
+
+    fn work(&mut self, orders: &Receiver<Order>) {
+        // what a crash left on, or was still being downloaded when the pc was turned off
+        if !self.wanted.is_empty() || self.home.join("started.json").exists() {
+            self.helpers();
+            if self.busy() {
+                self.switch_on();
+            }
+            self.tell();
+        }
+        loop {
+            // nothing on and nothing wanted: this thread sleeps until there is an order
+            let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
+            let order = if on || self.busy() { orders.recv_timeout(LOOK) } else { orders.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            match order {
+                Ok(order) => self.obey(order),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if self.busy() {
+                self.look();
+                self.last_busy = Instant::now();
+            }
+            let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
+            if !self.busy() && (self.closing || on && self.last_busy.elapsed() > idle()) {
+                self.switch_off();
+            }
+        }
+    }
+
+    fn obey(&mut self, order: Order) {
+        match order {
+            Order::Get(item, all) => {
+                self.wanted.retain(|one| one.item.id != item.id);
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all, number: 0, since: now(), moved: now() });
+                self.tell();
+                self.switch_on();
+            }
+            Order::Cancel(id) => {
+                if let Some(at) = self.wanted.iter().position(|one| one.item.id == id) {
+                    let one = self.wanted.remove(at);
+                    if let Err(why) = self.forget(&one) {
+                        crate::log::write(&format!("could not cancel: {why}"));
+                    }
+                    self.tell();
+                }
+            }
+            Order::Close(finish) => {
+                self.closing = true;
+                if !finish {
+                    self.switch_off();
+                }
+            }
+            Order::Stay => self.closing = false,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.wanted.iter().any(|one| one.stage.busy())
+    }
+
+    fn helpers(&mut self) -> &mut Helpers {
+        let home = &self.home;
+        self.helpers.get_or_insert_with(|| Helpers::find(home))
+    }
+
+    fn switch_on(&mut self) {
+        if let Err(why) = self.helpers().start() {
+            for one in self.wanted.iter_mut().filter(|one| one.stage.busy()) {
+                one.stage = Stage::Failed(why.clone());
+            }
+            self.tell();
+        }
+        self.last_busy = Instant::now();
+    }
+
+    fn switch_off(&mut self) {
+        if let Some(helpers) = self.helpers.as_mut().filter(|helpers| helpers.any_ours()) {
+            helpers.stop();
+        }
+        if self.closing {
+            self.post.send(Note::Closed);
+        }
+    }
+
+    /// keeps the list for the next start, and shows it
+    fn tell(&self) {
+        let list: Vec<Value> = self.wanted.iter().map(to_file).collect();
+        let _ = std::fs::write(&self.file, Value::from(list).to_string());
+        self.post.send(Note::Getting(self.wanted.clone()));
+    }
+
+    fn look(&mut self) {
+        let before: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
+        let mut queues: HashMap<bool, Vec<Value>> = HashMap::new();
+        for at in 0..self.wanted.len() {
+            if !self.wanted[at].stage.busy() {
+                continue;
+            }
+            let film = self.wanted[at].item.kind == Kind::Movie;
+            let Some(server) = self.server(film) else { continue };
+            if self.wanted[at].number == 0 {
+                match ask_for(&server, &self.wanted[at]) {
+                    Ok(number) => {
+                        self.wanted[at].number = number;
+                        self.wanted[at].stage = Stage::Searching;
+                        self.wanted[at].since = now();
+                    }
+                    Err(why) => {
+                        crate::log::write(&format!("could not ask for {}: {why}", self.wanted[at].item.id));
+                        self.wanted[at].stage = Stage::Failed("That didn't work. Try again in a moment.".into());
+                    }
+                }
+                continue;
+            }
+            let queue = queues.entry(film).or_insert_with(|| {
+                let answer = read(&server, "/api/v3/queue?pageSize=500").unwrap_or_default();
+                answer["records"].as_array().cloned().unwrap_or_default()
+            });
+            follow(&server, &mut self.wanted[at], queue);
+        }
+        let after: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
+        if before != after {
+            // what is in the library needs no line of its own any more
+            self.wanted.retain(|one| one.stage != Stage::Done);
+            self.tell();
+        }
+    }
+
+    fn server(&mut self, film: bool) -> Option<Server> {
+        self.helpers().server(if film { "radarr" } else { "sonarr" }).cloned()
+    }
+
+    /// takes the download away again. what is already in the library stays
+    fn forget(&mut self, one: &Wanted) -> Result<(), String> {
+        if one.number == 0 {
+            return Ok(());
+        }
+        let film = one.item.kind == Kind::Movie;
+        let server = self.server(film).ok_or("not set up")?;
+        for record in read(&server, "/api/v3/queue?pageSize=500")?["records"].as_array().into_iter().flatten() {
+            if record[owner(film)] == one.number {
+                server.call("DELETE", &format!("/api/v3/queue/{}?removeFromClient=true&blocklist=false", record["id"]), None)?;
+            }
+        }
+        let address = format!("/api/v3/{}/{}", word(film), one.number);
+        let known = read(&server, &address)?;
+        if known["hasFile"] != true && known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) == 0 {
+            server.call("DELETE", &format!("{address}?deleteFiles=false"), None)?;
+        }
+        Ok(())
+    }
+}
+
+fn word(film: bool) -> &'static str {
+    if film { "movie" } else { "series" }
+}
+
+fn owner(film: bool) -> &'static str {
+    if film { "movieId" } else { "seriesId" }
+}
+
+fn read(server: &Server, path: &str) -> Result<Value, String> {
+    serde_json::from_slice(&server.get(path)?).map_err(|e| e.to_string())
+}
+
+fn send(server: &Server, path: &str, value: &Value) -> Result<Value, String> {
+    serde_json::from_slice(&server.call("POST", path, Some(&value.to_string()))?).map_err(|e| e.to_string())
+}
+
+/// adds the title with the quality and folder the person's other titles have. returns its number
+fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
+    let film = wanted.item.kind == Kind::Movie;
+    let word = word(film);
+    let term = if film { format!("imdb:{}", wanted.item.id) } else { format!("tvdb:{}", discover::tvdb(&wanted.item.id)?) };
+    let found = read(server, &format!("/api/v3/{word}/lookup?term={term}"))?;
+    let mut title = found.get(0).cloned().ok_or("it is not known there")?;
+    let all = if film || wanted.all { "all" } else { "firstSeason" };
+    if let Some(number) = title["id"].as_i64().filter(|number| *number > 0) {
+        if !film {
+            // one it already has only looks for what is asked for now
+            watch_seasons(server, number, wanted.all)?;
+        }
+        let command = if film { json!({"name": "MoviesSearch", "movieIds": [number]}) } else { json!({"name": "SeriesSearch", "seriesId": number}) };
+        send(server, "/api/v3/command", &command)?;
+        return Ok(number);
+    }
+    let others = read(server, &format!("/api/v3/{word}"))?;
+    let profiles = read(server, "/api/v3/qualityprofile")?;
+    let folders = read(server, "/api/v3/rootfolder")?;
+    let (profile, folder) = usual(&others, &profiles, &folders, wanted.item.anime).ok_or("it has no folder or quality yet")?;
+    title["qualityProfileId"] = profile.into();
+    title["rootFolderPath"] = folder.into();
+    title["monitored"] = true.into();
+    if film {
+        title["minimumAvailability"] = "released".into();
+        title["addOptions"] = json!({"searchForMovie": true});
+    } else {
+        title["seasonFolder"] = true.into();
+        title["seriesType"] = if wanted.item.anime { "anime" } else { "standard" }.into();
+        title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": true});
+    }
+    send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added".into())
+}
+
+/// switches on looking for the first season or for all of them, and leaves what was on already
+fn watch_seasons(server: &Server, number: i64, all: bool) -> Result<(), String> {
+    let mut show = read(server, &format!("/api/v3/series/{number}"))?;
+    show["monitored"] = true.into();
+    let mut seasons = Vec::new();
+    for season in show["seasons"].as_array_mut().into_iter().flatten() {
+        let place = season["seasonNumber"].as_i64().unwrap_or(0);
+        if place == 1 || all && place > 0 {
+            season["monitored"] = true.into();
+            seasons.push(place);
+        }
+    }
+    server.call("PUT", &format!("/api/v3/series/{number}"), Some(&show.to_string()))?;
+    let episodes = read(server, &format!("/api/v3/episode?seriesId={number}"))?;
+    let wanted: Vec<i64> = episodes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|episode| episode["seasonNumber"].as_i64().is_some_and(|season| seasons.contains(&season)))
+        .filter_map(|episode| episode["id"].as_i64())
+        .collect();
+    server.call("PUT", "/api/v3/episode/monitor", Some(&json!({"episodeIds": wanted, "monitored": true}).to_string()))?;
+    Ok(())
+}
+
+/// the quality and folder most titles of this kind have; for the very first title, a sensible one
+fn usual(others: &Value, profiles: &Value, folders: &Value, anime: bool) -> Option<(i64, String)> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let is_anime = |text: &Value| text.as_str().unwrap_or_default().to_lowercase().contains("anime");
+    let alike: Vec<Value> = list(others).into_iter().filter(|one| (one["seriesType"] == "anime" || is_anime(&one["rootFolderPath"]) || is_anime(&one["path"])) == anime).collect();
+    let mut counts: HashMap<i64, usize> = HashMap::new();
+    for id in alike.iter().filter_map(|one| one["qualityProfileId"].as_i64()) {
+        *counts.entry(id).or_default() += 1;
+    }
+    let most = counts.into_iter().max_by_key(|(id, count)| (*count, -id)).map(|(id, _)| id);
+    let profiles = list(profiles);
+    let named = |part: &str| profiles.iter().find(|one| one["name"].as_str().unwrap_or_default().contains(part));
+    let profile = most.or_else(|| named("1080p").or(profiles.first())?["id"].as_i64())?;
+    let folders = list(folders);
+    let folder = folders.iter().find(|one| is_anime(&one["path"]) == anime).or(folders.first())?["path"].as_str()?;
+    Some((profile, folder.to_string()))
+}
+
+/// where a title is on its way into the library
+fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
+    let film = wanted.item.kind == Kind::Movie;
+    let mine: Vec<&Value> = queue.iter().filter(|record| record[owner(film)] == wanted.number).collect();
+    if !mine.is_empty() {
+        let stage = progress(&mine);
+        let share = |stage: &Stage| if let Stage::Downloading(share, _) = stage { *share } else { -1.0 };
+        if share(&stage) != share(&wanted.stage) || stage == Stage::Adding {
+            wanted.moved = now();
+        }
+        wanted.since = now();
+        wanted.stage = if now() - wanted.moved > STUCK { Stage::Failed("Nobody is sharing it right now. Try again another day.".into()) } else { stage };
+        return;
+    }
+    let Ok(known) = read(server, &format!("/api/v3/{}/{}", word(film), wanted.number)) else { return };
+    let here = known["hasFile"] == true || known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) > 0;
+    // a show with some episodes may still be looking for the others
+    let searching = now() - wanted.since < if here { 20.0 } else { SEARCH };
+    if here && (film || !searching) {
+        wanted.stage = Stage::Done;
+    } else if !searching {
+        wanted.stage = Stage::NotFound;
+    }
+}
+
+/// all of a title's downloads as one
+fn progress(records: &[&Value]) -> Stage {
+    let sum = |key: &str| records.iter().filter_map(|record| record[key].as_f64()).sum::<f64>();
+    let (size, left) = (sum("size"), sum("sizeleft"));
+    if size > 0.0 && left <= 0.0 {
+        return Stage::Adding;
+    }
+    let time = records.iter().filter_map(|record| seconds(record["timeleft"].as_str()?)).max();
+    Stage::Downloading(if size > 0.0 { (1.0 - left / size) as f32 } else { 0.0 }, time)
+}
+
+/// "1.02:03:04" (days, hours, minutes, seconds)
+fn seconds(text: &str) -> Option<u64> {
+    let (days, clock) = text.split_once('.').filter(|(days, _)| !days.contains(':')).unwrap_or(("0", text));
+    let mut total = days.parse::<u64>().ok()? * 24;
+    for (n, part) in clock.split(':').enumerate() {
+        let value = part.split('.').next()?.parse::<u64>().ok()?;
+        total = if n == 0 { total + value } else { total * 60 + value };
+    }
+    Some(total)
+}
+
+fn to_file(one: &Wanted) -> Value {
+    json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
+           "art": one.item.art, "overview": one.item.overview, "all": one.all, "number": one.number, "busy": one.stage.busy()})
+}
+
+fn from_file(kept: &Value) -> Option<Wanted> {
+    let text = |key: &str| kept[key].as_str().unwrap_or_default().to_string();
+    let name = text("name");
+    let item = Item {
+        id: text("id"),
+        kind: if kept["film"] == true { Kind::Movie } else { Kind::Series },
+        missing: true,
+        anime: kept["anime"] == true,
+        sort_name: name.to_lowercase(),
+        name,
+        year: kept["year"].as_i64().unwrap_or(0),
+        overview: text("overview"),
+        art: text("art"),
+        wide_art: text("art"),
+        ..Item::default()
+    };
+    // one that was given up on isn't tried again by itself
+    (kept["busy"] == true && !item.id.is_empty()).then(|| Wanted {
+        item,
+        stage: Stage::Starting,
+        all: kept["all"] == true,
+        number: kept["number"].as_i64().unwrap_or(0),
+        since: now(),
+        moved: now(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_time_left() {
+        assert_eq!(seconds("00:12:30"), Some(750));
+        assert_eq!(seconds("1.02:00:00"), Some(26 * 3600));
+        assert_eq!(seconds("soon"), None);
+    }
+
+    #[test]
+    fn several_downloads_count_as_one() {
+        let (a, b) = (json!({"size": 100, "sizeleft": 0}), json!({"size": 300, "sizeleft": 200, "timeleft": "00:02:00"}));
+        assert_eq!(progress(&[&a, &b]), Stage::Downloading(0.5, Some(120)));
+        assert_eq!(progress(&[&a]), Stage::Adding);
+    }
+
+    #[test]
+    fn takes_the_quality_and_folder_most_titles_have() {
+        let others = json!([{"qualityProfileId": 7, "path": "D:\\TV\\A"}, {"qualityProfileId": 7, "path": "D:\\TV\\B"},
+                            {"qualityProfileId": 8, "path": "D:\\Anime\\C", "seriesType": "anime"}]);
+        let profiles = json!([{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}]);
+        let folders = json!([{"path": "D:\\TV"}, {"path": "D:\\Anime"}]);
+        assert_eq!(usual(&others, &profiles, &folders, false), Some((7, "D:\\TV".into())));
+        assert_eq!(usual(&others, &profiles, &folders, true), Some((8, "D:\\Anime".into())));
+        assert_eq!(usual(&json!([]), &profiles, &folders, false), Some((4, "D:\\TV".into())));
+        assert_eq!(usual(&json!([]), &profiles, &json!([]), false), None);
+    }
+}

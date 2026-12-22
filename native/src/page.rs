@@ -1,5 +1,6 @@
 //! what the window shows: dark, quiet pages of pictures, and a watch page with the list beside the video
 use crate::app::{App, Do, View};
+use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{Kind, Library, Shelf};
 use crate::player::Mode;
@@ -275,7 +276,8 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let recommended = app.taste.recommend(&app.library, across * 3);
     let newest = app.library.newest(across * 2);
     let beyond = app.taste.beyond(&app.library, across * 4);
-    for (heading, list) in [("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
+    let coming: Vec<usize> = app.getting.iter().filter_map(|one| app.library.find(&one.item.id)).collect();
+    for (heading, list) in [("Downloading", coming), ("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
         if !list.is_empty() {
             canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
             y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
@@ -344,7 +346,10 @@ fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
     if missing {
         canvas.text(GET, Rect::new(picture.right() - 30.0, picture.bottom() - 30.0, 22.0, 22.0), icon(16), mix(SOFT, TEXT, glow));
     }
-    let (name, about) = caption(&app.library, index);
+    let (name, mut about) = caption(&app.library, index);
+    if let Some(one) = app.wanted(index) {
+        about = one.stage.words();
+    }
     let y = picture.bottom() + 9.0;
     canvas.text(&name, Rect::new(place.x, y, place.w, 20.0), font(14).bold(), if missing { mix(SOFT, TEXT, glow) } else { TEXT });
     canvas.text(&about, Rect::new(place.x, y + 20.0, place.w, 18.0), font(13), mix(SOFT, TEXT, glow * 0.5));
@@ -407,6 +412,15 @@ fn button(app: &mut App, canvas: &mut Canvas, x: f32, y: f32, sign: &str, text: 
     width
 }
 
+/// the other thing one could press: only words
+fn quiet_button(app: &mut App, canvas: &mut Canvas, x: f32, y: f32, text: &str, action: Do) {
+    let wide = canvas.measure(text, font(15).bold(), 300.0).0;
+    let zone = Rect::new(x, y, wide + 32.0, 42.0);
+    let glow = app.glow(GLOW_BUTTON + 1, zone.holds(app.mouse.0, app.mouse.1));
+    canvas.text(text, Rect::new(x + 16.0, y + 10.0, wide + 2.0, 22.0), font(15).bold(), mix(SOFT, TEXT, glow));
+    app.zones.push((zone, action));
+}
+
 fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> f32 {
     let video = video_place(area);
     let (left, usable) = column(area.0);
@@ -440,18 +454,13 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         button(app, canvas, left, y, PLAY, "Next episode", Do::Play(next, false));
         y += 60.0;
     } else if item.missing {
-        // the buttons to get it come with the download side
+        y = get(app, canvas, (left, y, video.w), title);
     } else if !film {
         let at = app.library.watched(current).position;
         let text = if at > 0.0 { format!("Resume from {}", clock(at)) } else { "Play".to_string() };
         let width = button(app, canvas, left, y, PLAY, &text, Do::Play(current, false));
         if at > 0.0 {
-            let words = "Start over";
-            let wide = canvas.measure(words, font(15).bold(), 200.0).0;
-            let zone = Rect::new(left + width + 8.0, y, wide + 32.0, 42.0);
-            let glow = app.glow(GLOW_BUTTON + 1, zone.holds(app.mouse.0, app.mouse.1));
-            canvas.text(words, Rect::new(zone.x + 16.0, y + 10.0, wide + 2.0, 22.0), font(15).bold(), mix(SOFT, TEXT, glow));
-            app.zones.push((zone, Do::Play(current, true)));
+            quiet_button(app, canvas, left + width + 8.0, y, "Start over", Do::Play(current, true));
         }
         y += 60.0;
     }
@@ -484,6 +493,33 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         zone.h = (bottom - zone.y).max(0.0);
     }
     inner
+}
+
+/// the way to a title that isn't here: getting it, or how far that is
+fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), title: usize) -> f32 {
+    let item = &app.library.items[title];
+    let seasons = if item.kind == Kind::Series { item.seasons } else { 0 };
+    let stage = app.wanted(title).map(|one| one.stage.clone());
+    let mut y = y;
+    if let Some(stage) = stage {
+        canvas.text(&stage.words(), Rect::new(left, y, wide, 22.0), font(15).bold(), if stage.busy() { TEXT } else { ALERT });
+        y += 32.0;
+        if stage.busy() {
+            let line = Rect::new(left, y, wide.min(420.0), 4.0);
+            let share = if let Stage::Downloading(share, _) = stage { share } else { 0.0 };
+            canvas.round(line, 2.0, RAISED);
+            canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
+            quiet_button(app, canvas, left - 16.0, y + 12.0, "Cancel", Do::Cancel(title));
+            return y + 64.0;
+        }
+    }
+    if seasons > 1 {
+        let width = button(app, canvas, left, y, GET, "Get season 1", Do::Get(title, false));
+        quiet_button(app, canvas, left + width + 8.0, y, &format!("Get all {seasons} seasons"), Do::Get(title, true));
+    } else {
+        button(app, canvas, left, y, GET, "Get", Do::Get(title, true));
+    }
+    y + 60.0
 }
 
 fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f32 {

@@ -6,6 +6,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 pub struct Server {
     pub address: String,
     pub token: String,
+    /// what sonarr, radarr and prowlarr ask for
+    pub key: String,
 }
 
 struct Handle(*mut core::ffi::c_void);
@@ -18,7 +20,7 @@ impl Drop for Handle {
 impl Server {
     /// a site anyone may read, which has no business knowing who asks
     pub fn public(address: &str) -> Self {
-        Self { address: address.to_string(), token: String::new() }
+        Self { address: address.to_string(), ..Self::default() }
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -33,6 +35,9 @@ impl Server {
             headers.push_str("Authorization: MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"atlas-windows\", Version=\"");
             headers.push_str(env!("CARGO_PKG_VERSION"));
             headers.push_str(&format!("\", Token=\"{}\"\r\n", self.token));
+        }
+        if !self.key.is_empty() {
+            headers.push_str(&format!("X-Api-Key: {}\r\n", self.key));
         }
         if json.is_some() {
             headers.push_str("Content-Type: application/json\r\n");
