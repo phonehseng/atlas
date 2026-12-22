@@ -119,8 +119,8 @@ pub enum Note {
     Suggestions(Vec<Item>),
     /// the next ones for a page that goes on, or None when they couldn't be fetched
     More(Option<Vec<Item>>),
-    /// what a search found beyond the library
-    Found(String, Vec<Item>),
+    /// what a search found beyond the library, or None when there was no way to look
+    Found(String, Option<Vec<Item>>),
     About(Box<Item>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
@@ -211,6 +211,8 @@ pub struct App {
     asked: bool,
     /// the last search beyond the library, and what it found
     pub found: (String, Vec<usize>),
+    /// that search never reached the internet
+    pub offline: bool,
     pub taste: Taste,
     /// titles worth getting, in the order they are shown. it only grows, so nothing moves under a person who scrolls
     pub feed: Vec<usize>,
@@ -302,6 +304,7 @@ impl App {
             asking: false,
             asked: false,
             found: (String::new(), Vec::new()),
+            offline: false,
             taste: Taste::of(&Library::default()),
             feed: Vec::new(),
             fetching: false,
@@ -697,7 +700,8 @@ impl App {
                     self.in_vain = if self.feed.len() > before { 0 } else { self.in_vain + 1 };
                 }
                 Note::Found(query, items) => {
-                    self.found = (query, self.library.add_missing(items));
+                    self.offline = items.is_none();
+                    self.found = (query, self.library.add_missing(items.unwrap_or_default()));
                     self.dirty = true;
                 }
                 Note::Getting(list) => {

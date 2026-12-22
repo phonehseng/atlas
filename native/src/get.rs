@@ -16,10 +16,26 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_secs(4);
 /// subtitles and tidying up still happen after a download arrived
 const IDLE: Duration = Duration::from_secs(300);
-/// a search that found nothing by then won't find anything today
+/// a search that found nothing by then won't find anything now
 const SEARCH: f64 = 180.0;
 /// a download nobody shares doesn't keep the programs on forever
 const STUCK: f64 = 1800.0;
+
+/// hours until the next search for something nobody had: soon at first, then twice a day. each one needs the vpn for a while
+const AGAIN: [f64; 4] = [1.0, 3.0, 6.0, 12.0];
+/// a copy that was given up on this many seconds ago may be shared again by now
+const SECOND_CHANCE: f64 = 86_400.0;
+
+fn again(tries: usize) -> f64 {
+    let test = if cfg!(debug_assertions) { std::env::var("ATLAS_AGAIN").ok().and_then(|seconds| seconds.parse().ok()) } else { None };
+    test.unwrap_or(AGAIN[tries.min(AGAIN.len() - 1)] * 3600.0)
+}
+
+/// tests can't wait that long either
+fn search_time() -> f64 {
+    let test = if cfg!(debug_assertions) { std::env::var("ATLAS_SEARCH").ok().and_then(|seconds| seconds.parse().ok()) } else { None };
+    test.unwrap_or(SEARCH)
+}
 
 /// tests can't wait that long
 fn idle() -> Duration {
@@ -61,11 +77,21 @@ pub enum Stage {
     /// how far, from 0 to 1, and the seconds left when known
     Downloading(f32, Option<u64>),
     Adding,
-    NotFound,
+    /// nobody has it now, so it is looked for again at this time; and why it wasn't found
+    Waiting(f64, Why),
     /// there is nothing on this pc to download with
     NotSetUp,
     Failed(String),
     Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    Nowhere,
+    /// it was found, but nobody sends it
+    NotShared,
+    /// the sites or the programs didn't answer
+    NoAnswer,
 }
 
 impl Stage {
@@ -89,7 +115,12 @@ impl Stage {
                 format!("Downloading {}%{left}", (share * 100.0) as i32)
             }
             Self::Adding => "Adding it to your library\u{2026}".into(),
-            Self::NotFound => "Couldn't find it right now. Try again another day.".into(),
+            Self::Waiting(_, why) => match why {
+                Why::Nowhere => "In the queue. Nobody has it yet, so Atlas keeps looking.",
+                Why::NotShared => "In the queue. Nobody is sharing it right now, so Atlas keeps looking.",
+                Why::NoAnswer => "In the queue. The download sites didn't answer, so Atlas tries again later.",
+            }
+            .into(),
             Self::NotSetUp => "Atlas needs a few free programs to download things.".into(),
             Self::Failed(why) => why.clone(),
             Self::Done => "Ready to watch".into(),
@@ -101,11 +132,22 @@ impl Stage {
 pub struct Wanted {
     pub item: Item,
     pub stage: Stage,
-    all: bool,
+    pub all: bool,
     /// its number in sonarr or radarr; 0 until it is asked for
     number: i64,
     since: f64,
     moved: f64,
+    /// how often it was looked for without finding it
+    tries: usize,
+    /// it has a number already but is to be looked for once more
+    again: bool,
+}
+
+impl Wanted {
+    fn wait(&mut self, why: Why) {
+        self.stage = Stage::Waiting(now() + again(self.tries), why);
+        self.tries += 1;
+    }
 }
 
 pub fn start(home: PathBuf, use_vpn: bool, post: Post) -> Sender<Order> {
@@ -122,6 +164,8 @@ struct Getter {
     wanted: Vec<Wanted>,
     post: Post,
     last_busy: Instant,
+    /// nothing was downloaded, so there is nothing left to tidy up and the programs can close at once
+    in_vain: bool,
     closing: bool,
 }
 
@@ -130,7 +174,7 @@ impl Getter {
         let file = home.join("wanted.json");
         let kept: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
-        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, post, last_busy: Instant::now(), closing: false }
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, post, last_busy: Instant::now(), in_vain: false, closing: false }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
@@ -145,31 +189,60 @@ impl Getter {
         loop {
             // nothing on and nothing wanted: this thread sleeps until there is an order
             let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
-            let order = if on || self.busy() { orders.recv_timeout(LOOK) } else { orders.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let next = self.wanted.iter().filter_map(|one| if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None }).reduce(f64::min);
+            let order = if on || self.busy() {
+                orders.recv_timeout(LOOK)
+            } else if let Some(next) = next {
+                // looked at every few minutes, because a pc that sleeps doesn't count the time
+                orders.recv_timeout(Duration::from_secs_f64((next - now()).clamp(0.0, 300.0)))
+            } else {
+                orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
             match order {
                 Ok(order) => self.obey(order),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+            self.try_again();
             if self.busy() {
                 self.keep_protected();
                 self.look();
                 self.last_busy = Instant::now();
             } else if self.helpers.as_ref().is_some_and(|helpers| helpers.any_ours() && helpers.downloading()) {
                 self.last_busy = Instant::now(); // something that was added in qbittorrent itself
+                self.in_vain = false;
             }
             let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
-            if !self.busy() && (self.closing || on && self.last_busy.elapsed() > idle()) {
+            if !self.busy() && (self.closing || on && (self.in_vain || self.last_busy.elapsed() > idle())) {
                 self.switch_off();
             }
         }
     }
 
+    /// starts what has waited long enough
+    fn try_again(&mut self) {
+        if self.closing {
+            return;
+        }
+        let mut due = false;
+        for one in self.wanted.iter_mut().filter(|one| matches!(one.stage, Stage::Waiting(at, _) if at <= now())) {
+            one.stage = Stage::Starting;
+            one.again = true;
+            one.moved = now();
+            due = true;
+        }
+        if due {
+            self.tell();
+            self.switch_on();
+        }
+    }
+
     fn obey(&mut self, order: Order) {
+        self.in_vain = false;
         match order {
             Order::Get(item, all) => {
                 self.wanted.retain(|one| one.item.id != item.id);
-                self.wanted.push(Wanted { item, stage: Stage::Starting, all, number: 0, since: now(), moved: now() });
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all, number: 0, since: now(), moved: now(), tries: 0, again: false });
                 self.tell();
                 self.switch_on();
             }
@@ -311,16 +384,17 @@ impl Getter {
             }
             let film = self.wanted[at].item.kind == Kind::Movie;
             let Some(server) = self.server(film) else { continue };
-            if self.wanted[at].number == 0 {
+            if self.wanted[at].number == 0 || self.wanted[at].again {
                 match ask_for(&server, &self.wanted[at]) {
                     Ok(number) => {
                         self.wanted[at].number = number;
+                        self.wanted[at].again = false;
                         self.wanted[at].stage = Stage::Searching;
                         self.wanted[at].since = now();
                     }
                     Err(why) => {
                         crate::log::write(&format!("could not ask for {}: {why}", self.wanted[at].item.id));
-                        self.wanted[at].stage = Stage::Failed("That didn't work. Try again in a moment.".into());
+                        self.wanted[at].wait(Why::NoAnswer);
                     }
                 }
                 continue;
@@ -333,6 +407,7 @@ impl Getter {
         }
         let after: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
         if before != after {
+            self.in_vain = !self.busy() && self.wanted.iter().any(|one| matches!(one.stage, Stage::Waiting(..))) && !after.contains(&Stage::Done);
             // what is in the library needs no line of its own any more
             self.wanted.retain(|one| one.stage != Stage::Done);
             self.tell();
@@ -389,6 +464,9 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
     let mut title = found.get(0).cloned().ok_or("it is not known there")?;
     let all = if film || wanted.all { "all" } else { "firstSeason" };
     if let Some(number) = title["id"].as_i64().filter(|number| *number > 0) {
+        if let Err(why) = second_chance(server, film, number) {
+            crate::log::write(&format!("copies given up on before stay left out: {why}"));
+        }
         if !film {
             // one it already has only looks for what is asked for now
             watch_seasons(server, number, wanted.all)?;
@@ -413,6 +491,28 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
         title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": true});
     }
     send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added".into())
+}
+
+/// programs that tidy up block each copy that didn't start within half an hour, and for good. after a few bad days
+/// nothing is left to choose from, so the older entries of a title are taken off that list before it is looked for
+fn second_chance(server: &Server, film: bool, number: i64) -> Result<(), String> {
+    let path = if film { format!("/api/v3/blocklist/movie?movieId={number}") } else { format!("/api/v3/blocklist?pageSize=1000&seriesIds={number}") };
+    let answer = read(server, &path)?;
+    let list = if film { &answer } else { &answer["records"] };
+    let before = crate::jellyfin::date(now() - SECOND_CHANCE);
+    let old: Vec<i64> = list.as_array().into_iter().flatten().filter(|one| one[owner(film)] == number && one["date"].as_str().is_some_and(|date| date < before.as_str())).filter_map(|one| one["id"].as_i64()).collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    server.call("DELETE", "/api/v3/blocklist/bulk", Some(&json!({"ids": old}).to_string()))?;
+    crate::log::write(&format!("{} copies given up on before may be tried again", old.len()));
+    Ok(())
+}
+
+/// is it the sites that are out of reach, rather than the title?
+fn sites_silent(server: &Server) -> bool {
+    let health = read(server, "/api/v3/health").unwrap_or_default();
+    health.as_array().into_iter().flatten().any(|one| one["type"] == "error" && one["source"].as_str().is_some_and(|source| source.starts_with("Indexer")))
 }
 
 /// switches on looking for the first season or for all of them, and leaves what was on already
@@ -469,17 +569,26 @@ fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
             wanted.moved = now();
         }
         wanted.since = now();
-        wanted.stage = if now() - wanted.moved > STUCK { Stage::Failed("Nobody is sharing it right now. Try again another day.".into()) } else { stage };
+        wanted.stage = stage;
+        if now() - wanted.moved > STUCK {
+            // out of the way, so the next search may take another copy
+            for id in mine.iter().filter_map(|record| record["id"].as_i64()) {
+                if let Err(why) = server.call("DELETE", &format!("/api/v3/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=true"), None) {
+                    crate::log::write(&format!("a download that stands still stays: {why}"));
+                }
+            }
+            wanted.wait(Why::NotShared);
+        }
         return;
     }
     let Ok(known) = read(server, &format!("/api/v3/{}/{}", word(film), wanted.number)) else { return };
     let here = known["hasFile"] == true || known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) > 0;
     // a show with some episodes may still be looking for the others
-    let searching = now() - wanted.since < if here { 20.0 } else { SEARCH };
+    let searching = now() - wanted.since < if here { 20.0 } else { search_time() };
     if here && (film || !searching) {
         wanted.stage = Stage::Done;
     } else if !searching {
-        wanted.stage = Stage::NotFound;
+        wanted.wait(if sites_silent(server) { Why::NoAnswer } else { Why::Nowhere });
     }
 }
 
@@ -507,7 +616,8 @@ fn seconds(text: &str) -> Option<u64> {
 
 fn to_file(one: &Wanted) -> Value {
     json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
-           "art": one.item.art, "overview": one.item.overview, "all": one.all, "number": one.number, "busy": one.stage.busy()})
+           "art": one.item.art, "overview": one.item.overview, "all": one.all, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
+           "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None }})
 }
 
 fn from_file(kept: &Value) -> Option<Wanted> {
@@ -526,14 +636,17 @@ fn from_file(kept: &Value) -> Option<Wanted> {
         wide_art: text("art"),
         ..Item::default()
     };
-    // one that was given up on isn't tried again by itself
-    (kept["busy"] == true && !item.id.is_empty()).then(|| Wanted {
+    let next = kept["next"].as_f64();
+    // one that failed for another reason isn't tried again by itself
+    ((kept["busy"] == true || next.is_some()) && !item.id.is_empty()).then(|| Wanted {
         item,
-        stage: Stage::Starting,
+        stage: next.map_or(Stage::Starting, |at| Stage::Waiting(at, Why::Nowhere)),
         all: kept["all"] == true,
         number: kept["number"].as_i64().unwrap_or(0),
         since: now(),
         moved: now(),
+        tries: kept["tries"].as_u64().unwrap_or(0) as usize,
+        again: false,
     })
 }
 
@@ -546,6 +659,17 @@ mod tests {
         assert_eq!(seconds("00:12:30"), Some(750));
         assert_eq!(seconds("1.02:00:00"), Some(26 * 3600));
         assert_eq!(seconds("soon"), None);
+    }
+
+    #[test]
+    fn what_waits_is_kept_and_what_failed_is_not() {
+        let kept = json!({"id": "tt1", "film": true, "name": "Heat", "busy": false, "tries": 2, "next": 5000.0, "number": 7});
+        let one = from_file(&kept).unwrap();
+        assert_eq!((one.stage.clone(), one.tries, one.number), (Stage::Waiting(5000.0, Why::Nowhere), 2, 7));
+        assert!(!one.stage.busy());
+        assert_eq!(to_file(&one)["next"], 5000.0);
+        assert!(from_file(&json!({"id": "tt1", "film": true, "name": "Heat", "busy": false})).is_none());
+        assert_eq!((again(0), again(2), again(50)), (3600.0, 21_600.0, 43_200.0));
     }
 
     #[test]

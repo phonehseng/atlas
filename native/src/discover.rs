@@ -130,22 +130,26 @@ fn place(step: usize, genres: &[String]) -> (String, usize) {
     (genre, round * PAGE)
 }
 
-fn search(text: &str) -> Vec<Item> {
-    let ask = |kind: &str| -> Vec<Item> {
-        let answer = ask_site(&format!("/catalog/{kind}/top/search={}.json", http::escape(text))).unwrap_or_default();
-        answer["metas"].as_array().into_iter().flatten().filter_map(item).collect()
+/// None: the site can't be reached, which is not the same as finding nothing
+fn search(text: &str) -> Option<Vec<Item>> {
+    let ask = |kind: &str| -> Option<Vec<Item>> {
+        let answer = ask_site(&format!("/catalog/{kind}/top/search={}.json", http::escape(text))).ok()?;
+        Some(answer["metas"].as_array().into_iter().flatten().filter_map(item).collect())
     };
     let (films, shows) = std::thread::scope(|scope| {
         let shows = scope.spawn(|| ask("series"));
         (ask("movie"), shows.join().unwrap_or_default())
     });
+    if films.is_none() && shows.is_none() {
+        return None;
+    }
     // the two lists take turns, because each is sorted by how well it fits
     let mut mixed = Vec::new();
-    let (mut films, mut shows) = (films.into_iter(), shows.into_iter());
+    let (mut films, mut shows) = (films.unwrap_or_default().into_iter(), shows.unwrap_or_default().into_iter());
     loop {
         let pair = (films.next(), shows.next());
         if pair.0.is_none() && pair.1.is_none() {
-            return mixed;
+            return Some(mixed);
         }
         mixed.extend(pair.0);
         mixed.extend(pair.1);

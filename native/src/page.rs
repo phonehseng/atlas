@@ -123,7 +123,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             let asked = app.found.0 == app.query;
             let beyond: Vec<usize> = app.found.1.iter().copied().filter(|title| asked && !list.contains(title)).collect();
             list.extend(beyond);
-            let nothing = if app.query.is_empty() { "Type a title.".into() } else { if asked { format!("Nothing is called \u{201c}{}\u{201d}.", app.query) } else { "Searching\u{2026}".into() } };
+            let nothing = if app.query.is_empty() { "Type a title.".into() } else { if asked && app.offline { "This title isn't on your PC, and the internet can't be reached to look for it.".into() } else if asked { format!("Nothing is called \u{201c}{}\u{201d}.", app.query) } else { "Searching\u{2026}".into() } };
             grid(app, canvas, area, &list, &nothing)
         }
         View::Title(title) => watch(app, canvas, area, title),
@@ -702,8 +702,17 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
     let stage = app.wanted(title).map(|one| one.stage.clone());
     let mut y = y;
     if let Some(stage) = stage {
-        canvas.text(&stage.words(), Rect::new(left, y, wide, 22.0), font(15).bold(), if stage.busy() { TEXT } else { ALERT });
+        canvas.text(&stage.words(), Rect::new(left, y, wide, 22.0), font(15).bold(), if stage.busy() || matches!(stage, Stage::Waiting(..)) { TEXT } else { ALERT });
         y += 32.0;
+        if let Stage::Waiting(at, _) = stage {
+            let hours = ((at - crate::library::now()) / 3600.0).round();
+            let next = if hours < 1.0 { "within the hour".into() } else if hours < 2.0 { "in about an hour".into() } else { format!("in about {hours} hours") };
+            canvas.text(&format!("Looks again {next}, while Atlas is open."), Rect::new(left, y - 6.0, wide, 20.0), font(13), SOFT);
+            let all = app.wanted(title).is_none_or(|one| one.all);
+            let width = button(app, canvas, left, y + 24.0, SEARCH, "Look now", Do::Get(title, all));
+            quiet_button(app, canvas, left + width + 8.0, y + 24.0, "Stop looking", Do::Cancel(title));
+            return y + 86.0;
+        }
         if stage.busy() {
             let line = Rect::new(left, y, wide.min(420.0), 4.0);
             let share = if let Stage::Downloading(share, _) = stage { share } else { 0.0 };
