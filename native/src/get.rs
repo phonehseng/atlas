@@ -5,6 +5,7 @@ use crate::discover;
 use crate::helpers::Helpers;
 use crate::http::Server;
 use crate::library::{Item, Kind, now};
+use crate::sources::{self, Source};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,10 +32,20 @@ pub enum Order {
     Get(Item, bool),
     /// changed their mind
     Cancel(String),
+    /// the sites downloads come from
+    Sources(Change),
     /// the window is closing: say when the programs are closed too. true: finish the downloads first
     Close(bool),
     /// the window is wanted again after all
     Stay,
+}
+
+pub enum Change {
+    Show,
+    Add(String),
+    Remove(i64),
+    Save(PathBuf),
+    Load(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +168,11 @@ impl Getter {
                     self.tell();
                 }
             }
+            Order::Sources(change) => {
+                let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
+                self.post.send(Note::Sources(list, words));
+                self.last_busy = Instant::now();
+            }
             Order::Close(finish) => {
                 self.closing = true;
                 if !finish {
@@ -165,6 +181,26 @@ impl Getter {
             }
             Order::Stay => self.closing = false,
         }
+    }
+
+    /// the list as it is after the change, and a sentence when there is something to say
+    fn sources(&mut self, change: Change) -> Result<(Vec<Source>, String), String> {
+        self.helpers().start()?;
+        let server = self.helpers().server("prowlarr").cloned().ok_or("Prowlarr isn't set up on this PC yet.")?;
+        let failed = |why: String| {
+            crate::log::write(&format!("sources: {why}"));
+            "That didn't work. Try again in a moment.".to_string()
+        };
+        let words = match change {
+            Change::Show => sources::first(&server).map(|()| String::new()),
+            Change::Add(site) => sources::add(&server, &[(site, String::new())])
+                .map(|failed| failed.first().map(|name| format!("{name} didn't answer. Try another one.")).unwrap_or_default()),
+            Change::Remove(number) => sources::remove(&server, number).map(|()| String::new()),
+            Change::Save(file) => sources::save(&server, &file).map(|()| "Saved. Give the file to anyone who uses Atlas.".to_string()),
+            Change::Load(file) => sources::load(&server, &file),
+        };
+        let words = words.unwrap_or_else(failed);
+        Ok((sources::all(&server).map_err(failed)?, words))
     }
 
     fn busy(&self) -> bool {
@@ -182,6 +218,10 @@ impl Getter {
                 one.stage = Stage::Failed(why.clone());
             }
             self.tell();
+        } else if let Some(server) = self.helpers().server("prowlarr").cloned()
+            && let Err(why) = sources::first(&server)
+        {
+            crate::log::write(&format!("sources: {why}"));
         }
         self.last_busy = Instant::now();
     }

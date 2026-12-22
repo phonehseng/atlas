@@ -18,11 +18,14 @@ mod page;
 mod player;
 mod scan;
 mod settings;
+mod sources;
 mod taste;
 mod upscale;
 
 use app::{App, Note, Post, WM_FOLDER, WM_NOTE, WM_TRACKS};
+use get::Change;
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
@@ -36,8 +39,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -185,6 +189,13 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
     let done = match message {
         WM_NOTE => with_app(App::read_notes),
         WM_TRACKS => Some(track_menu(window)),
+        app::WM_SOURCES => {
+            let save = wparam.0 == 1;
+            if let Some(file) = choose_file(window, save) {
+                with_app(|app| app.change_sources(if save { Change::Save(file) } else { Change::Load(file) }));
+            }
+            Some(())
+        }
         app::WM_CLOSED => {
             let _ = unsafe { DestroyWindow(window) };
             Some(())
@@ -358,6 +369,28 @@ fn choose_folder(window: HWND) -> Option<String> {
         let folder = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const _));
         folder
+    }
+}
+
+/// a file for the list of sources, to write or to read
+fn choose_file(window: HWND, save: bool) -> Option<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let picker: IFileDialog = if save {
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?
+        } else {
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?
+        };
+        picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Atlas sources"), pszSpec: w!("*.atlas-sources") }]).ok()?;
+        picker.SetDefaultExtension(w!("atlas-sources")).ok()?;
+        if save {
+            picker.SetFileName(w!("My sources")).ok()?;
+        }
+        picker.Show(Some(window)).ok()?;
+        let name = picker.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let file = name.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(name.0 as *const _));
+        file
     }
 }
 

@@ -2,13 +2,14 @@
 use crate::art::{Art, Pixels};
 use crate::discover::Ask;
 use crate::fill::Keeper;
-use crate::get::{Order, Wanted};
+use crate::get::{Change, Order, Wanted};
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::mpv::Event;
 use crate::page;
 use crate::player::{Mode, Player, Then};
 use crate::settings::Settings;
+use crate::sources::Source;
 use crate::taste::Taste;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -29,6 +30,8 @@ pub const WM_TRACKS: u32 = WM_APP + 2;
 pub const WM_FOLDER: u32 = WM_APP + 3;
 /// the download programs are closed, so the app can end
 pub const WM_CLOSED: u32 = WM_APP + 4;
+/// open windows' save or open dialog for the list of sources (wparam: 1 to save)
+pub const WM_SOURCES: u32 = WM_APP + 5;
 /// tests ask for a picture of the page
 #[cfg(debug_assertions)]
 pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
@@ -53,6 +56,8 @@ pub enum View {
     Shelf(Shelf),
     Search,
     Title(usize),
+    /// where downloads come from
+    Sources,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +74,10 @@ pub enum Do {
     /// download a title; for a show, all of it or only the first season
     Get(usize, bool),
     Cancel(usize),
+    AddSource(String),
+    RemoveSource(i64),
+    /// true: write the sources to a file. false: read them from one
+    SourcesFile(bool),
 }
 
 pub enum Note {
@@ -83,6 +92,8 @@ pub enum Note {
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
     Closed,
+    /// the sites, and a sentence when something is to be said
+    Sources(Vec<Source>, String),
     /// an episode's id and where its credits are
     Segments(String, String),
     Art(Pixels),
@@ -147,6 +158,9 @@ pub struct App {
     asks: Sender<Ask>,
     orders: Sender<Order>,
     pub getting: Vec<Wanted>,
+    pub sources: Vec<Source>,
+    /// waiting for the list of sources to change
+    pub asking: bool,
     asked: bool,
     /// the last search beyond the library, and what it found
     pub found: (String, Vec<usize>),
@@ -212,6 +226,8 @@ impl App {
             asks,
             orders,
             getting: Vec::new(),
+            sources: Vec::new(),
+            asking: false,
             asked: false,
             found: (String::new(), Vec::new()),
             taste: Taste::of(&Library::default()),
@@ -277,10 +293,22 @@ impl App {
             Do::Cancel(title) => {
                 let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
             }
+            Do::AddSource(site) => self.change_sources(Change::Add(site)),
+            Do::RemoveSource(number) => self.change_sources(Change::Remove(number)),
+            Do::SourcesFile(save) => {
+                let _ = unsafe { PostMessageW(Some(self.window), WM_SOURCES, WPARAM(save as usize), LPARAM(0)) };
+            }
             Do::Folder => {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
             }
         }
+    }
+
+    pub fn change_sources(&mut self, change: Change) {
+        self.asking = true;
+        self.notice.clear();
+        self.dirty = true;
+        let _ = self.orders.send(Order::Sources(change));
     }
 
     /// how far a title is on its way here
@@ -315,7 +343,11 @@ impl App {
         }
         self.leave_page();
         self.back.push((self.view.clone(), self.scroll));
+        let sources = view == View::Sources;
         self.show(view, 0.0);
+        if sources {
+            self.change_sources(Change::Show);
+        }
     }
 
     pub fn go_back(&mut self) {
@@ -535,6 +567,16 @@ impl App {
                 Note::Getting(list) => {
                     self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
                     self.getting = list;
+                    self.dirty = true;
+                }
+                Note::Sources(list, words) => {
+                    self.asking = false;
+                    if !list.is_empty() {
+                        self.sources = list;
+                    }
+                    if self.view == View::Sources {
+                        self.notice = words;
+                    }
                     self.dirty = true;
                 }
                 Note::Closed => {

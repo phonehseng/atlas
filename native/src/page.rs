@@ -43,6 +43,7 @@ const TRACKS: &str = "\u{ed1e}";
 const FULL: &str = "\u{e740}";
 const SMALL: &str = "\u{e73f}";
 const GET: &str = "\u{e896}";
+const ADD: &str = "\u{e710}";
 const FOLDER: &str = "\u{e8b7}";
 const DONE: &str = "\u{e73e}";
 const MINI: &str = "\u{ee49}";
@@ -62,6 +63,7 @@ const GLOW_CELL: u64 = 2 << 32;
 const GLOW_ROW: u64 = 3 << 32;
 const GLOW_SEASON: u64 = 4 << 32;
 const GLOW_BUTTON: u64 = 5 << 32;
+const GLOW_SOURCE: u64 = 6 << 32;
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
@@ -116,6 +118,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             grid(app, canvas, area, &list, &nothing)
         }
         View::Title(title) => watch(app, canvas, area, title),
+        View::Sources => sources(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
     let age = app.shown_since.elapsed().as_secs_f32();
@@ -282,6 +285,56 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
             y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
         }
+    }
+    quiet_button(app, canvas, left - 16.0, y - 8.0, "Where downloads come from", Do::Go(View::Sources));
+    y + 34.0 + app.scroll + EDGE
+}
+
+/// the sites downloads come from: a tick for the ones that are on, a click to change that
+fn sources(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let mut y = TOP + 8.0 - app.scroll;
+    canvas.text("Where downloads come from", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    canvas.text("Atlas looks for films and shows on the sites you turn on here.", Rect::new(left, y + 38.0, usable, 22.0), font(15), SOFT);
+    y += 76.0;
+    let words = if app.asking && app.sources.is_empty() { "Getting the list\u{2026}".into() } else if app.asking { "One moment\u{2026}".into() } else { app.notice.clone() };
+    if !words.is_empty() {
+        canvas.text(&words, Rect::new(left, y, usable, 22.0), font(15).bold(), if app.asking { TEXT } else { ACCENT });
+    }
+    y += 34.0;
+    if app.sources.is_empty() {
+        return 0.0;
+    }
+    let width = button(app, canvas, left, y, FOLDER, "Load a list", Do::SourcesFile(false));
+    quiet_button(app, canvas, left + width + 8.0, y, "Save my list", Do::SourcesFile(true));
+    y += 66.0;
+    let (on, off): (Vec<_>, Vec<_>) = app.sources.clone().into_iter().partition(|one| one.on.is_some());
+    let across = ((usable + GAP) / (300.0 + GAP)).floor().max(1.0);
+    let width = ((usable - GAP * (across - 1.0)) / across).floor();
+    let mut number = 0;
+    for (heading, list) in [("On", on), ("More sites", off)] {
+        if list.is_empty() {
+            continue;
+        }
+        canvas.text(heading, Rect::new(left, y, usable, 26.0), font(17).bold(), TEXT);
+        y += 36.0;
+        for (n, one) in list.iter().enumerate() {
+            let column = n % across as usize;
+            let place = Rect::new(left + column as f32 * (width + GAP), y + (n / across as usize) as f32 * 58.0, width, 48.0);
+            let glow = app.glow(GLOW_SOURCE + number, place.holds(app.mouse.0, app.mouse.1) && app.mouse.1 > TOP);
+            number += 1;
+            canvas.round(place, ROUND, mix(PANEL, RAISED, glow));
+            canvas.text(if one.on.is_some() { DONE } else { ADD }, Rect::new(place.x + 15.0, place.y + 16.0, 18.0, 18.0), icon(15), if one.on.is_some() { ACCENT } else { SOFT });
+            canvas.text(&one.name, Rect::new(place.x + 44.0, place.y + 13.0, width - 100.0, 22.0), font(15).bold(), TEXT);
+            let language = one.language.to_uppercase();
+            if language != "EN" {
+                canvas.text(&language, Rect::new(place.right() - 40.0, place.y + 15.0, 34.0, 18.0), font(13), SOFT);
+            }
+            if !app.asking {
+                app.zones.push((place, one.on.map(Do::RemoveSource).unwrap_or_else(|| Do::AddSource(one.site.clone()))));
+            }
+        }
+        y += list.len().div_ceil(across as usize) as f32 * 58.0 + 18.0;
     }
     y + app.scroll + EDGE
 }
