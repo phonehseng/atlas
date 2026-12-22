@@ -561,6 +561,7 @@ def apply():
     def close():
         time.sleep(0.6)  # let the page get its answer first
         try:
+            _app().life.done = True  # the person already chose to restart: no question about closing
             _app().window.destroy()  # the normal closing path: player shutdown, remote, sharing...
         except Exception as e:
             print("update: closing failed:", e)

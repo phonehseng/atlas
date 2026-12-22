@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import requests
 
-from . import __version__ as VERSION, settings
+from . import __version__ as VERSION, power, settings
 
 CLIENT = "Atlas"
 DEVICE_ID = "marquee-" + uuid.uuid5(uuid.NAMESPACE_DNS, os.environ.get("COMPUTERNAME", "pc")).hex[:12]
@@ -49,6 +49,11 @@ class Jellyfin:
         return bool(self.base and self.token)
 
     @property
+    def resting(self):
+        """atlas switched it off on purpose: nothing is wrong, and there is nothing to call"""
+        return power.POWER.asleep("jellyfin", self.base)
+
+    @property
     def online(self):
         return self.configured and self.down_since is None
 
@@ -68,6 +73,9 @@ class Jellyfin:
     def ping(self):
         """Is the server answering? Updates the online state either way."""
         if not self.base:
+            return False
+        if self.resting:
+            self._set_state(False)
             return False
         try:
             up = self.s.get(self.base + "/System/Info/Public", timeout=self.QUICK).status_code < 500
@@ -101,6 +109,9 @@ class Jellyfin:
                 raise JellyfinDown("Jellyfin isn't reachable")
             kw["timeout"] = quick
         kw.setdefault("timeout", 20)
+        if self.resting:
+            self._set_state(False)
+            raise JellyfinDown("Jellyfin is switched off right now")
         try:
             r = self.s.request(method, self.base + path, headers={"Authorization": self.auth_header()}, **kw)
         except (requests.ConnectionError, requests.Timeout):

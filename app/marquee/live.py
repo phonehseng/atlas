@@ -28,7 +28,7 @@ class Live:
         backoff = 2
         while not self.stop_flag:
             jf = self.app.jf
-            if not (jf.base and jf.token):
+            if not (jf.base and jf.token) or jf.resting:
                 time.sleep(5)
                 continue
             try:

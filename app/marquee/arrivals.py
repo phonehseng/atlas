@@ -13,7 +13,7 @@ from pathlib import Path
 
 import requests
 
-from . import settings
+from . import power, settings
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv"}
 KEEP = 2 * 86400            # forget finished downloads after two days
@@ -58,7 +58,8 @@ class Arrivals:
     def _loop(self):
         while True:
             try:
-                self.scan()
+                if not power.POWER.asleep("qbittorrent"):
+                    self.scan()
             except Exception as e:
                 print("arrivals scan failed:", e)
             time.sleep(15)

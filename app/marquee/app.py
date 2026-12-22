@@ -13,8 +13,9 @@ import time
 
 import webview
 
-from . import server
+from . import applog, power, server, singleinstance
 from .jellyfin import Jellyfin
+from .lifecycle import Lifecycle
 from .player import Player
 from .seerr import Seerr
 
@@ -34,6 +35,8 @@ class App:
         self.player = Player(self)
         self.window = None
         self.fullscreen = False
+        self.life = Lifecycle(self)
+        self.close_answer = self.life.answer
         self.arrivals = self.live = None
         try:  # "Just arrived" downloads, and Jellyfin's live library updates (optional parts)
             from .arrivals import Arrivals
@@ -80,6 +83,8 @@ class App:
     def notify_ui(self, event, data=None):
         """Tell the page about something. evaluate_js waits for the page's answer, which arrives on the window's
         thread: called from that thread it would wait forever ("Not responding"), so from there it hands off."""
+        if self.life.hidden:
+            return  # a suspended page never answers; it asks for everything again when it is shown
         try:
             if not self.window.native.InvokeRequired:
                 threading.Thread(target=self.notify_ui, args=(event, data), daemon=True).start()
@@ -145,7 +150,7 @@ class App:
             threading.Thread(target=self.player.play, args=(item_id,),
                              kwargs={"start": float(start) if start else None}, daemon=True).start()
 
-    def closing(self):
+    def cleanup(self):
         """Window closing: tell Jellyfin where we stopped and shut mpv down."""
         try:
             from . import remote
@@ -174,6 +179,13 @@ class App:
 
 
 def main():
+    instance = singleinstance.Instance()
+    claim = instance.claim()
+    if claim != "first":
+        if claim == "stuck":
+            singleinstance.tell_stuck()
+        return
+    applog.start()
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -184,6 +196,9 @@ def main():
         pass
     app = App()
     server.APP = app
+    instance.listen(app.life.show)
+    power.POWER.app = app
+    power.POWER.start()  # first, so nothing below waits for a program that is switched off
     app.jf.ping()  # online/offline known before the page asks (short timeout; offline is fine)
     port = free_port()
     app.port = port
@@ -196,7 +211,7 @@ def main():
             time.sleep(0.05)
     app.window = webview.create_window("Atlas", f"http://127.0.0.1:{port}/", width=1500, height=900,
                                        min_size=(960, 600), background_color="#0b1433")
-    app.window.events.closing += app.closing
+    app.window.events.closing += app.life.closing
     print(f"Atlas on http://127.0.0.1:{port}/", flush=True)
     webview.start(app.started, private_mode=False, storage_path=str(server.settings.DIR / "webview"),
                   debug="--debug" in sys.argv)

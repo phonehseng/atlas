@@ -13,7 +13,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
-from . import ai, settings
+from . import ai, power, settings
 from .catalog import Catalog, images_for
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -85,6 +85,15 @@ def fail(msg, code=400):
 def on_error(e):
     code = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "code", 500)
     return fail(e, code if isinstance(code, int) and 400 <= code < 600 else 500)
+
+
+@app.before_request
+def wake_search():
+    """looking for something new switches the search part on; the page shows that it is starting meanwhile"""
+    if request.path.startswith(("/api/requests/", "/api/discover/", "/api/storage/options")):
+        power.POWER.need(power.FIND, "search", wait=60)
+    elif request.path == "/api/search" and request.args.get("new") == "1":
+        power.POWER.need(power.FIND, "search", wait=60)
 
 
 # ------------------------------------------------------------------ cards
@@ -159,7 +168,7 @@ def state():
     jf, cat = APP.jf, catalog()
     return ok(settings=settings.public(s), ai=ai.available(), atlas=ai.atlas_detected(),
               server_ok=jf.configured or cat.has_items(),
-              offline=jf.configured and not jf.online, since=jf.down_since,
+              offline=jf.configured and not jf.online and not jf.resting, since=jf.down_since, power=power.POWER.status(),
               mode="jellyfin" if jf.configured else "local", catalog=cat.stats())
 
 
@@ -168,7 +177,8 @@ def save_settings():
     # Secrets are never written through here (a page must not be able to replace a sign-in), except the two the
     # user types in themselves, which are set-only: an empty value is ignored and they are never sent back.
     set_only = {"ai_key", "gdrive_client_secret"}
-    blocked = (set(settings.SECRET) - set_only) | {"user_id", "user_name", "gdrive_token", "update_repo"}
+    blocked = (set(settings.SECRET) - set_only) | {"user_id", "user_name", "gdrive_token", "update_repo",
+                                                    "power_mode", "power_keep"}  # these need marquee.power_setup
     allowed = set(settings.DEFAULTS) - blocked
     changes = {}
     for k, v in (request.get_json(force=True) or {}).items():
@@ -811,6 +821,14 @@ def _stack_bp():
 
 
 _register("your stack", _stack_bp)  # the Media Hub's dashboard inside Atlas (reads the hub; no background work)
+
+
+def _power_bp():
+    from .power_api import bp
+    return bp
+
+
+_register("power", _power_bp)  # turning the download programs on and off, and closing atlas
 
 
 def _update_bp():

@@ -25,8 +25,8 @@ DEFAULTS = {
     "rtx_hdr": False,
     "stable_volume": True,
     "autoplay_next": True,
-    "fullscreen_on_play": True,
-    "mini_on_exit_fullscreen": True,  # leaving fullscreen mid-video: a corner player over the title's page  # playing a video makes the window fullscreen (back to a window when it ends)
+    "fullscreen_on_play": True,  # playing a video makes the window fullscreen (back to a window when it ends)
+    "mini_on_exit_fullscreen": True,  # leaving fullscreen mid-video: a corner player over the title's page
     "skip_intros": False,    # skip automatically (the Skip Intro button shows either way)
     "previews": True,
     "sub_lang": "eng",
@@ -100,6 +100,12 @@ DEFAULTS = {
     "update_channel": "stable",  # stable | beta (also offers pre-releases)
     "update_repo": "phonehseng/atlas",    # GitHub owner/repo the releases come from (not settable from the page)
     "update_skip": "",           # a version the user chose to skip ("Skip this version")
+    "power_mode": "always",      # always (atlas leaves the download programs alone) | auto (on when needed, off when idle)
+    "power_asked": False,        # the first-run question about that was answered
+    "power_keep": [],            # programs that stay on whatever happens, e.g. ["jellyfin"] for TVs and phones
+    "power_extra": [],           # optional programs that start together with downloads, e.g. ["lidarr"]
+    "power_idle_min": 10,        # minutes without anything to do before the programs close
+    "power_daily": True,         # look for new episodes once a day while atlas is open
     "local_api_token": "",       # encrypted: the local API's token for other programs on this PC (docs/local-api.md)
 }
 SECRET = ("token", "seerr_cookie", "ai_key", "gdrive_client_secret", "gdrive_token", "radarr_key", "sonarr_key",

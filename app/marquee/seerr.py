@@ -5,7 +5,7 @@ import os
 
 import requests
 
-from . import settings
+from . import power, settings
 
 IMG = "https://image.tmdb.org/t/p/"
 
@@ -33,6 +33,13 @@ class Seerr:
 
     def call(self, method, path, **kw):
         kw.setdefault("timeout", 20)
+        if method == "POST" and path == "/request" and power.POWER.serves("seerr", self.base):
+            # seerr passes a request on at once, so what downloads it has to be up first
+            if not power.POWER.need(power.GET, "request", wait=power.READY_WAIT):
+                raise power.Asleep("The download programs didn't start. Look at Downloads to see which one.")
+            power.POWER.hold(10 * 60)  # the search takes a while before a download shows up
+        elif power.POWER.asleep("seerr", self.base):
+            raise power.Asleep("Search for new titles is off right now")
         r = self.s.request(method, f"{self.base}/api/v1{path}", **kw)
         if r.status_code in (401, 403):
             raise PermissionError("Seerr sign-in expired")

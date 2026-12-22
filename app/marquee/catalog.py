@@ -436,7 +436,7 @@ class Catalog:
         print("jellyfin", "back online" if up else "unreachable: playing from the local catalog", flush=True)
         if up:
             self.kick(snapshot=True)
-        self._tell("connection", {"offline": not up, "since": self.app.jf.down_since})
+        self._tell("connection", {"offline": not up and not self.app.jf.resting, "since": self.app.jf.down_since})
 
     def _loop(self):
         last_snap = self.meta.get("snapshot_at") or 0
