@@ -1,0 +1,75 @@
+# atlas on a nas: finds, downloads and files movies and shows, for the jellyfin that is already there
+# a group of its own, so nothing else on the nas is touched by starting, stopping or removing it
+name: atlas
+
+# files belong to the person who set this up and to everyone who shares the media folder
+x-person: &person
+  PUID: ${PUID:?run setup.sh first}
+  PGID: ${PGID:?run setup.sh first}
+  UMASK: "002"
+  TZ: ${TZ:-America/New_York}
+
+# only the nas itself can open these pages until each has a login. then LISTEN can be its address at home
+services:
+  vpn:
+    image: qmcgaw/gluetun:latest
+    container_name: atlas-vpn
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    # which vpn and its login, written by login.sh and never part of this folder's history
+    env_file: [{ path: vpn.env, required: false }]
+    environment:
+      TZ: ${TZ:-America/New_York}
+      # searches go through the vpn by way of this, everything else on the nas keeps its own connection
+      HTTPPROXY: "on"
+    ports: ["${LISTEN:-127.0.0.1}:8085:8085"]
+    volumes: ["./data/vpn:/gluetun"]
+    restart: unless-stopped
+    profiles: [downloads]
+
+  # has no network but the vpn's, so without the vpn it can't reach anything
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: atlas-qbittorrent
+    network_mode: service:vpn
+    depends_on: { vpn: { condition: service_healthy, restart: true } }
+    environment: { <<: *person, WEBUI_PORT: "8085" }
+    volumes: ["./data/qbittorrent:/config", "${MEDIA:?run setup.sh first}:/data/media"]
+    restart: unless-stopped
+    profiles: [downloads]
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: atlas-prowlarr
+    environment: *person
+    ports: ["${LISTEN:-127.0.0.1}:9696:9696"]
+    volumes: ["./data/prowlarr:/config"]
+    restart: unless-stopped
+
+  # downloads and library are one mount, so a finished file is moved in place instead of copied
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: atlas-radarr
+    environment: *person
+    ports: ["${LISTEN:-127.0.0.1}:7878:7878"]
+    volumes: ["./data/radarr:/config", "${MEDIA}:/data/media"]
+    restart: unless-stopped
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: atlas-sonarr
+    environment: *person
+    ports: ["${LISTEN:-127.0.0.1}:8989:8989"]
+    volumes: ["./data/sonarr:/config", "${MEDIA}:/data/media"]
+    restart: unless-stopped
+
+  # the page where anyone at home can ask for something
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: atlas-seerr
+    init: true
+    user: "${PUID}:${PGID}"
+    environment: { TZ: "${TZ:-America/New_York}" }
+    ports: ["${LISTEN:-127.0.0.1}:5055:5055"]
+    volumes: ["./data/seerr:/app/config"]
+    restart: unless-stopped

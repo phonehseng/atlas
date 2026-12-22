@@ -1,3 +1,6 @@
 app/vendor/rnnoise/*.rnnn binary
 *.png binary
 *.ico binary
+# linux refuses scripts with windows line endings
+nas/*.sh text eol=lf
+nas/*.yaml text eol=lf

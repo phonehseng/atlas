@@ -1,0 +1,24 @@
+#!/bin/bash
+# gets a nas ready for atlas and starts everything that doesn't need the vpn. safe to run again
+#
+#   ./setup.sh /mnt/data/media     the folder with Movies and TVShows in it
+set -euo pipefail
+cd "$(dirname "$0")"
+media=${1:?"which folder has the movies and shows in it?"}
+[ -d "$media" ] || { echo "there is no folder $media"; exit 1; }
+
+# made beforehand, because docker would make them as root
+mkdir -p data/{vpn,qbittorrent,prowlarr,radarr,sonarr,seerr}
+# hidden, so media servers don't list what isn't finished
+mkdir -p "$media/.atlas-downloads"
+
+if [ ! -f .env ]; then
+    cat > .env <<END
+PUID=$(id -u)
+PGID=$(stat -c %g "$media")
+TZ=$(timedatectl show -p Timezone --value)
+MEDIA=$media
+LISTEN=127.0.0.1
+END
+fi
+docker compose up -d --quiet-pull
