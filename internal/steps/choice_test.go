@@ -268,3 +268,24 @@ func TestMigrateMarquee(t *testing.T) {
 		t.Error(marqueeShortcutName(st), legacyShortcutName(st))
 	}
 }
+
+// opened from atlas, the wizard starts with what atlas downloads with and doesn't install an atlas again
+func TestOpenedByAtlas(t *testing.T) {
+	ForAtlas = true
+	defer func() { ForAtlas = false }()
+	picked := map[string]bool{}
+	for _, id := range CurrentParts(&core.Stack{OS: "windows"}) {
+		picked[id] = true
+	}
+	for _, id := range []string{"download", "prowlarr", "sonarr", "radarr"} {
+		if !picked[id] {
+			t.Errorf("%s is not selected", id)
+		}
+	}
+	for _, id := range []string{"marquee", "seerr", "lidarr"} {
+		if picked[id] {
+			t.Errorf("%s is selected", id)
+		}
+	}
+	t.Log(picked)
+}

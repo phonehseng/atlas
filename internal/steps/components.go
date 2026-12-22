@@ -2,6 +2,7 @@ package steps
 
 import (
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -276,6 +277,10 @@ func CurrentParts(st *core.Stack) []string {
 		preset = "minimal"
 	}
 	parts := Preset(preset, goos)
+	if ForAtlas {
+		// atlas asks sonarr and radarr itself, so it has no use for a separate app for requests
+		parts = slices.DeleteFunc(parts, func(id string) bool { return id == "seerr" })
+	}
 	if st != nil {
 		for _, c := range ComponentsFor(goos) {
 			for _, s := range c.Steps {
