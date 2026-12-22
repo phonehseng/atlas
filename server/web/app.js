@@ -258,10 +258,11 @@ function signOut() {
 async function go() {
   page += 1;
   clearTimeout(timer);
-  closePlayer();
+  const number = page;
+  await closePlayer();
+  if (number !== page) return;
   if (!kept.get("token")) return door();
   top_.hidden = false;
-  const number = page;
   const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);
   if (where !== "search") search.value = "";

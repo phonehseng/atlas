@@ -28,9 +28,11 @@ function loadHls() {
   return new Promise((done, failed) => document.head.append(Object.assign(document.createElement("script"), { src: "/hls.js", onload: done, onerror: failed })));
 }
 
-function closePlayer() {
-  playing?.close();
+/** done once jellyfin knows where it was stopped, so the next page shows it. a jellyfin that is gone isn't waited for */
+async function closePlayer() {
+  const last = playing;
   playing = null;
+  if (last) await Promise.race([last.close(), new Promise((done) => setTimeout(done, 1500))]);
 }
 
 async function openPlayer(id) {
@@ -209,7 +211,7 @@ class Player {
     const path = "/Sessions/Playing" + (what && "/" + what);
     if (leaving) {
       fetch(jellyfin + path, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", Authorization: `MediaBrowser Token="${kept.get("token")}"` }, body: JSON.stringify(body) });
-    } else jelly(path, body).catch(() => {});
+    } else return jelly(path, body).catch(() => {});
   }
 
   seek(to) { this.video.currentTime = Math.min(Math.max(to, 0), this.length - 1); this.tick(); }
@@ -241,7 +243,7 @@ class Player {
 
   close() {
     this.closed = true;
-    this.report("Stopped");
+    const told = this.report("Stopped");
     clearInterval(this.reporter);
     clearTimeout(this.resting);
     removeEventListener("keydown", this.keys);
@@ -251,5 +253,6 @@ class Player {
     this.video.load();
     if (document.fullscreenElement) document.exitFullscreen();
     this.box.remove();
+    return told;
   }
 }

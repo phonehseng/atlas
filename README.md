@@ -44,6 +44,21 @@ Only download what you are allowed to.
 | N | next episode |
 | F, P | full screen, small window |
 
+### On a NAS
+
+Atlas can run on a Linux machine with Docker, next to a Jellyfin that is there already. It finds, downloads and files
+things without a PC, and serves a page to watch and ask for them on. People sign in with their Jellyfin account.
+
+```
+git clone https://github.com/phonehseng/atlas && cd atlas/nas
+./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
+./login.sh                     # the VPN login, for now only NordVPN's
+./connect.py
+```
+
+Then open `http://the-nas:8700`. `docker exec atlas /atlas-server status` says in a terminal what is going on. TVs use
+the Jellyfin app. The download programs only answer on the NAS itself, and qBittorrent has no network but the VPN's.
+
 ### VPN
 
 Open **Settings**, then **VPN**, and choose yours. NordVPN only needs the service credentials from your Nord Account. For
