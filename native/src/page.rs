@@ -119,6 +119,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         }
         View::Title(title) => watch(app, canvas, area, title),
         View::Sources => sources(app, canvas, area),
+        View::Space => space(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
     let age = app.shown_since.elapsed().as_secs_f32();
@@ -287,7 +288,52 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         }
     }
     quiet_button(app, canvas, left - 16.0, y - 8.0, "Where downloads come from", Do::Go(View::Sources));
+    quiet_button(app, canvas, left + 210.0, y - 8.0, "Save space", Do::Go(View::Space));
     y + 34.0 + app.scroll + EDGE
+}
+
+/// one switch, what it does, and what it did so far
+fn space(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let on = app.settings.flag("save_space", false);
+    let mut y = TOP + 8.0;
+    canvas.text("Save space", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    y += 42.0;
+    let wide = usable.min(640.0);
+    let words = "Atlas can make films and episodes you have already watched smaller. They keep their size on screen, sound and subtitles, \
+                 and only change when the picture still looks the same.\n\nIt works while Atlas is open and nothing is playing. The originals go to the \
+                 Recycle Bin, so you get the space once you empty it.";
+    canvas.text(words, Rect::new(left, y, wide, 200.0), font(15).wrap(), 0xdcdce2);
+    y += canvas.measure(words, font(15).wrap(), wide).1 + 22.0;
+    if on {
+        quiet_button(app, canvas, left - 16.0, y, "Turn off", Do::SaveSpace(false));
+    } else {
+        button(app, canvas, left, y, DONE, "Turn on", Do::SaveSpace(true));
+    }
+    y += 62.0;
+    let state = app.space.clone();
+    let now = match &state.current {
+        _ if !state.trouble.is_empty() => state.trouble.clone(),
+        _ if !on => String::new(),
+        _ if state.preparing => "Getting ready\u{2026}".into(),
+        Some((name, _)) => format!("Making {name} smaller"),
+        None => "On. There is nothing to do right now.".into(),
+    };
+    canvas.text(&now, Rect::new(left, y, usable, 22.0), font(15).bold(), if state.trouble.is_empty() { TEXT } else { ALERT });
+    y += 32.0;
+    if let Some((_, share)) = state.current.filter(|_| on) {
+        let line = Rect::new(left, y, usable.min(420.0), 4.0);
+        canvas.round(line, 2.0, RAISED);
+        canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
+        y += 22.0;
+    }
+    if state.done > 0 {
+        let gigabytes = state.saved as f64 / (1u64 << 30) as f64;
+        let much = if gigabytes >= 10.0 { format!("{gigabytes:.0} GB") } else if gigabytes >= 0.1 { format!("{gigabytes:.1} GB") } else { format!("{} MB", state.saved >> 20) };
+        let videos = if state.done == 1 { "1 video".to_string() } else { format!("{} videos", state.done) };
+        canvas.text(&format!("{much} saved so far, from {videos}"), Rect::new(left, y, usable, 22.0), font(15), SOFT);
+    }
+    0.0
 }
 
 /// the sites downloads come from: a tick for the ones that are on, a click to change that

@@ -10,6 +10,7 @@ use crate::page;
 use crate::player::{Mode, Player, Then};
 use crate::settings::Settings;
 use crate::sources::Source;
+use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -58,6 +59,8 @@ pub enum View {
     Title(usize),
     /// where downloads come from
     Sources,
+    /// saving space, on or off
+    Space,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +77,7 @@ pub enum Do {
     /// download a title; for a show, all of it or only the first season
     Get(usize, bool),
     Cancel(usize),
+    SaveSpace(bool),
     WithoutVpn,
     AddSource(String),
     RemoveSource(i64),
@@ -93,6 +97,7 @@ pub enum Note {
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
     Closed,
+    Space(space::State),
     /// the sites, and a sentence when something is to be said
     Sources(Vec<Source>, String),
     /// an episode's id and where its credits are
@@ -159,6 +164,8 @@ pub struct App {
     asks: Sender<Ask>,
     orders: Sender<Order>,
     pub getting: Vec<Wanted>,
+    saver: Saver,
+    pub space: space::State,
     pub sources: Vec<Source>,
     /// waiting for the list of sources to change
     pub asking: bool,
@@ -211,7 +218,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -227,6 +234,8 @@ impl App {
             asks,
             orders,
             getting: Vec::new(),
+            saver,
+            space: space::State::default(),
             sources: Vec::new(),
             asking: false,
             asked: false,
@@ -294,6 +303,10 @@ impl App {
             Do::Cancel(title) => {
                 let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
             }
+            Do::SaveSpace(on) => {
+                self.settings.set("save_space", on.into());
+                self.save_space(true);
+            }
             Do::WithoutVpn => {
                 self.settings.set("use_vpn", false.into());
                 let _ = self.orders.send(Order::WithoutVpn);
@@ -314,6 +327,21 @@ impl App {
         self.notice.clear();
         self.dirty = true;
         let _ = self.orders.send(Order::Sources(change));
+    }
+
+    /// hands over what was watched, when this is on; `changed`: it was just turned on or off
+    fn save_space(&self, changed: bool) {
+        let on = self.settings.flag("save_space", false);
+        if !on && !changed {
+            return;
+        }
+        let watched = self.library.items.iter().enumerate().filter(|(_, item)| !item.missing && !item.path.is_empty() && item.kind != Kind::Series);
+        let watched = watched.filter_map(|(index, item)| {
+            let seen = self.library.watched(index);
+            let name = if item.kind == Kind::Episode { format!("{}, season {} episode {}", item.series_name, item.season, item.episode) } else { item.name.clone() };
+            seen.played.then(|| Candidate { path: item.path.clone().into(), name, last_played: seen.last_played })
+        });
+        self.saver.set(on.then(|| watched.collect()));
     }
 
     /// how far a title is on its way here
@@ -574,6 +602,10 @@ impl App {
                     self.getting = list;
                     self.dirty = true;
                 }
+                Note::Space(state) => {
+                    self.space = state;
+                    self.dirty = true;
+                }
                 Note::Sources(list, words) => {
                     self.asking = false;
                     if !list.is_empty() {
@@ -626,6 +658,7 @@ impl App {
         self.library = library;
         self.taste = Taste::of(&self.library);
         self.loaded = true;
+        self.save_space(false);
         if !self.asked {
             self.asked = true;
             let _ = self.asks.send(Ask::Suggest(self.taste.favourites(3)));
@@ -1141,6 +1174,7 @@ impl App {
 
     /// brings everything up to date; true while something still moves
     pub fn tick(&mut self) -> bool {
+        self.saver.playing.store(self.player.is_some(), std::sync::atomic::Ordering::Relaxed);
         if !self.is_film()
             && let Some(library) = self.next_library.take()
         {
