@@ -1,7 +1,8 @@
 //! the few libmpv calls atlas needs, loaded when the first video plays so a browsing window stays small
 use libloading::{Library, Symbol};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::sync::Arc;
+use crate::upscale::{Upscaler, WATCHED};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -28,6 +29,9 @@ struct Api {
     wait_event: unsafe extern "C" fn(Handle, f64) -> *mut RawEvent,
     free: unsafe extern "C" fn(*mut c_void),
     destroy: unsafe extern "C" fn(Handle),
+    wake: unsafe extern "C" fn(Handle),
+    /// a video that is about to start: is it a film rather than a clip, and is it anime?
+    next: Mutex<Option<(bool, bool)>>,
 }
 
 // libmpv's client api may be called from any thread
@@ -56,6 +60,7 @@ struct RawEndFile {
 }
 
 // numbers from mpv's client.h
+const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
 const FORMAT_DOUBLE: c_int = 5;
 const EVENT_SHUTDOWN: c_int = 1;
@@ -68,6 +73,8 @@ const POSITION: u64 = 1;
 const DURATION: u64 = 2;
 const PAUSED: u64 = 3;
 const END: u64 = 4;
+/// the upscaler's properties are numbered from here
+const UPSCALER: u64 = 100;
 
 /// how often the position is passed on; every frame would wake the window for nothing
 const REPORT_EVERY: Duration = Duration::from_millis(250);
@@ -105,6 +112,8 @@ impl Mpv {
                 wait_event: *symbol(&dll, "mpv_wait_event")?,
                 free: *symbol(&dll, "mpv_free")?,
                 destroy: *symbol(&dll, "mpv_terminate_destroy")?,
+                wake: *symbol(&dll, "mpv_wakeup")?,
+                next: Mutex::new(None),
                 _dll: dll,
             }
         };
@@ -117,9 +126,18 @@ impl Mpv {
         ] {
             unsafe { (api.observe)(api.handle, id, text(name).as_ptr(), format) };
         }
+        for (n, name) in WATCHED.iter().enumerate() {
+            unsafe { (api.observe)(api.handle, UPSCALER + n as u64, text(name).as_ptr(), FORMAT_STRING) };
+        }
         let listener = api.clone();
         std::thread::spawn(move || listen(&listener, on_event));
         Ok(Self { api })
+    }
+
+    /// tells the upscaler what kind of video comes next
+    pub fn begin(&self, film: bool, anime: bool) {
+        *self.api.next.lock().unwrap() = Some((film, anime));
+        unsafe { (self.api.wake)(self.api.handle) };
     }
 
     pub fn command(&self, words: &[&str]) {
@@ -130,7 +148,7 @@ impl Mpv {
     }
 
     pub fn set(&self, name: &str, value: &str) {
-        unsafe { (self.api.set_property)(self.api.handle, text(name).as_ptr(), text(value).as_ptr()) };
+        self.api.set(name, value);
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -146,6 +164,12 @@ impl Mpv {
     }
 }
 
+impl Api {
+    fn set(&self, name: &str, value: &str) -> bool {
+        unsafe { (self.set_property)(self.handle, text(name).as_ptr(), text(value).as_ptr()) >= 0 }
+    }
+}
+
 impl Drop for Mpv {
     fn drop(&mut self) {
         // the listener sees the shutdown and frees the player on its own thread: mpv closes its window by
@@ -157,8 +181,18 @@ impl Drop for Mpv {
 fn listen(api: &Api, on_event: impl Fn(Event)) {
     let mut position = 0.0;
     let mut reported = Instant::now() - REPORT_EVERY;
+    // it lives on this thread, so looking at frames and changing filters never holds up the window
+    let mut upscaler = Upscaler::new();
     loop {
-        let event = unsafe { &*(api.wait_event)(api.handle, -1.0) };
+        if let Some((film, anime)) = api.next.lock().unwrap().take() {
+            upscaler.begin(film, anime);
+        }
+        for (name, value) in upscaler.orders() {
+            if !api.set(name, &value) {
+                crate::log::write(&format!("mpv refused {name}={value}"));
+            }
+        }
+        let event = unsafe { &*(api.wait_event)(api.handle, upscaler.wait().unwrap_or(-1.0)) };
         match event.id {
             EVENT_SHUTDOWN => break,
             EVENT_PLAYBACK_RESTART => {
@@ -172,6 +206,14 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
             }
             EVENT_PROPERTY => {
                 let property = unsafe { &*(event.data as *const RawProperty) };
+                if event.reply >= UPSCALER {
+                    let value = match property.format {
+                        FORMAT_STRING => unsafe { CStr::from_ptr(*(property.data as *const *const c_char)) }.to_string_lossy(),
+                        _ => "".into(),
+                    };
+                    upscaler.learn((event.reply - UPSCALER) as usize, &value);
+                    continue;
+                }
                 match (event.reply, property.format) {
                     (POSITION, FORMAT_DOUBLE) => {
                         position = unsafe { *(property.data as *const f64) };
@@ -189,6 +231,7 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
             _ => {}
         }
     }
+    upscaler.report();
     unsafe { (api.destroy)(api.handle) };
 }
 

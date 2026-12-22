@@ -10,8 +10,11 @@ use crate::taste::Taste;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -32,6 +35,10 @@ const PEEK_DELAY: u32 = 450;
 const CLIP_DELAY: u32 = 600;
 const CONTROLS_STAY: Duration = Duration::from_millis(2500);
 const SLIDE: f32 = 0.28;
+/// the small window, in drawing units: its first width, how small it may get, and how near an edge pulls it larger
+const MINI: f32 = 460.0;
+const MINI_LEAST: f32 = 240.0;
+const MINI_EDGE: f32 = 14.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
@@ -85,6 +92,15 @@ pub struct Peek {
     pub since: Instant,
 }
 
+/// a hand on the small window: moving it, or pulling one of its corners
+struct Grip {
+    mouse: (i32, i32),
+    window: RECT,
+    /// the corner being pulled: left or right, top or bottom
+    corner: Option<(bool, bool)>,
+    moved: bool,
+}
+
 struct Slide {
     from: Rect,
     since: Instant,
@@ -126,6 +142,10 @@ pub struct App {
     /// something drawn is still fading or sliding
     pub moving: bool,
     pub full: bool,
+    /// a small window with only the picture, above everything else, for watching while doing something else
+    pub mini: bool,
+    was_full: bool,
+    grip: Option<Grip>,
     windowed: WINDOWPLACEMENT,
     video: Rect,
     slide: Option<Slide>,
@@ -175,6 +195,9 @@ impl App {
             dirty: true,
             moving: false,
             full: false,
+            mini: false,
+            was_full: false,
+            grip: None,
             windowed: WINDOWPLACEMENT::default(),
             video: Rect::default(),
             slide: None,
@@ -352,7 +375,7 @@ impl App {
         }
         let first = self.player.as_ref().is_none_or(|p| p.mode == Mode::Clip);
         self.run(index, Mode::Film, from_start);
-        if first && self.player.is_some() && self.settings.flag("fullscreen_on_play", true) {
+        if first && !self.mini && self.player.is_some() && self.settings.flag("fullscreen_on_play", true) {
             self.set_full(true);
         }
         self.place_video();
@@ -454,7 +477,9 @@ impl App {
     }
 
     fn finish(&mut self, notice: &str) {
+        self.was_full = false;
         self.stop();
+        self.set_mini(false);
         self.set_full(false);
         self.notice = notice.into();
         self.dirty = true;
@@ -468,7 +493,7 @@ impl App {
             return None;
         }
         let area = self.canvas().area();
-        let big = self.full && !player.in_credits;
+        let big = self.mini || self.full && !player.in_credits;
         if let Some(peek) = &self.peek {
             return (peek.since.elapsed().as_secs_f32() >= page::GROW).then(|| page::card_picture(peek.card));
         }
@@ -485,7 +510,7 @@ impl App {
         };
         if target != self.video {
             // only the credits slide; going full screen or resizing the window is instant
-            let slides = self.full && self.video.w > 0.0;
+            let slides = self.full && !self.mini && self.video.w > 0.0;
             self.slide = slides.then(|| Slide { from: self.current_place(), since: Instant::now() });
             self.video = target;
         }
@@ -507,7 +532,7 @@ impl App {
         // a clip lets the mouse through to the page behind it
         let _ = unsafe { EnableWindow(self.host, self.is_film()) };
         set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
-        let over = self.full && self.player.as_ref().is_some_and(|p| !p.in_credits);
+        let over = self.mini || self.full && self.player.as_ref().is_some_and(|p| !p.in_credits);
         let shown = self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
         if shown {
             let y = if over { place.bottom() - page::BAR } else { place.bottom() };
@@ -543,6 +568,128 @@ impl App {
         self.video = Rect::default(); // so the picture jumps there instead of sliding
         self.dirty = true;
         self.place_video();
+    }
+
+    // ---------------------------------------------------------------- the small window
+    /// minimizing while something plays keeps it in view; true when that happened
+    pub fn minimize(&mut self) -> bool {
+        let playing = self.player.as_ref().is_some_and(|p| p.mode == Mode::Film && !p.paused);
+        if self.mini || !playing {
+            if self.is_film() && !self.player.as_ref().is_some_and(|p| p.paused) {
+                self.toggle_pause(); // nobody sees it now
+            }
+            return false;
+        }
+        self.set_mini(true);
+        true
+    }
+
+    pub fn set_mini(&mut self, mini: bool) {
+        if mini == self.mini || (mini && !self.is_film()) {
+            return;
+        }
+        let round = if mini { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
+        if mini {
+            self.was_full = self.full;
+            self.set_full(false);
+        }
+        self.mini = mini;
+        unsafe {
+            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
+            let frame = (WS_OVERLAPPEDWINDOW.0 | WS_MAXIMIZE.0) as isize;
+            let _ = DwmSetWindowAttribute(self.window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
+            if mini {
+                self.windowed.length = size_of::<WINDOWPLACEMENT>() as u32;
+                let _ = GetWindowPlacement(self.window, &mut self.windowed);
+                let place = self.mini_place();
+                SetWindowLongPtrW(self.window, GWL_STYLE, style & !frame | WS_POPUP.0 as isize);
+                let (w, h) = (place.right - place.left, place.bottom - place.top);
+                let _ = SetWindowPos(self.window, Some(HWND_TOPMOST), place.left, place.top, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            } else {
+                let mut place = RECT::default();
+                let _ = GetWindowRect(self.window, &mut place);
+                self.settings.set("pip_bounds", vec![place.left, place.top, place.right - place.left, place.bottom - place.top].into());
+                SetWindowLongPtrW(self.window, GWL_STYLE, style & !(WS_POPUP.0 as isize) | WS_OVERLAPPEDWINDOW.0 as isize);
+                let _ = SetWindowPlacement(self.window, &self.windowed);
+                let _ = SetWindowPos(self.window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+            }
+        }
+        self.video = Rect::default();
+        self.dirty = true;
+        self.place_video();
+        self.show_controls();
+        if !mini && self.was_full && self.is_film() {
+            self.set_full(true);
+        }
+    }
+
+    /// where the small window was last time, or the bottom right corner of the screen
+    fn mini_place(&self) -> RECT {
+        let last: Vec<i32> = self.settings.list("pip_bounds").iter().filter_map(|n| n.as_i64()).map(|n| n as i32).collect();
+        if let [x, y, w, h] = last[..] {
+            let place = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            // that screen may be gone by now
+            if w > 0 && h > 0 && !unsafe { MonitorFromRect(&place, MONITOR_DEFAULTTONULL) }.is_invalid() {
+                return place;
+            }
+        }
+        let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST), &mut screen) };
+        let px = |units: f32| (units * self.canvas().scale) as i32;
+        let (right, bottom) = (screen.rcWork.right - px(20.0), screen.rcWork.bottom - px(20.0));
+        RECT { left: right - px(MINI), top: bottom - px(MINI * 9.0 / 16.0), right, bottom }
+    }
+
+    pub fn grab(&mut self, x: i32, y: i32) {
+        let (mut mouse, mut window) = (POINT { x, y }, RECT::default());
+        unsafe {
+            let _ = ClientToScreen(self.host, &mut mouse);
+            let _ = GetWindowRect(self.window, &mut window);
+            SetCapture(self.host);
+        }
+        self.grip = Some(Grip { mouse: (mouse.x, mouse.y), window, corner: self.corner(x, y), moved: false });
+    }
+
+    /// the corner of the small window nearest to the mouse, when the mouse is at an edge
+    pub fn corner(&self, x: i32, y: i32) -> Option<(bool, bool)> {
+        let ((x, y), area) = (self.units(x, y), self.canvas().area());
+        let edge = x < MINI_EDGE || y < MINI_EDGE || x > area.0 - MINI_EDGE || y > area.1 - MINI_EDGE;
+        (self.mini && edge).then_some((x > area.0 / 2.0, y > area.1 / 2.0))
+    }
+
+    fn pull(&mut self, x: i32, y: i32) {
+        let mut mouse = POINT { x, y };
+        let _ = unsafe { ClientToScreen(self.host, &mut mouse) };
+        let least = (MINI_LEAST * self.canvas().scale) as i32;
+        let Some(grip) = &mut self.grip else { return };
+        let (dx, dy) = (mouse.x - grip.mouse.0, mouse.y - grip.mouse.1);
+        if !grip.moved && dx.abs() + dy.abs() < 5 {
+            return; // an unsteady click
+        }
+        grip.moved = true;
+        let old = grip.window;
+        let (w, h) = (old.right - old.left, old.bottom - old.top);
+        let (left, top, w, h) = match grip.corner {
+            None => (old.left + dx, old.top + dy, w, h),
+            Some((right, bottom)) => {
+                // the shape stays; the opposite corner stays where it is
+                let wide = (if right { w + dx } else { w - dx }).max(least);
+                let high = wide * h / w.max(1);
+                (if right { old.left } else { old.right - wide }, if bottom { old.top } else { old.bottom - high }, wide, high)
+            }
+        };
+        let _ = unsafe { SetWindowPos(self.window, None, left, top, w, h, SWP_NOACTIVATE | SWP_NOZORDER) };
+        self.video = Rect::default();
+        self.dirty = true;
+        self.place_video();
+    }
+
+    /// a click that didn't move the small window makes it large again
+    pub fn let_go(&mut self) {
+        let _ = unsafe { ReleaseCapture() };
+        if self.grip.take().is_some_and(|grip| !grip.moved) {
+            self.set_mini(false);
+        }
     }
 
     /// the size of the window changed
@@ -602,6 +749,9 @@ impl App {
 
     /// over the picture; windows also reports a move when only the picture moved, which isn't a hand on the mouse
     pub fn mouse_over_video(&mut self, x: i32, y: i32) {
+        if self.grip.is_some() {
+            return self.pull(x, y);
+        }
         if (x, y) != self.last_mouse {
             self.last_mouse = (x, y);
             self.show_controls();
@@ -619,21 +769,24 @@ impl App {
         }
     }
 
-    pub fn click_host(&mut self) {
+    pub fn click_host(&mut self, x: i32, y: i32) {
+        if self.mini {
+            return self.grab(x, y);
+        }
         self.click_video();
         self.dirty = true;
     }
 
     pub fn double_click_host(&mut self) {
         // the first click of the two paused it
-        if self.is_film() {
+        if self.is_film() && !self.mini {
             self.click_video();
             self.set_full(!self.full);
         }
     }
 
     pub fn wheel(&mut self, notches: f32) {
-        if self.full && self.player.as_ref().is_some_and(|p| !p.in_credits) {
+        if self.mini || self.full && self.player.as_ref().is_some_and(|p| !p.in_credits) {
             return self.change_volume(notches as f64 * 5.0);
         }
         self.close_peek();
@@ -644,10 +797,15 @@ impl App {
     pub fn press_bar(&mut self, x: i32, y: i32) {
         let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
         let (x, y) = self.units(x, y);
-        let places = page::bar_places(area);
+        let places = page::bar_places(area, self.mini);
         self.show_controls();
         if places.play.holds(x, y) {
             self.toggle_pause();
+        } else if places.close.holds(x, y) {
+            self.finish("");
+            let _ = unsafe { ShowWindow(self.window, SW_MINIMIZE) };
+        } else if places.mini.holds(x, y) {
+            self.set_mini(!self.mini);
         } else if places.full.holds(x, y) {
             self.set_full(!self.full);
         } else if places.tracks.holds(x, y) {
@@ -675,7 +833,7 @@ impl App {
     pub fn move_on_bar(&mut self, x: i32, y: i32) {
         let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
         if self.dragging.is_some() {
-            self.drag_bar(self.units(x, y).0, page::bar_places(area).line);
+            self.drag_bar(self.units(x, y).0, page::bar_places(area, self.mini).line);
         }
         self.show_controls();
     }
@@ -722,6 +880,8 @@ impl App {
             app.show_controls();
         };
         match key {
+            VK_ESCAPE if self.mini => self.set_mini(false),
+            VK_P if film => self.set_mini(!self.mini),
             VK_ESCAPE if self.full => self.set_full(false),
             VK_ESCAPE | VK_BROWSER_BACK => self.go_back(),
             VK_BACK if self.view == View::Search && !self.query.is_empty() => {
@@ -739,13 +899,13 @@ impl App {
             VK_RIGHT if film => seek(self, 10.0),
             VK_UP if film => self.change_volume(5.0),
             VK_DOWN if film => self.change_volume(-5.0),
-            VK_F if film => self.set_full(!self.full),
+            VK_F if film && !self.mini => self.set_full(!self.full),
             VK_N if film => {
                 if let Some(next) = self.library.after(self.current) {
                     self.play(next, false);
                 }
             }
-            VK_F11 => self.set_full(!self.full),
+            VK_F11 if !self.mini => self.set_full(!self.full),
             VK_UP => self.wheel(1.0),
             VK_DOWN => self.wheel(-1.0),
             VK_PRIOR => self.wheel(5.0),

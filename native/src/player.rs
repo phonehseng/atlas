@@ -66,6 +66,10 @@ impl Player {
             ("input-cursor", "no".into()),
             ("cursor-autohide", "no".into()),
             ("hr-seek", "yes".into()),
+            // frames follow the screen's own rhythm; anything else shows as small stutters
+            ("tscale", "oversample".into()),
+            // other programs working hard shouldn't make the picture stutter
+            ("priority", "abovenormal".into()),
             ("sub-auto", "fuzzy".into()),
             ("slang", if language.is_empty() { "eng,en".into() } else { format!("{language},eng,en") }),
             ("subs-with-matching-audio", "forced".into()),
@@ -109,6 +113,8 @@ impl Player {
         self.in_credits = false;
         self.leave_big = false;
         self.saved = Instant::now();
+        let anime = title.anime || library.find(&title.series_id).is_some_and(|show| library.items[show].anime);
+        self.mpv.begin(mode == Mode::Film, anime);
         self.mpv.set("mute", if mode == Mode::Clip { "yes" } else { "no" });
         self.mpv.set("sub-visibility", if mode == Mode::Clip { "no" } else { "yes" });
         if same_file {

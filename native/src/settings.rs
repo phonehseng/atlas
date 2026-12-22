@@ -32,6 +32,10 @@ impl Settings {
         self.values.get(key).and_then(Value::as_f64).unwrap_or(default)
     }
 
+    pub fn list(&self, key: &str) -> Vec<Value> {
+        self.values.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
     pub fn secret(&self, key: &str) -> String {
         decode_base64(&self.text(key)).and_then(|sealed| unprotect(&sealed)).unwrap_or_default()
     }

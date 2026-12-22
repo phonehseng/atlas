@@ -40,6 +40,9 @@ const TRACKS: &str = "\u{ed1e}";
 const FULL: &str = "\u{e740}";
 const SMALL: &str = "\u{e73f}";
 const DONE: &str = "\u{e73e}";
+const MINI: &str = "\u{ee49}";
+const LARGER: &str = "\u{ee47}";
+const CLOSE: &str = "\u{e711}";
 
 pub const TABS: [(&str, View); 4] = [
     ("Home", View::Home),
@@ -90,6 +93,9 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
     let area = canvas.area();
     app.zones.clear();
     canvas.clear(BACK);
+    if app.mini {
+        return; // the picture covers everything
+    }
     let height = match app.view.clone() {
         View::Home => home(app, canvas, area),
         View::Shelf(shelf) => {
@@ -525,21 +531,30 @@ pub struct BarPlaces {
     pub volume: Rect,
     pub tracks: Rect,
     pub full: Rect,
+    pub mini: Rect,
+    pub close: Rect,
 }
 
-pub fn bar_places(area: (f32, f32)) -> BarPlaces {
+/// in the small window only the few that fit: play, the line, back to large, and close
+pub fn bar_places(area: (f32, f32), small: bool) -> BarPlaces {
     let (w, h) = area;
+    let none = Rect::new(-1.0, 0.0, 0.0, 0.0);
     let full = Rect::new(w - 50.0, 0.0, 50.0, h);
-    let tracks = Rect::new(full.x - 44.0, 0.0, 44.0, h);
+    let play = Rect::new(0.0, 0.0, 54.0, h);
+    let mini = Rect::new(full.x - 44.0, 0.0, 44.0, h);
+    if small {
+        return BarPlaces { play, line: Rect::new(60.0, 0.0, mini.x - 80.0, h), volume: none, tracks: none, full: none, mini, close: full };
+    }
+    let tracks = Rect::new(mini.x - 44.0, 0.0, 44.0, h);
     let volume = Rect::new(tracks.x - 88.0, 0.0, 76.0, h);
-    BarPlaces { play: Rect::new(0.0, 0.0, 54.0, h), line: Rect::new(64.0, 0.0, volume.x - 64.0 - 170.0, h), volume, tracks, full }
+    BarPlaces { play, line: Rect::new(64.0, 0.0, volume.x - 64.0 - 170.0, h), volume, tracks, full, mini, close: none }
 }
 
 pub fn draw_bar(app: &App, canvas: &mut Canvas) {
     let Some(player) = &app.player else { return };
     let area = canvas.area();
     let middle = area.1 / 2.0;
-    let places = bar_places(area);
+    let places = bar_places(area, app.mini);
     canvas.clear(BACK);
     let sign = |canvas: &mut Canvas, x: f32, text: &str, size: u16, rgb: u32| {
         let half = size as f32 / 2.0;
@@ -551,6 +566,10 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
     canvas.round(Rect::new(line.x, middle - 2.0, line.w, 4.0), 2.0, 0x3a3a42);
     canvas.round(Rect::new(line.x, middle - 2.0, (line.w * share).max(4.0), 4.0), 2.0, ACCENT);
     canvas.round(Rect::new(line.x + line.w * share - 7.0, middle - 7.0, 14.0, 14.0), 7.0, TEXT);
+    sign(canvas, places.mini.x + 13.0, if app.mini { LARGER } else { MINI }, 18, TEXT);
+    if app.mini {
+        return sign(canvas, places.close.x + 15.0, CLOSE, 16, TEXT);
+    }
     let time = format!("{} / {}", clock(player.duration * share as f64), clock(player.duration));
     canvas.text(&time, Rect::new(line.right() + 18.0, middle - 9.0, 120.0, 20.0), font(13), SOFT);
     let volume = places.volume;

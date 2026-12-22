@@ -12,15 +12,16 @@ mod page;
 mod player;
 mod settings;
 mod taste;
+mod upscale;
 
 use app::{App, Note, Post, WM_NOTE, WM_TRACKS};
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetStockObject, ValidateRect};
+use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetStockObject, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -110,7 +111,10 @@ fn main() -> Result<()> {
             if message.message == WM_QUIT {
                 log::write("closed");
                 // everything is saved by now; taking the graphics apart piece by piece would only take time
-                std::process::exit(0);
+                // (and the graphics driver has been seen to change the exit code on the way out)
+                unsafe {
+                    let _ = TerminateProcess(GetCurrentProcess(), 0);
+                }
             }
             unsafe {
                 let _ = TranslateMessage(&message);
@@ -179,7 +183,9 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         // once the app paints by itself, erasing first would flicker
         WM_ERASEBKGND if with_app(|_| ()).is_some() => return LRESULT(1),
         WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => with_app(App::resized),
-        WM_GETMINMAXINFO => {
+        // minimizing something that plays makes it small instead of hiding it
+        WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_MINIMIZE && with_app(App::minimize).unwrap_or(false) => Some(()),
+        WM_GETMINMAXINFO if !with_app(|app| app.mini).unwrap_or(true) => {
             let scale = unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0;
             let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
             limits.ptMinTrackSize = POINT { x: (860.0 * scale) as i32, y: (560.0 * scale) as i32 };
@@ -234,14 +240,24 @@ extern "system" fn video_window(window: HWND, message: u32, wparam: WPARAM, lpar
     let (x, y) = point(lparam);
     let done = match message {
         WM_MOUSEMOVE => with_app(|app| app.mouse_over_video(x, y)),
-        WM_LBUTTONDOWN => with_app(App::click_host),
+        WM_LBUTTONDOWN => with_app(|app| app.click_host(x, y)),
+        WM_LBUTTONUP => with_app(App::let_go),
         WM_LBUTTONDBLCLK => with_app(App::double_click_host),
         WM_SETCURSOR => {
             if with_app(|app| app.hides_cursor()).unwrap_or(false) {
                 unsafe { SetCursor(None) };
                 return LRESULT(1);
             }
-            None
+            let mut at = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut at) };
+            let _ = unsafe { ScreenToClient(window, &mut at) };
+            let shape = match with_app(|app| app.corner(at.x, at.y)).flatten() {
+                Some((right, bottom)) if right == bottom => IDC_SIZENWSE,
+                Some(_) => IDC_SIZENESW,
+                None => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+            };
+            unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
+            return LRESULT(1);
         }
         _ => None,
     };
