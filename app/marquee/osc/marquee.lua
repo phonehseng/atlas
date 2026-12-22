@@ -34,7 +34,7 @@ local state = {
   closing_menu = nil, closing_t = 0,
   flash = nil, flash_t = 0, seek_flash = nil, seek_t = 0, seek_acc = 0, held = false, hold_t = nil, prev_speed = 1,
   bar_hover = false, scrub = nil, vol_open = 0, vol_drag = false, vol_flash_t = -10, buttons = {}, rows = {},
-  toast = nil, toast_t = 0, glass_rects = {}, shader = false, glass_opts = nil, next_cancelled = false, next_sent = false, gear_spin = -10, cursor = nil, last_ass = nil,
+  toast = nil, toast_t = 0, glass_rects = {}, shader = false, glass_opts = nil, next_cancelled = false, gear_spin = -10, cursor = nil, last_ass = nil,
 }
 
 -- ------------------------------------------------------------------------------- helpers
@@ -980,14 +980,14 @@ local function draw()
     end
   end
 
-  -- next episode card near the end (credits if Jellyfin knows them, else the last 30 s)
+  -- next episode card near the end. it only offers: the next episode starts when this one is over, or on a click
   local nxt = ud("next", nil)
   if nxt and dur > 60 and not state.next_cancelled and not state.pip then
     local hidden_card = state.mini
-    local start = (nxt.credits and nxt.credits > 0) and nxt.credits or (dur - 30)
+    local start = dur - 20
     if pos >= start and pos < dur - 0.2 then
       local autoplay = ud("autoplay", true)
-      local left = math.max(0, math.ceil(10 - (pos - start)))
+      local left = math.max(0, math.ceil(dur - pos))
       local cw, ch = 360 * S, 112 * S
       local cx, cyy = W - cw - m, state.above - ch
       local k = hidden_card and 0 or ease(clamp((pos - start) / 0.4, 0, 1))  -- in the tile: countdown only
@@ -997,16 +997,15 @@ local function draw()
       text(ass, cx + 18 * S, cyy + 40 * S, 7, 20 * S, esc(nxt.title or ""), WHITE, k, FONT, "\\q2")
       if autoplay then  -- countdown line
         box(ass, cx + 18 * S, cyy + 34 * S, (cw - 36 * S), 2 * S, 1 * S, "FFFFFF", 0.2 * k)
-        box(ass, cx + 18 * S, cyy + 34 * S, (cw - 36 * S) * clamp((pos - start) / 10, 0, 1), 2 * S, 1 * S, RED, k)
+        box(ass, cx + 18 * S, cyy + 34 * S, (cw - 36 * S) * clamp((pos - start) / (dur - start), 0, 1), 2 * S, 1 * S, RED, k)
       end
       local pb, phov = button("playnext", cx + cw - 128 * S, cyy + ch - 46 * S, 110 * S, 34 * S, function() send("next") end)
       box(ass, pb.x, pb.y, pb.w, pb.h, 17 * S, phov and "FFFFFF" or RED, k)
       icon(ass, pb.x + 20 * S, pb.y + pb.h / 2, 13 * S, G.play, k, phov and "000000" or WHITE)
       text(ass, pb.x + pb.w / 2 + 10 * S, pb.y + pb.h / 2, 5, 16 * S, "Play now", phov and "000000" or WHITE, k, FONT)
-      local xb, xhov = button("nextcancel", cx + 10 * S, cyy + ch - 46 * S, 92 * S, 34 * S, function() state.next_cancelled = true end)
+      local xb, xhov = button("nextcancel", cx + 10 * S, cyy + ch - 46 * S, 92 * S, 34 * S, function() state.next_cancelled = true; send("stay") end)
       if xhov then glass(ass, xb.x, xb.y, xb.w, xb.h, 17 * S, k, {flat = true, tint = 0.2, white = 0.12}) end
       text(ass, xb.x + xb.w / 2, xb.y + xb.h / 2, 5, 16 * S, "Cancel", WHITE, 0.85 * k, FONT)
-      if autoplay and left <= 0 and not state.next_sent then state.next_sent = true; send("next") end
     end
   end
 
@@ -1715,7 +1714,7 @@ mp.register_script_message("marquee-card", function(title, body, secs)
   state.card = {title = title or "", text = body or "", t = now(), dur = tonumber(secs) or 15}
 end)
 mp.register_script_message("marquee-reset", function()
-  state.next_cancelled = false; state.next_sent = false; state.menu = nil; state.closing_menu = nil
+  state.next_cancelled = false; state.menu = nil; state.closing_menu = nil
   if state.clip then clip_mode(false) end
   state.held = false; state.scrub = nil; poke()
   state.visible = 0; state.start_t = now()  -- fade in once the player has settled (see draw)

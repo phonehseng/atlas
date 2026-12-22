@@ -2,6 +2,7 @@
 .devhome/
 vendor/mpv/
 vendor/mpv-dev.7z
+vendor/quickjs/
 build/
 dist/
 __pycache__/

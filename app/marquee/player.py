@@ -25,7 +25,7 @@ import subprocess
 import uuid
 from collections import deque
 
-from . import bookmarks, clips, settings
+from . import bookmarks, clips, credits, settings
 from .jellyfin import FIELDS
 
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
@@ -103,6 +103,8 @@ class Player:
         self._credits_done = None  # item id whose credits already went mini (or were skipped on purpose)
         self._index_outro = None
         self._last_tick_pos = None
+        self._credits_end = self._back_at = self._mini_kind = None
+        self._stay = False         # "cancel" on the next-episode card: stop at the end of this one
         self.on_credits = []       # listeners: fn(payload) when the credits start (the assistant's comment)
         self.pip = False
         self._pip_saved = None
@@ -436,6 +438,7 @@ class Player:
         self._set("segments", [])
         self._set("intro", None)
         self._set("after_credits", None)
+        self._credits_end, self._stay = None, False
         self._set("credits_at", None)
         self._after_credits = []
         self._set("bookmarks", bookmarks.for_item(item["Id"]))
@@ -455,7 +458,7 @@ class Player:
         if not self.item or self.item["Id"] != item_id:
             return
         st = settings.load()
-        marks, intro, credits = [], None, None
+        marks, intro, credits, credits_end = [], None, None, None
         if segs:
             self._seg_source = "jellyfin"
         for s in segs:
@@ -465,10 +468,10 @@ class Player:
                 intro = intro or {"s": a, "e": b}
                 marks.append({"s": a, "e": b})
             if kind == "Outro" and b > a:
-                credits = a
+                credits, credits_end = a, b
         self._set("segments", marks)
         self._set("intro", intro)
-        self._credits = credits
+        self._credits, self._credits_end = credits, credits_end
         self._auto_skip = intro if (intro and st["skip_intros"]) else None
         if credits and self.next_item:
             self._set_next(item_id, self.next_item)
@@ -743,6 +746,8 @@ class Player:
                     self.to_browse()  # like YouTube: the video keeps playing in a corner, the episodes behind it
                 else:
                     self.focus()
+            elif action == "stay":
+                self._stay = True
             elif action == "next" and self.next_item:
                 self.play(self.next_item["Id"], start=0)
             elif action == "quality" and self.item:
@@ -1294,15 +1299,17 @@ class Player:
     # ------------------------------------------------------------------ credits: mini video + "Up next"
     def credits_start(self):
         """Where the credits begin: Jellyfin/catalog/chapter markers, then the media index's outro (or a film's
-        subtitles), then a closing stretch of black screen with text found in the file itself. Episodes with none
-        of those get no credits screen: the title plays to its end and the normal autoplay takes over. (No guessing:
-        a guess lands in the middle of a quiet finale.)"""
+        closing black stretch). Titles with neither get no credits screen: they play to their end and the normal
+        autoplay takes over. (No guessing: a guess lands in the middle of a quiet finale.)"""
+        return self._credits or self._index_outro or None
+
+    def _credits_window(self, dur):
+        """(shrink at, come back at or None), or None when the picture should stay big (marquee.credits)"""
         if self._credits:
-            return self._credits
+            return credits.window(self._credits, self._credits_end, dur)
         if self._index_outro:
-            return self._index_outro
-        if getattr(self, "_black_credits", None):
-            return self._black_credits
+            after = getattr(self, "_after_credits", None)
+            return credits.window(self._index_outro, after[0] if after else None, dur)
         return None
 
     def _credits_tick(self, pos):
@@ -1316,19 +1323,21 @@ class Player:
             if last is not None and 0 < pos - last < 3:
                 self._watched += pos - last
         self._prepare_ending(item, pos, dur)
+        if self.mini and self._mini_kind == "credits" and self._back_at and self._back_at - 1 <= pos < self._back_at + 5:
+            self.restore_full()  # the story goes on after the credits
+            return
         if not dur or self.mini or self.pip or self._credits_done == item.get("Id"):
             return
         # ask the media index for the outro once we're past halfway (no work at the start of a film)
         if self._index_outro is None and not self._credits and pos > dur * 0.5 and item.get("Type") == "Episode":
             self._index_outro = 0
-            self._black_credits = None
             threading.Thread(target=self._fetch_index_outro, args=(item.get("Id"),), daemon=True).start()
-            threading.Thread(target=self._find_black_credits, args=(item.get("Id"), dur, 240), daemon=True).start()
         # films: where the talking stops for good (the subtitles), instead of guessing the last few minutes
         if self._index_outro is None and not self._credits and pos > dur * 0.5 and item.get("Type") != "Episode":
             self._index_outro = 0
             threading.Thread(target=self._find_film_credits, args=(item.get("Id"), dur), daemon=True).start()
-        start = self.credits_start()
+        shrink = self._credits_window(dur)
+        start, self._back_at = shrink or (None, None)
         if os.environ.get("MARQUEE_DEV_DEBUG") and start and pos > start - 15:
             print(f"credits tick pos={pos:.1f} last={last} start={start:.1f}", flush=True)
         if not start or pos < start or last is None:
@@ -1422,8 +1431,6 @@ class Player:
             spoken = [b for a, b, t in (locals().get("cues_abs") or []) if b <= block and _SOUND_ONLY.sub("", t or "")]
             last_line = max(spoken) if spoken else None
             start = last_line + 15 if last_line and block - last_line <= 300 else block
-        elif hint and hint >= dur - 12 * 60:
-            start = hint
         if start and self.item and self.item.get("Id") == item_id:
             self._index_outro = start
             try:  # a scene after (or during) the credits: the talking comes back a while into them
@@ -1460,30 +1467,6 @@ class Player:
         keys = sorted({round(start + float(x), 1) for x in re.findall(r"showinfo.*?pts_time:([\d.]+)", err)})
         black = {round(start + float(x), 1) for x in re.findall(r"blackframe.*? t:([\d.]+)", err)}
         return credits_block(keys, black, dur)
-
-    def _find_black_credits(self, item_id, dur, scan):
-        """Credits rolling as text on a black screen, from the file's last `scan` seconds (one small frame a second,
-        low priority): the first stretch of 6+ seconds that is mostly black and stays mostly black to the end."""
-        try:
-            path = self.mpv.path if self.mpv else None
-            if not path or not os.path.exists(str(path)):
-                return
-            from . import details
-            ff = details._ffmpeg()
-            if not ff:
-                return
-            start = max(0.0, dur - scan)
-            p = subprocess.run([ff, "-hide_banner", "-nostats", "-ss", f"{start:.1f}", "-i", path, "-an", "-sn", "-dn",
-                                "-vf", "fps=1,scale=320:-2,blackframe=amount=80:threshold=40", "-f", "null", "-"],
-                               capture_output=True, timeout=600)
-            black = sorted({int(start + float(m.group(1))) for m in
-                            re.finditer(r"blackframe.*? t:([\d.]+)", p.stderr.decode("utf-8", "replace"))})
-            at = credits_from_black(black, start, dur)
-            if at and self.item and self.item.get("Id") == item_id:
-                self._black_credits = at
-                print(f"credits: black-screen credits at {at / 60:.1f} min", flush=True)
-        except Exception as e:
-            print("credits from black frames failed:", e)
 
     def to_mini(self, reason="ui"):
         """Shrink the video into the bottom-right of the app window (about a quarter wide, rounded), so the page
@@ -1740,7 +1723,12 @@ class Player:
     # ------------------------------------------------------------------ progress
     def _eof(self, _name, value):
         if value and self.playing and self.item:
-            if self.next_item and settings.load()["autoplay_next"]:
+            pos, dur = self.mpv.time_pos, self.mpv.duration or 0  # the last frame stays up, so this is where it ended
+            if not credits.finished(pos, dur):
+                print(f"playback broke off at {pos:.0f} s of {dur:.0f} s", flush=True)
+                self.toast("The video stopped before its end. Press play to try again.")
+                return
+            if self.next_item and settings.load()["autoplay_next"] and not self._stay:
                 self._message("next", "")
             else:
                 self._message("close", "")
@@ -2300,20 +2288,6 @@ def credits_from_cues(cues, dur):
         prev_end = max(prev_end or 0, b)
     if prev_end and prev_end >= floor and dur - prev_end >= 150:  # the talking simply stops before the end
         return prev_end + 20
-    return None
-
-
-def credits_from_black(black_seconds, scan_start, dur, run=6, rest=0.6):
-    """black_seconds: whole seconds (from one sampled frame a second) that were mostly black. The credits start at
-    the first run of `run` consecutive black seconds after which at least `rest` of the remaining seconds up to the
-    end are black too, and at least 10 s from the end (a fade-out isn't credits). None when there's no such run."""
-    secs = set(black_seconds)
-    end = int(dur)
-    for t in sorted(secs):
-        if all(t + i in secs for i in range(run)) and end - t >= 10:
-            left = range(t, end)
-            if len(left) and sum(1 for x in left if x in secs) / len(left) >= rest:
-                return float(t)
     return None
 
 

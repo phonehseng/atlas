@@ -3233,7 +3233,7 @@ function onConnection(d) {
 /* ================================================================== "Up next" (credits roll) */
 /* The video shrinks into the bottom-right tile; this page sits behind it: the next pick's hero, the assistant's
    comment (fades in when it's ready), more picks with reasons. Enter plays next, Esc/B goes back to the credits. */
-const UN = { open: false, id: null, p: null, next: null, timer: 0, ends: 0, local: null, atlas: null, moments: null };
+const UN = { open: false, id: null, p: null, next: null, local: null, atlas: null, moments: null };
 async function fetchEnding(id) {
   // The assistant's comment and picks; without it (not installed, or failing) Classic mode's prepared ones.
   for (const url of [`/api/assistant/ending/${encodeURIComponent(id)}`, `/api/classic/ending/${encodeURIComponent(id)}`]) {
@@ -3258,7 +3258,6 @@ async function openUpNext(p) {
   el.hidden = false;
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('open')));
   root.classList.add('locked');
-  UN.ends = performance.now() + 10000;
   const [local, atlas] = await Promise.all([api(`/api/upnext/${encodeURIComponent(p.item_id)}`).catch(() => null), fetchEnding(p.item_id)]);
   if (!UN.open || UN.id !== p.item_id) return;
   UN.local = local; UN.atlas = atlas;
@@ -3333,12 +3332,12 @@ function drawUpNext() {
   el.innerHTML = `<div class="un-bg">${bd ? `<img src="${esc(bd)}" alt="">` : ''}</div><div class="un-shade"></div>
     <div class="un-stage">
       <div class="un-main">
-        <span class="eyebrow orange">${ep ? (auto ? 'Next episode in <span class="un-count" aria-live="polite"></span>' : 'Next episode') : hero ? 'Up next' : 'That’s a wrap'}</span>
+        <span class="eyebrow orange">${ep ? (auto ? 'Next episode, when this one ends' : 'Next episode') : hero ? 'Up next' : 'That’s a wrap'}</span>
         ${hero ? `<div class="un-hero">${hero.logo ? `<img class="un-logo logo-img" data-cls="un-title" src="${esc(hero.logo)}" alt="${esc(titleOf(hero))}">` : `<h1 class="un-title">${esc(titleOf(hero))}</h1>`}
           <div class="un-sub">${esc(sub)}</div>${hero.overview ? `<p class="un-ov">${esc(hero.overview)}</p>` : ''}</div>` : `<h1 class="un-title">${esc(p.title || 'The end')}</h1>`}
         <div class="un-atlas glass" id="un-atlas" hidden></div>
         <div class="un-actions">
-          ${hero ? `<button class="btn light un-play${auto ? ' counting' : ''}" data-action="upnext-play"><span class="un-fill" aria-hidden="true"></span><span class="un-lbl">${icon('play')} ${ep ? 'Play next' : 'Play'}</span></button>` : ''}
+          ${hero ? `<button class="btn light un-play" data-action="upnext-play"><span class="un-lbl">${icon('play')} ${ep ? 'Play next' : 'Play'}</span></button>` : ''}
           ${p.after_credits && p.after_credits.length ? `<button class="btn on-dark" data-action="upnext-after">${icon('right')} After-credits scene</button>` : ''}
           <button class="btn on-dark" data-action="upnext-full">${icon('film')} Keep watching credits</button>
           <button class="btn on-dark" data-action="upnext-home">Home</button></div>
@@ -3350,21 +3349,6 @@ function drawUpNext() {
     </div>`;
   drawAtlasComment();
   drawMoments();
-  clearInterval(UN.timer);
-  if (auto) {
-    const tick = () => {
-      const c = $('.un-count', el);
-      if (!c || !UN.open) return clearInterval(UN.timer);
-      const ms = Math.max(0, UN.ends - performance.now());
-      const left = Math.ceil(ms / 1000);
-      c.textContent = left ? `${left}` : 'a moment';
-      const b = $('.un-play', el);
-      if (b) b.style.setProperty('--p', (1 - ms / 10000).toFixed(3));
-      if (!left) clearInterval(UN.timer);
-    };
-    tick();
-    UN.timer = setInterval(tick, 100);
-  }
 }
 function unPick(x, k) {
   const c = x.card;
@@ -3434,7 +3418,6 @@ function upNextHome() {
 function closeUpNext() {
   if (!UN.open) return;
   UN.open = false;
-  clearInterval(UN.timer);
   const el = $('#upnext');
   if (!el) return;
   el.classList.remove('open');
