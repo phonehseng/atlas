@@ -1329,6 +1329,13 @@ impl App {
         page::bar_places(area, self.mini, self.player.as_ref().is_some_and(|p| p.intro_end().is_some()))
     }
 
+    /// is the mouse on one of the player's controls?
+    pub fn over_control(&self) -> bool {
+        let p = self.bar_places();
+        let all = [p.play, p.back, p.forward, p.intro, p.line, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full, p.close];
+        all.iter().any(|place| place.w > 0.0 && place.holds(self.bar_mouse.0, self.bar_mouse.1))
+    }
+
     fn drag_volume(&mut self, x: f32) {
         let place = self.bar_places().volume;
         self.set_volume(((x - place.x - 4.0) / (place.w - 12.0)) as f64 * 100.0);

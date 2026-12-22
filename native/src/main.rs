@@ -198,6 +198,13 @@ fn point(lparam: LPARAM) -> (i32, i32) {
     (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32)
 }
 
+/// a hand over something to click, else the arrow. windows asks for the shape before it tells where the mouse went, so this
+/// is also called after each move
+fn show_cursor(over: Option<bool>) {
+    let shape = if over.unwrap_or(false) { IDC_HAND } else { IDC_ARROW };
+    unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
+}
+
 /// windows only says that the mouse left a window when it is asked to
 fn tell_when_left(window: HWND) {
     let mut leave = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
@@ -264,7 +271,9 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         }
         WM_MOUSEMOVE => {
             tell_when_left(window);
-            with_app(|app| app.mouse_moved(x, y))
+            let moved = with_app(|app| app.mouse_moved(x, y));
+            show_cursor(with_app(|app| app.under_mouse().is_some()));
+            moved
         }
         WM_MOUSELEAVE => with_app(App::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.click(x, y)),
@@ -273,9 +282,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_KEYDOWN => with_app(|app| app.key(VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => char::from_u32(wparam.0 as u32).and_then(|letter| with_app(|app| app.typed(letter))),
         WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
-            let over = with_app(|app| app.under_mouse().is_some()).unwrap_or(false);
-            let shape = unsafe { LoadCursorW(None, if over { IDC_HAND } else { IDC_ARROW }) };
-            unsafe { SetCursor(shape.ok()) };
+            show_cursor(with_app(|app| app.under_mouse().is_some()));
             return LRESULT(1);
         }
         WM_TIMER => with_app(|app| match wparam.0 {
@@ -336,7 +343,13 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.press_bar(x, y)),
         WM_MOUSEMOVE => {
             tell_when_left(window);
-            with_app(|app| app.move_on_bar(x, y))
+            let moved = with_app(|app| app.move_on_bar(x, y));
+            show_cursor(with_app(|app| app.over_control()));
+            moved
+        }
+        WM_SETCURSOR => {
+            show_cursor(with_app(|app| app.over_control()));
+            return LRESULT(1);
         }
         WM_MOUSELEAVE => with_app(App::mouse_left_bar),
         WM_CAPTURECHANGED => with_app(App::lost_mouse),
