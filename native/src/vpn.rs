@@ -22,8 +22,12 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// of the pc keeps its own connection and its own lookups, which the vpn companies' programs don't manage
 pub const PRIVATE: &str = "Atlas VPN";
 const PRIVATE_TASK: &str = r"\Media Server\Atlas VPN";
-/// below the program files folder, there once the person has given their login
-const PRIVATE_LOGIN: &str = r"OpenVPN\atlas\login.txt";
+/// closes a wireguard tunnel, which is a service and doesn't end with the task that opened it
+const PRIVATE_OFF: &str = r"\Media Server\Atlas VPN off";
+/// below the program files folder: whose tunnel it is and which kind, written once it has worked
+const PRIVATE_READY: &str = r"Atlas VPN\ready.txt";
+/// how the very first ones were set up, only with nordvpn
+const PRIVATE_FIRST: &str = r"OpenVPN\atlas\login.txt";
 
 /// the window is closing, so nothing is waited for any more
 pub static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -95,13 +99,13 @@ impl Vpn {
         let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
         // the person's own choice of another vpn comes first, as long as it isn't one of those this replaces
         let own = |tied: &str| tied != PRIVATE && !tied.eq_ignore_ascii_case("NordLynx");
-        if roots.iter().any(|root| root.join(PRIVATE_LOGIN).is_file()) && adapters.iter().any(|one| one.name == PRIVATE) && !tied.is_some_and(own) {
-            let task = |verb: &str| [verb, "/TN", PRIVATE_TASK].map(str::to_string).to_vec();
+        if let Some((_, wireguard)) = private_tunnel().filter(|_| !tied.is_some_and(own)) {
+            let task = |verb: &str, name: &str| [verb, "/TN", name].map(str::to_string).to_vec();
             return Some(Self {
                 name: PRIVATE.into(),
                 program: Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\schtasks.exe")),
-                connect: vec![task("/Run")],
-                disconnect: task("/End"),
+                connect: vec![task("/Run", PRIVATE_TASK)],
+                disconnect: if wireguard { task("/Run", PRIVATE_OFF) } else { task("/End", PRIVATE_TASK) },
                 adapter: PRIVATE.to_lowercase(),
                 test: None,
                 ours: false,
@@ -202,6 +206,16 @@ impl Vpn {
         }
         self.ours = false;
     }
+}
+
+/// whose service atlas's own tunnel uses, and whether it is wireguard. None: it isn't set up
+pub fn private_tunnel() -> Option<(String, bool)> {
+    let programs = PathBuf::from(std::env::var_os("ProgramFiles")?);
+    if let Ok(words) = std::fs::read_to_string(programs.join(PRIVATE_READY)) {
+        let mut lines = words.lines();
+        return Some((lines.next()?.trim().to_string(), lines.next()?.trim() == "wireguard"));
+    }
+    programs.join(PRIVATE_FIRST).is_file().then(|| ("NordVPN".into(), false))
 }
 
 /// where connections through atlas's own tunnel start, while it is open

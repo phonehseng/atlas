@@ -55,6 +55,8 @@ pub enum Order {
     OnlyWhenNeeded(Option<bool>),
     /// the sites downloads come from
     Sources(Change),
+    /// the vpn was set up anew, so it is looked for again
+    VpnChanged,
     /// the window is closing: say when the programs are closed too. true: finish the downloads first
     Close(bool),
     /// the window is wanted again after all
@@ -266,6 +268,15 @@ impl Getter {
                 self.use_vpn = false;
                 if let Some(helpers) = &mut self.helpers {
                     helpers.vpn = None;
+                }
+            }
+            Order::VpnChanged => {
+                self.use_vpn = true;
+                if let Some(mut helpers) = self.helpers.take() {
+                    helpers.stop();
+                }
+                if self.busy() {
+                    self.switch_on();
                 }
             }
             Order::OnlyWhenNeeded(change) => {

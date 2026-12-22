@@ -15,6 +15,7 @@ use crate::settings::Settings;
 use crate::sources::Source;
 use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
+use crate::tunnel;
 use crate::upscale::{Method, Wish};
 use crate::vpn;
 use serde_json::Value;
@@ -41,6 +42,8 @@ pub const WM_FOLDER: u32 = WM_APP + 3;
 pub const WM_CLOSED: u32 = WM_APP + 4;
 /// open windows' save or open dialog for the list of sources (wparam: 1 to save)
 pub const WM_SOURCES: u32 = WM_APP + 5;
+/// asks for a vpn's connection file
+pub const WM_TUNNEL: u32 = WM_APP + 6;
 /// tests ask for a picture of the page
 #[cfg(debug_assertions)]
 pub const WM_SAVE_FRAME: u32 = WM_APP + 9;
@@ -88,6 +91,8 @@ pub enum View {
     Space,
     /// whether the download programs start with windows
     Programs,
+    /// the vpn only downloads use
+    Vpn,
     Settings,
 }
 
@@ -110,6 +115,12 @@ pub enum Do {
     SaveSpace(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
+    /// one of the vpns there are, to begin with
+    Provider(usize),
+    /// its page in the browser
+    ProviderPage,
+    /// its connection file, or its login when it has none
+    ProviderFile,
     SetUp,
     AddSource(String),
     RemoveSource(i64),
@@ -133,6 +144,8 @@ pub enum Note {
     Closed,
     Space(space::State),
     Autostart(autostart::State),
+    /// the vpn was set up, or why not
+    Tunnel(Option<String>),
     /// the sites, and a sentence when something is to be said
     Sources(Vec<Source>, String),
     /// an episode's id and where its credits are
@@ -214,6 +227,11 @@ pub struct App {
     pub sources: Vec<Source>,
     /// waiting for the list of sources to change
     pub asking: bool,
+    /// the vpn that is being set up, and what went wrong with it
+    pub provider: Option<usize>,
+    pub tunnel_words: Option<String>,
+    /// whose vpn downloads go through now
+    pub tunnel: Option<String>,
     asked: bool,
     /// the last search beyond the library, and what it found
     pub found: (String, Vec<usize>),
@@ -310,6 +328,9 @@ impl App {
             autostart: autostart::State::default(),
             sources: Vec::new(),
             asking: false,
+            provider: None,
+            tunnel_words: None,
+            tunnel: None,
             asked: false,
             found: (String::new(), Vec::new()),
             offline: false,
@@ -408,6 +429,19 @@ impl App {
                 self.save_space(true);
             }
             Do::SetUp => set_up(),
+            Do::Provider(which) => {
+                self.provider = Some(which).filter(|_| self.provider != Some(which));
+                self.tunnel_words = None;
+            }
+            Do::ProviderPage => {
+                if let Some(which) = self.provider {
+                    open_page(tunnel::PROVIDERS[which].page);
+                }
+            }
+            Do::ProviderFile if self.provider == Some(0) => self.set_up_tunnel(None),
+            Do::ProviderFile => {
+                let _ = unsafe { PostMessageW(Some(self.window), WM_TUNNEL, WPARAM(0), LPARAM(0)) };
+            }
             Do::WithoutVpn => {
                 self.settings.set("use_vpn", false.into());
                 let _ = self.orders.send(Order::WithoutVpn);
@@ -421,6 +455,19 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
             }
         }
+    }
+
+    pub fn set_up_tunnel(&mut self, file: Option<std::path::PathBuf>) {
+        let Some(which) = self.provider else { return };
+        // the tunnel is closed for this, and a download would stop with it
+        if !self.downloading().is_empty() {
+            self.tunnel_words = Some("Wait until the downloads are done, then try again.".into());
+        } else {
+            self.asking = true;
+            self.tunnel_words = None;
+            tunnel::set_up(which, file, self.post.clone());
+        }
+        self.dirty = true;
     }
 
     pub fn change_sources(&mut self, change: Change) {
@@ -487,6 +534,7 @@ impl App {
         self.show(view, 0.0);
         match self.view {
             View::Sources => self.change_sources(Change::Show),
+            View::Vpn => self.tunnel = tunnel::private_name(),
             View::Programs => {
                 let _ = self.orders.send(Order::OnlyWhenNeeded(None));
             }
@@ -762,6 +810,17 @@ impl App {
                 Note::Space(state) => {
                     self.space = state;
                     self.dirty = true;
+                }
+                Note::Tunnel(why) => {
+                    self.asking = false;
+                    self.dirty = true;
+                    if why.is_none() {
+                        self.provider = None;
+                        self.settings.set("use_vpn", true.into());
+                        let _ = self.orders.send(Order::VpnChanged);
+                    }
+                    self.tunnel_words = why;
+                    self.tunnel = tunnel::private_name();
                 }
                 Note::Autostart(state) => {
                     self.asking = false;
@@ -1805,6 +1864,11 @@ fn set_place(window: HWND, order: HWND, place: Rect, scale: f32) {
 }
 
 /// opens the setup for the download programs, which comes with atlas
+fn open_page(address: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    unsafe { ShellExecuteW(None, windows::core::w!("open"), &windows::core::HSTRING::from(address), None, None, SW_SHOWNORMAL) };
+}
+
 fn set_up() {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;

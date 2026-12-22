@@ -24,6 +24,7 @@ mod settings;
 mod sources;
 mod space;
 mod taste;
+mod tunnel;
 mod upscale;
 mod relay;
 mod vpn;
@@ -245,6 +246,12 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             with_app(App::stay);
             None
         }
+        app::WM_TUNNEL => {
+            if let Some(file) = choose_file(window, File::Tunnel) {
+                with_app(|app| app.set_up_tunnel(Some(file)));
+            }
+            Some(())
+        }
         WM_FOLDER => {
             if let Some(folder) = choose_folder(window) {
                 with_app(|app| app.use_folder(folder));
@@ -456,6 +463,8 @@ enum File {
     SaveSources,
     Sources,
     Subtitles,
+    /// a connection file from a vpn
+    Tunnel,
 }
 
 fn choose_file(window: HWND, what: File) -> Option<PathBuf> {
@@ -473,6 +482,8 @@ fn choose_file(window: HWND, what: File) -> Option<PathBuf> {
         if what == File::Subtitles {
             let kinds = w!("*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup");
             picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Subtitles"), pszSpec: kinds }]).ok()?;
+        } else if what == File::Tunnel {
+            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("VPN connection files"), pszSpec: w!("*.conf;*.ovpn") }]).ok()?;
         } else {
             picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Atlas sources"), pszSpec: w!("*.atlas-sources") }]).ok()?;
             picker.SetDefaultExtension(w!("atlas-sources")).ok()?;

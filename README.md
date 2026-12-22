@@ -46,14 +46,19 @@ Only download what you are allowed to.
 
 ### VPN
 
-NordVPN, Mullvad, Private Internet Access, ExpressVPN and Windscribe are connected and disconnected by Atlas. With any
-other VPN, Atlas waits until you connect it. A connection you made yourself is never ended.
+Open **Settings**, then **VPN**, and choose yours. NordVPN only needs the service credentials from your Nord Account. For
+Proton VPN, Mullvad, Surfshark, Private Internet Access, Windscribe, AirVPN, IVPN and any other VPN, get its WireGuard
+(`.conf`) or OpenVPN (`.ovpn`) file and give it to Atlas. Windows asks for permission once.
 
-NordVPN's own app can slow down or reroute the whole PC. Atlas can use a private tunnel instead: only qBittorrent and
-Prowlarr's searches go through it, and everything else keeps its normal connection and name lookups. It needs
-[OpenVPN](https://openvpn.net/community-downloads/) and the files in `native/package/tunnel`. Run `install.ps1` once as
-administrator, then `login.ps1` with the service credentials from your Nord Account. If the tunnel is closed, downloads
-and searches stop; they never use the home connection.
+Only downloads and searches go through that VPN. Everything else on the PC keeps its normal connection and name lookups,
+and the VPN's own app isn't needed. Atlas turns it on when you get something and off when it is done. While it is off,
+downloads stop; they never use the home connection.
+
+Free plans rarely work for this. Proton VPN's blocks torrents, and Windscribe and PrivadoVPN only give files to paying
+customers.
+
+If you haven't set one up, Atlas uses the app of NordVPN, Mullvad, Private Internet Access, ExpressVPN or Windscribe when
+it is installed. With any other VPN app, Atlas waits until you connect it. A connection you made yourself is never ended.
 
 ## Build
 

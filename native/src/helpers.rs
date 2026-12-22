@@ -226,17 +226,16 @@ impl Helpers {
         let (Some(adapter), Some(server)) = (self.vpn.as_ref().and_then(Vpn::adapter), self.server("qbittorrent")) else { return };
         let read = |path: &str| server.get(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
         let now = read("/api/v2/app/preferences");
+        let offered = read("/api/v2/app/networkInterfaceList");
+        let Some(one) = offered.as_array().into_iter().flatten().find(|one| one["name"] == adapter.as_str()) else { return };
         // its own tunnel can come back with another address
         let address = vpn::private_address().filter(|_| adapter == vpn::PRIVATE).map(|address| address.to_string());
         let settled = match &address {
-            Some(address) => now["current_interface_name"] == adapter.as_str() && now["current_interface_address"] == address.as_str(),
+            // windows may also know it by another number each time it is opened
+            Some(address) => now["current_network_interface"] == one["value"] && now["current_interface_address"] == address.as_str(),
             None => now["current_network_interface"] != "",
         };
-        if settled {
-            return;
-        }
-        let offered = read("/api/v2/app/networkInterfaceList");
-        if let Some(one) = offered.as_array().into_iter().flatten().find(|one| one["name"] == adapter.as_str()) {
+        if !settled {
             let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter, "current_interface_address": address.unwrap_or_default()});
             let _ = server.form("/api/v2/app/setPreferences", &format!("json={}", crate::http::escape(&wish.to_string())));
         }

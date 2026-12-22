@@ -4,6 +4,7 @@ use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{Kind, Library, Shelf};
 use crate::player::Mode;
+use crate::tunnel;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 pub const BACK: u32 = 0x0e0e11;
@@ -133,6 +134,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Sources => sources(app, canvas, area),
         View::Space => space(app, canvas, area),
         View::Programs => programs(app, canvas, area),
+        View::Vpn => vpn(app, canvas, area),
         View::Settings => settings(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
@@ -335,6 +337,7 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let wide = usable.min(640.0);
     for (n, (name, about, view)) in [
         ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
+        ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
         ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
         ("Save space", "Makes what you have watched smaller.", View::Space),
     ]
@@ -350,6 +353,57 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         y += 78.0;
     }
     y + EDGE
+}
+
+/// the vpn only downloads use: which one it is, and how to use another
+fn vpn(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let wide = usable.min(640.0);
+    let mut y = TOP + 8.0 - app.scroll;
+    canvas.text("VPN", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    y += 42.0;
+    let now = app.tunnel.clone();
+    let words = match &now {
+        Some(name) => format!("Downloads go through {name}. Everything else on this PC keeps its normal connection. Atlas turns it on when you get something and off when it is done."),
+        None => "A VPN hides your downloads from your internet provider and from strangers. Choose the one you have. Only downloads go through it, and the rest of your PC keeps its normal connection.".into(),
+    };
+    canvas.text(&words, Rect::new(left, y, wide, 200.0), font(15).wrap(), 0xdcdce2);
+    y += canvas.measure(&words, font(15).wrap(), wide).1 + 20.0;
+    if app.asking {
+        canvas.text("Setting it up and trying it out. This can take a minute\u{2026}", Rect::new(left, y, usable, 22.0), font(15).bold(), TEXT);
+        return 0.0;
+    }
+    if let Some(words) = &app.tunnel_words {
+        canvas.text(words, Rect::new(left, y, wide, 60.0), font(15).wrap(), ALERT);
+        y += canvas.measure(words, font(15).wrap(), wide).1 + 18.0;
+    }
+    if now.is_some() {
+        canvas.text("Use another one", Rect::new(left, y, usable, 26.0), font(17).bold(), TEXT);
+        y += 36.0;
+    }
+    for (n, one) in tunnel::PROVIDERS.iter().enumerate() {
+        let open = app.provider == Some(n);
+        let row = Rect::new(left, y, wide, if open { 126.0 } else { 64.0 });
+        let head = Rect { h: 64.0, ..row };
+        let glow = app.glow(GLOW_SETTING + 100 + n as u64, head.holds(app.mouse.0, app.mouse.1) && app.mouse.1 > TOP);
+        canvas.round(row, ROUND, if open { PANEL } else { mix(PANEL, RAISED, glow) });
+        canvas.text(one.name, Rect::new(left + 20.0, y + 11.0, wide - 40.0, 22.0), font(15).bold(), TEXT);
+        canvas.text(one.about, Rect::new(left + 20.0, y + 33.0, wide - 40.0, 20.0), font(13), SOFT);
+        app.zones.push((head, Do::Provider(n)));
+        if open {
+            let (at, line) = (left + 20.0, y + 70.0);
+            if n == 0 {
+                button(app, canvas, at, line, DONE, "Set up", Do::ProviderFile);
+            } else if one.page.is_empty() {
+                button(app, canvas, at, line, FOLDER, "Choose the file", Do::ProviderFile);
+            } else {
+                let width = button(app, canvas, at, line, GET, "1. Get the file", Do::ProviderPage);
+                quiet_button(app, canvas, at + width + 8.0, line, "2. Choose the file", Do::ProviderFile);
+            }
+        }
+        y += row.h + 10.0;
+    }
+    y + app.scroll + EDGE
 }
 
 /// the programs behind the downloads: one switch, and their names for whoever wants to know
