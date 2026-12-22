@@ -24,6 +24,8 @@ pub const BAR: f32 = 52.0;
 const ROUND: f32 = 10.0;
 /// seconds a picture takes to fade in, and a page
 const FADE: f32 = 0.22;
+/// how strong the picture of a title is that isn't on this pc
+const FAINT_ART: f32 = 0.35;
 const TURN: f32 = 0.16;
 /// seconds a preview card takes to open
 pub const GROW: f32 = 0.18;
@@ -39,6 +41,7 @@ const SILENT: &str = "\u{e74f}";
 const TRACKS: &str = "\u{ed1e}";
 const FULL: &str = "\u{e740}";
 const SMALL: &str = "\u{e73f}";
+const GET: &str = "\u{e896}";
 const FOLDER: &str = "\u{e8b7}";
 const DONE: &str = "\u{e73e}";
 const MINI: &str = "\u{ee49}";
@@ -104,8 +107,11 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             grid(app, canvas, area, &list, "Nothing here yet.")
         }
         View::Search => {
-            let list = if app.query.is_empty() { Vec::new() } else { app.library.search(&app.query) };
-            let nothing = if app.query.is_empty() { "Type a title.".into() } else { format!("No \u{201c}{}\u{201d} in your library.", app.query) };
+            let mut list = if app.query.is_empty() { Vec::new() } else { app.library.search(&app.query) };
+            let asked = app.found.0 == app.query;
+            let beyond: Vec<usize> = app.found.1.iter().copied().filter(|title| asked && !list.contains(title)).collect();
+            list.extend(beyond);
+            let nothing = if app.query.is_empty() { "Type a title.".into() } else { if asked { format!("Nothing is called \u{201c}{}\u{201d}.", app.query) } else { "Searching\u{2026}".into() } };
             grid(app, canvas, area, &list, &nothing)
         }
         View::Title(title) => watch(app, canvas, area, title),
@@ -201,12 +207,18 @@ fn facts(library: &Library, index: usize) -> String {
         Kind::Series => {
             let mut seasons: Vec<i64> = library.episodes(index).iter().map(|e| library.items[*e].season).filter(|s| *s > 0).collect();
             seasons.dedup();
-            facts.push(format!("{} season{}", seasons.len(), if seasons.len() == 1 { "" } else { "s" }));
+            let count = if item.missing { item.seasons as usize } else { seasons.len() };
+            if count > 0 {
+                facts.push(format!("{count} season{}", if count == 1 { "" } else { "s" }));
+            }
         }
         _ if item.runtime > 0.0 => facts.push(length(item.runtime)),
         _ => {}
     }
     facts.push(show.age.clone());
+    if item.missing {
+        facts.push("Not on this PC yet".into());
+    }
     facts.extend(show.genres.iter().take(3).cloned());
     facts.retain(|fact| !fact.is_empty());
     facts.join(" \u{b7} ")
@@ -256,31 +268,37 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     if !app.loaded {
         return 0.0;
     }
-    if app.library.items.is_empty() {
-        let folders = app.settings.folders();
-        let (heading, text) = if folders.is_empty() {
-            ("Where are your films and shows?", "Choose the folder they are in. Atlas finds the pictures and descriptions by itself.".to_string())
-        } else if app.looked {
-            ("No videos found", format!("There are no films or shows in {}.", folders[folders.len() - 1].display()))
-        } else {
-            canvas.text("Looking for films and shows\u{2026}", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
-            return 0.0;
-        };
-        canvas.text(heading, Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
-        canvas.text(&text, Rect::new(left, y + 42.0, usable, 24.0), font(15), SOFT);
-        button(app, canvas, left, y + 82.0, FOLDER, "Choose folder", Do::Folder);
-        return 0.0;
+    if app.library.items.iter().all(|item| item.missing) {
+        y = first_start(app, canvas, left, y, usable);
     }
     let carry_on = app.library.carry_on(across);
     let recommended = app.taste.recommend(&app.library, across * 3);
     let newest = app.library.newest(across * 2);
-    for (heading, list) in [("Continue watching", carry_on), ("For you", recommended), ("New", newest)] {
+    let beyond = app.taste.beyond(&app.library, across * 4);
+    for (heading, list) in [("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
         if !list.is_empty() {
             canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
             y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
         }
     }
     y + app.scroll + EDGE
+}
+
+/// nothing to watch yet: the one thing to set up
+fn first_start(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, usable: f32) -> f32 {
+    let folders = app.settings.folders();
+    let (heading, text) = match folders.last() {
+        None => ("Where are your films and shows?", "Choose the folder they are in. Atlas finds the pictures and descriptions by itself.".to_string()),
+        Some(_) if !app.looked => ("Looking for films and shows\u{2026}", String::new()),
+        Some(folder) => ("No videos found", format!("There are no films or shows in {}.", folder.display())),
+    };
+    canvas.text(heading, Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    if text.is_empty() {
+        return y + 60.0;
+    }
+    canvas.text(&text, Rect::new(left, y + 42.0, usable, 24.0), font(15), SOFT);
+    button(app, canvas, left, y + 82.0, FOLDER, "Choose folder", Do::Folder);
+    y + 164.0
 }
 
 fn grid(app: &mut App, canvas: &mut Canvas, area: (f32, f32), list: &[usize], nothing: &str) -> f32 {
@@ -321,20 +339,24 @@ fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
     let picture = Rect::new(place.x, place.y, place.w, place.h - CAPTION);
     let grow = 3.0 * glow;
     let larger = Rect::new(picture.x - grow, picture.y - grow, picture.w + grow * 2.0, picture.h + grow * 2.0);
-    thumbnail(app, canvas, larger, index, ROUND);
+    let missing = app.library.items[index].missing;
+    thumbnail(app, canvas, larger, index, ROUND, if missing { FAINT_ART + 0.45 * glow } else { 1.0 });
+    if missing {
+        canvas.text(GET, Rect::new(picture.right() - 30.0, picture.bottom() - 30.0, 22.0, 22.0), icon(16), mix(SOFT, TEXT, glow));
+    }
     let (name, about) = caption(&app.library, index);
     let y = picture.bottom() + 9.0;
-    canvas.text(&name, Rect::new(place.x, y, place.w, 20.0), font(14).bold(), TEXT);
+    canvas.text(&name, Rect::new(place.x, y, place.w, 20.0), font(14).bold(), if missing { mix(SOFT, TEXT, glow) } else { TEXT });
     canvas.text(&about, Rect::new(place.x, y + 20.0, place.w, 18.0), font(13), mix(SOFT, TEXT, glow * 0.5));
     app.zones.push((place, Do::Open(index)));
 }
 
-fn thumbnail(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize, radius: f32) {
+fn thumbnail(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize, radius: f32, strength: f32) {
     canvas.round(picture, radius, PANEL);
     let art = app.library.items[index].art.clone();
     if let Some(shown) = app.art.get(&art, (picture.w * canvas.scale) as u32) {
         let age = shown.since.elapsed().as_secs_f32();
-        canvas.draw_picture(&shown.picture, picture, radius, (age / FADE).min(1.0));
+        canvas.draw_picture(&shown.picture, picture, radius, (age / FADE).min(1.0) * strength);
         app.moving |= age < FADE;
     }
     let watched = app.library.watched(index);
@@ -360,6 +382,7 @@ fn caption(library: &Library, index: usize) -> (String, String) {
             let facts = [year(item.year), if item.runtime > 0.0 { length(item.runtime) } else { String::new() }];
             (item.name.clone(), facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" · "))
         }
+        Kind::Series if item.missing => (item.name.clone(), year(item.year)),
         Kind::Series => {
             let count = library.episodes(index).len();
             let count = format!("{count} episode{}", if count == 1 { "" } else { "s" });
@@ -416,6 +439,8 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     if let (true, Some(next)) = (credits, next) {
         button(app, canvas, left, y, PLAY, "Next episode", Do::Play(next, false));
         y += 60.0;
+    } else if item.missing {
+        // the buttons to get it come with the download side
     } else if !film {
         let at = app.library.watched(current).position;
         let text = if at > 0.0 { format!("Resume from {}", clock(at)) } else { "Play".to_string() };
@@ -450,7 +475,7 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     let list = Rect::new(side, TOP, left + usable - side + 8.0, area.1 - TOP);
     canvas.start_clip(list);
     let before = app.zones.len();
-    let inner = if item.kind == Kind::Series { episodes(app, canvas, list, title) } else { suggestions(app, canvas, list, title) };
+    let inner = if item.kind == Kind::Series && !item.missing { episodes(app, canvas, list, title) } else { suggestions(app, canvas, list, title) };
     canvas.stop_clip();
     // links in a scrolling list only count where they can be seen
     for (zone, _) in &mut app.zones[before..] {
@@ -519,7 +544,8 @@ fn side_row(app: &mut App, canvas: &mut Canvas, list: Rect, y: f32, index: usize
         canvas.round(row, ROUND, if here { mix(PANEL, RAISED, glow) } else { mix(BACK, PANEL, glow) });
     }
     let picture = Rect::new(row.x + 8.0, y + 8.0, 128.0, 72.0);
-    thumbnail(app, canvas, picture, index, 7.0);
+    let strength = if app.library.items[index].missing { FAINT_ART + 0.45 * glow } else { 1.0 };
+    thumbnail(app, canvas, picture, index, 7.0, strength);
     let x = picture.right() + 14.0;
     let wide = row.right() - x - 10.0;
     let look = font(14).bold().wrap();

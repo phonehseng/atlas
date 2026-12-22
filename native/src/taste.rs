@@ -15,7 +15,7 @@ pub struct Taste {
 
 impl Taste {
     pub fn of(library: &Library) -> Self {
-        let titles: Vec<usize> = (0..library.items.len()).filter(|i| library.items[*i].kind != Kind::Episode).collect();
+        let titles: Vec<usize> = (0..library.items.len()).filter(|i| library.items[*i].kind != Kind::Episode && !library.items[*i].missing).collect();
         let mut counts: HashMap<String, f64> = HashMap::new();
         for title in &titles {
             for genre in &library.items[*title].genres {
@@ -56,6 +56,23 @@ impl Taste {
         found.into_iter().take(limit).map(|(_, title)| title).collect()
     }
 
+    /// titles to get, best fit first; a well-liked one is worth more than one nobody rated
+    pub fn beyond(&self, library: &Library, limit: usize) -> Vec<usize> {
+        let mut found: Vec<(f64, usize)> = (0..library.items.len())
+            .filter(|i| library.items[*i].missing && !library.items[*i].overview.is_empty())
+            .map(|i| (self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * today(&library.items[i].id), i))
+            .collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.into_iter().take(limit).map(|(_, title)| title).collect()
+    }
+
+    /// the genres this person likes most
+    pub fn favourites(&self, limit: usize) -> Vec<String> {
+        let mut liked: Vec<(&String, f64)> = self.liked.iter().filter(|(_, v)| **v > 0.0).map(|(genre, v)| (genre, *v)).collect();
+        liked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        liked.into_iter().take(limit).map(|(genre, _)| genre.clone()).collect()
+    }
+
     /// what goes with this title: alike first, then the person's taste, and seen titles last
     pub fn beside(&self, library: &Library, title: usize, limit: usize) -> Vec<usize> {
         let this = &library.items[title];
@@ -72,6 +89,7 @@ impl Taste {
             score += if other.kind == this.kind { 0.1 } else { 0.0 };
             // "dune" and "dune: part two" belong together whatever their genres say
             score += if same_name(&this.name, &other.name) { 2.0 } else { 0.0 };
+            score -= if other.missing { 0.35 } else { 0.0 }; // what can be watched now comes first
             score -= if interest(library, i) == 0.0 { 0.0 } else { 0.5 };
             found.push((score, i));
         }
@@ -82,7 +100,7 @@ impl Taste {
 
 fn untouched(library: &Library) -> impl Iterator<Item = usize> + '_ {
     (0..library.items.len()).filter(|i| {
-        let playable = library.items[*i].kind == Kind::Movie || !library.episodes(*i).is_empty();
+        let playable = !library.items[*i].missing && (library.items[*i].kind == Kind::Movie || !library.episodes(*i).is_empty());
         library.items[*i].kind != Kind::Episode && playable && interest(library, *i) == 0.0
     })
 }

@@ -224,7 +224,7 @@ fn seconds(date: &str) -> Option<f64> {
     Some((days * 86_400 + hour * 3600 + minute * 60 + second) as f64)
 }
 
-fn date(seconds: f64) -> String {
+pub fn date(seconds: f64) -> String {
     let all = seconds as i64;
     let (days, rest) = (all.div_euclid(86_400), all.rem_euclid(86_400));
     let z = days + 719_468;

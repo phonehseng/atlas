@@ -1,6 +1,7 @@
 //! the library: films, shows and what was watched, kept in one local database so browsing and playing need no server
 //! the tables are the ones atlas 1.x used, so nobody loses their history
 use crate::credits;
+use crate::lookup::simple;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -27,6 +28,10 @@ pub struct Item {
     pub id: String,
     pub kind: Kind,
     pub anime: bool,
+    /// known, but not on this pc
+    pub missing: bool,
+    /// how many seasons there are, for a show that is missing
+    pub seasons: i64,
     pub name: String,
     pub sort_name: String,
     pub series_id: String,
@@ -148,7 +153,40 @@ impl Library {
 
     /// the same title in this copy: by its id, or by its file when it got another one
     pub fn same(&self, item: &Item) -> Option<usize> {
-        self.find(&item.id).or_else(|| self.items.iter().position(|other| !item.path.is_empty() && other.path.eq_ignore_ascii_case(&item.path)))
+        let file = |other: &Item| !item.path.is_empty() && other.path.eq_ignore_ascii_case(&item.path);
+        self.find(&item.id).or_else(|| self.items.iter().position(file)).or_else(|| self.owned(item))
+    }
+
+    /// this film or show on this pc, whatever its id is there
+    fn owned(&self, item: &Item) -> Option<usize> {
+        let name = simple(&item.name);
+        let close = |other: &Item| item.year == 0 || other.year == 0 || (item.year - other.year).abs() <= 1;
+        self.items.iter().position(|other| !other.missing && other.kind == item.kind && close(other) && simple(&other.name) == name)
+    }
+
+    /// takes in titles that may not be on this pc and says where each one is now. they are added at the end and never
+    /// removed, so places other parts remember stay right
+    pub fn add_missing(&mut self, items: Vec<Item>) -> Vec<usize> {
+        let mut places = Vec::new();
+        for item in items {
+            let known = self.owned(&item).or_else(|| self.find(&item.id));
+            let place = known.unwrap_or_else(|| {
+                self.by_id.insert(item.id.clone(), self.items.len());
+                self.items.push(item);
+                self.items.len() - 1
+            });
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    /// more is known about a missing title now
+    pub fn describe(&mut self, item: Item) {
+        if let Some(place) = self.find(&item.id).filter(|place| self.items[*place].missing) {
+            self.items[place] = item;
+        }
     }
 
     /// what a server said about an episode's credits
@@ -188,8 +226,9 @@ impl Library {
         })
     }
 
+    /// only what is on this pc
     fn pick(&self, want: impl Fn(&Item) -> bool) -> Vec<usize> {
-        (0..self.items.len()).filter(|i| want(&self.items[*i])).collect()
+        (0..self.items.len()).filter(|i| !self.items[*i].missing && want(&self.items[*i])).collect()
     }
 
     pub fn search(&self, query: &str) -> Vec<usize> {
@@ -216,6 +255,7 @@ impl Library {
         let mut found: Vec<(f64, usize)> = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
             match item.kind {
+                _ if item.missing => {}
                 Kind::Movie => {
                     let watched = self.watched(i);
                     if watched.position > 0.0 && !watched.played {
@@ -319,7 +359,7 @@ fn parse(data: &str) -> Option<Item> {
         episode: value["episode_no"].as_i64().unwrap_or(0),
         year: value["year"].as_i64().unwrap_or(0),
         overview: text("overview"),
-        genres: value["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect(),
+        genres: value["genres"].as_array().into_iter().flatten().filter_map(Value::as_str).flat_map(genres).collect(),
         age: text("age"),
         rating: value["rating"].as_f64().unwrap_or(0.0),
         runtime: value["runtime"].as_f64().unwrap_or(0.0),
@@ -327,7 +367,19 @@ fn parse(data: &str) -> Option<Item> {
         added: value["added"].as_f64().unwrap_or(0.0),
         art,
         wide_art,
+        ..Item::default()
     })
+}
+
+/// one word for one thing: databases write genres differently, and some put two together
+fn genres(genre: &str) -> Vec<String> {
+    genre
+        .split(" & ")
+        .map(|one| match one {
+            "Science Fiction" | "Science-Fiction" => "Sci-Fi".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
 }
 
 fn outro(data: &str) -> Option<(f64, f64)> {
@@ -380,5 +432,17 @@ mod tests {
         library.save_position(library.find("1-1").unwrap(), 950.0, 1000.0);
         assert_eq!(id(&library, library.up_next(series)), Some("1-2"));
         assert_eq!(id(&library, library.carry_on(5).first().copied()), Some("1-2"));
+    }
+
+    #[test]
+    fn a_missing_title_is_only_missing_until_it_is_here() {
+        let film = |id: &str, name: &str, year, missing| Item { id: id.into(), name: name.into(), year, missing, ..Item::default() };
+        let mut library = Library::with(vec![film("a", "Dune: Part Two", 2024, false)]);
+        let wanted = || vec![film("tt1", "Dune - Part Two", 2024, true), film("tt2", "Heat", 1995, true)];
+        assert_eq!(library.add_missing(wanted()), vec![0, 1]);
+        assert_eq!(library.add_missing(wanted()), vec![0, 1]);
+        assert_eq!(library.shelf(Shelf::Movies), vec![0]);
+        let later = Library::with(vec![film("b", "Heat", 1995, false)]);
+        assert_eq!(later.same(&library.items[1]), Some(0));
     }
 }

@@ -1,8 +1,9 @@
 //! the window's state and what clicks, keys and the video do to it
 use crate::art::{Art, Pixels};
+use crate::discover::Ask;
 use crate::fill::Keeper;
 use crate::gfx::{Canvas, Factories, Rect};
-use crate::library::{Kind, Library, Shelf};
+use crate::library::{Item, Kind, Library, Shelf};
 use crate::mpv::Event;
 use crate::page;
 use crate::player::{Mode, Player, Then};
@@ -68,6 +69,11 @@ pub enum Note {
     Library(Box<Library>),
     /// the folders were read, whatever came of it
     Looked,
+    /// titles worth getting
+    Suggestions(Vec<Item>),
+    /// what a search found beyond the library
+    Found(String, Vec<Item>),
+    About(Box<Item>),
     /// an episode's id and where its credits are
     Segments(String, String),
     Art(Pixels),
@@ -129,6 +135,10 @@ pub struct App {
     /// the folders were read at least once since they were chosen
     pub looked: bool,
     keeper: Keeper,
+    asks: Sender<Ask>,
+    asked: bool,
+    /// the last search beyond the library, and what it found
+    pub found: (String, Vec<usize>),
     pub taste: Taste,
     pub art: Art,
     pub player: Option<Player>,
@@ -175,7 +185,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -188,6 +198,9 @@ impl App {
             next_library: None,
             looked: false,
             keeper,
+            asks,
+            asked: false,
+            found: (String::new(), Vec::new()),
             taste: Taste::of(&Library::default()),
             art,
             player: None,
@@ -304,6 +317,10 @@ impl App {
         self.go(View::Title(title));
         self.current = current;
         self.season = self.library.items[current].season;
+        let item = &self.library.items[title];
+        if item.missing {
+            let _ = self.asks.send(Ask::About(item.id.clone(), item.kind));
+        }
         if clip.is_some() {
             self.player = clip;
             self.place_video();
@@ -466,6 +483,18 @@ impl App {
                     self.looked = true;
                     self.dirty = true;
                 }
+                Note::Suggestions(items) => {
+                    self.library.add_missing(items);
+                    self.dirty = true;
+                }
+                Note::Found(query, items) => {
+                    self.found = (query, self.library.add_missing(items));
+                    self.dirty = true;
+                }
+                Note::About(item) => {
+                    self.library.describe(*item);
+                    self.dirty = true;
+                }
                 Note::Segments(id, data) => {
                     self.library.learn_segments(&id, &data);
                     if let Some(player) = &mut self.player {
@@ -487,6 +516,8 @@ impl App {
     fn adopt(&mut self, mut library: Library) {
         self.close_peek();
         library.keep_watched(&self.library);
+        library.add_missing(self.library.items.iter().filter(|item| item.missing).cloned().collect());
+        self.found.1 = self.found.1.iter().filter_map(|index| library.same(&self.library.items[*index])).collect();
         let place = |index: usize| self.library.items.get(index).and_then(|item| library.same(item));
         let view = |view: &View| match view {
             View::Title(title) => place(*title).map(View::Title),
@@ -499,6 +530,10 @@ impl App {
         self.library = library;
         self.taste = Taste::of(&self.library);
         self.loaded = true;
+        if !self.asked {
+            self.asked = true;
+            let _ = self.asks.send(Ask::Suggest(self.taste.favourites(3)));
+        }
         self.glows.clear();
         self.waiting = None;
         self.dirty = true;
@@ -944,6 +979,7 @@ impl App {
             self.go(View::Search);
         }
         self.query.push(letter);
+        let _ = self.asks.send(Ask::Search(self.query.clone()));
         self.show(View::Search, 0.0);
     }
 
@@ -962,6 +998,7 @@ impl App {
             VK_ESCAPE | VK_BROWSER_BACK => self.go_back(),
             VK_BACK if self.view == View::Search && !self.query.is_empty() => {
                 self.query.pop();
+                let _ = self.asks.send(Ask::Search(self.query.clone()));
                 self.show(View::Search, 0.0);
             }
             VK_BACK if !film => self.go_back(),

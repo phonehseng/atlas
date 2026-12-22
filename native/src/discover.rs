@@ -1,0 +1,175 @@
+//! titles that aren't in the library: what is popular, what fits the person's taste, and what a search finds beyond it.
+//! it needs none of the download programs. only a search text or the names of genres are sent
+use crate::app::{Note, Post};
+use crate::http;
+use crate::library::{Item, Kind, now};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+const SITE: &str = "https://v3-cinemeta.strem.io";
+/// how long a list of suggestions stays good
+const FRESH: f64 = 86_400.0;
+/// a person is still typing until they paused this long
+const TYPING: Duration = Duration::from_millis(350);
+/// enough for a home page; a list holds fifty
+const FROM_EACH: usize = 30;
+
+pub enum Ask {
+    /// suggestions, with the genres this person likes best
+    Suggest(Vec<String>),
+    Search(String),
+    /// everything about one title
+    About(String, Kind),
+}
+
+pub fn start(home: PathBuf, post: Post) -> Sender<Ask> {
+    let (sender, asks) = channel();
+    std::thread::spawn(move || work(&home.join("discover.json"), &asks, &post));
+    sender
+}
+
+fn work(file: &PathBuf, asks: &Receiver<Ask>, post: &Post) {
+    let mut next = None;
+    while let Some(ask) = next.take().or_else(|| asks.recv().ok()) {
+        match ask {
+            Ask::Suggest(genres) => suggest(file, &genres, post),
+            Ask::Search(text) => {
+                // only the last of what was typed is worth asking for
+                match asks.recv_timeout(TYPING) {
+                    Ok(newer) => next = Some(newer),
+                    Err(_) => post.send(Note::Found(text.clone(), search(&text))),
+                }
+            }
+            Ask::About(id, kind) => {
+                let Ok(answer) = ask_site(&format!("/meta/{}/{}.json", word(kind), http::escape(&id))) else { continue };
+                if let Some(mut item) = item(&answer["meta"]) {
+                    let mut seasons: Vec<i64> =
+                        answer["meta"]["videos"].as_array().into_iter().flatten().filter_map(|v| v["season"].as_i64()).filter(|s| *s > 0).collect();
+                    seasons.sort_unstable();
+                    seasons.dedup();
+                    item.seasons = seasons.len() as i64;
+                    post.send(Note::About(Box::new(item)));
+                }
+            }
+        }
+    }
+}
+
+fn ask_site(path: &str) -> Result<Value, String> {
+    serde_json::from_slice(&http::Server::public(SITE).get(path)?).map_err(|e| e.to_string())
+}
+
+fn word(kind: Kind) -> &'static str {
+    if kind == Kind::Movie { "movie" } else { "series" }
+}
+
+/// the last list at once, a newer one when that is old
+fn suggest(file: &PathBuf, genres: &[String], post: &Post) {
+    let kept: Value = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let items = |list: &Value| list.as_array().into_iter().flatten().filter_map(item).collect::<Vec<_>>();
+    let old = items(&kept["titles"]);
+    let fresh = now() - kept["at"].as_f64().unwrap_or(0.0) < FRESH && !old.is_empty();
+    if !old.is_empty() {
+        post.send(Note::Suggestions(old));
+    }
+    if fresh {
+        return;
+    }
+    let mut titles: Vec<Value> = Vec::new();
+    for genre in genres.iter().map(|genre| format!("/genre={}", http::escape(genre))).chain([String::new()]) {
+        for kind in ["movie", "series"] {
+            let Ok(answer) = ask_site(&format!("/catalog/{kind}/top{genre}.json")) else { continue };
+            for title in answer["metas"].as_array().into_iter().flatten().filter(|title| released(title)).take(FROM_EACH) {
+                if !titles.iter().any(|known| known["id"] == title["id"]) {
+                    titles.push(kept_facts(title));
+                }
+            }
+        }
+    }
+    if titles.is_empty() {
+        return; // offline: the old list has to do
+    }
+    let list = Value::from(titles);
+    let _ = std::fs::write(file, json!({"at": now(), "titles": list}).to_string());
+    post.send(Note::Suggestions(items(&list)));
+}
+
+fn search(text: &str) -> Vec<Item> {
+    let ask = |kind: &str| -> Vec<Item> {
+        let answer = ask_site(&format!("/catalog/{kind}/top/search={}.json", http::escape(text))).unwrap_or_default();
+        answer["metas"].as_array().into_iter().flatten().filter_map(item).collect()
+    };
+    let (films, shows) = std::thread::scope(|scope| {
+        let shows = scope.spawn(|| ask("series"));
+        (ask("movie"), shows.join().unwrap_or_default())
+    });
+    // the two lists take turns, because each is sorted by how well it fits
+    let mut mixed = Vec::new();
+    let (mut films, mut shows) = (films.into_iter(), shows.into_iter());
+    loop {
+        let pair = (films.next(), shows.next());
+        if pair.0.is_none() && pair.1.is_none() {
+            return mixed;
+        }
+        mixed.extend(pair.0);
+        mixed.extend(pair.1);
+    }
+}
+
+/// something announced for next year can't be watched
+fn released(title: &Value) -> bool {
+    let today = crate::jellyfin::date(now());
+    title["released"].as_str().is_some_and(|date| date < today.as_str())
+}
+
+/// the catalogue sends every episode along, which nobody needs here
+fn kept_facts(title: &Value) -> Value {
+    let keep = ["id", "type", "name", "releaseInfo", "description", "genres", "imdbRating", "runtime", "poster", "background", "country"];
+    keep.iter().map(|key| (key.to_string(), title[*key].clone())).collect::<serde_json::Map<_, _>>().into()
+}
+
+fn item(title: &Value) -> Option<Item> {
+    let text = |key: &str| title[key].as_str().unwrap_or_default().to_string();
+    let kind = match title["type"].as_str()? {
+        "movie" => Kind::Movie,
+        "series" => Kind::Series,
+        _ => return None,
+    };
+    let genres: Vec<String> = title["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect();
+    let minutes: f64 = text("runtime").split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0.0);
+    let name = text("name");
+    let picture = if text("background").is_empty() { text("poster") } else { text("background") };
+    (!name.is_empty() && title["id"].as_str()?.starts_with("tt")).then(|| Item {
+        id: text("id"),
+        kind,
+        missing: true,
+        anime: kind == Kind::Series && genres.iter().any(|g| g == "Animation") && text("country").contains("Japan"),
+        sort_name: name.to_lowercase(),
+        name,
+        year: text("releaseInfo").get(..4).and_then(|year| year.parse().ok()).unwrap_or(0),
+        overview: text("description"),
+        genres,
+        rating: text("imdbRating").parse().unwrap_or(0.0),
+        runtime: if kind == Kind::Movie { minutes * 60.0 } else { 0.0 },
+        art: picture.clone(),
+        wide_art: picture,
+        ..Item::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_catalogue_entry() {
+        let one = item(&json!({"id": "tt1", "type": "series", "name": "Black Clover", "releaseInfo": "2017\u{2013}2026", "imdbRating": "8.2",
+                               "genres": ["Animation"], "country": "Japan", "runtime": "25 min"}))
+        .unwrap();
+        assert_eq!((one.year, one.rating, one.anime, one.missing, one.runtime), (2017, 8.2, true, true, 0.0));
+        assert!(item(&json!({"id": "x", "type": "channel", "name": "News"})).is_none());
+        assert!(!released(&json!({"released": null})) && !released(&json!({"released": "2999-01-01T00:00:00Z"})));
+    }
+}

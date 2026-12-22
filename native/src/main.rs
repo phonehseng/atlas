@@ -3,6 +3,7 @@
 mod app;
 mod art;
 mod credits;
+mod discover;
 mod fill;
 mod gfx;
 mod http;
@@ -99,8 +100,9 @@ fn main() -> Result<()> {
         art::Art::start(settings.folder.clone(), server.clone(), move |pixels| post.send(Note::Art(pixels)))
     };
     let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
+    let asks = discover::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new()?;
-    let app = App::new(window, host, bar, &factories, settings, art, keeper, post, notes);
+    let app = App::new(window, host, bar, &factories, settings, art, keeper, asks, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 
