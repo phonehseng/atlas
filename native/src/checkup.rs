@@ -92,8 +92,15 @@ fn private(wanted: bool) -> Check {
 
 /// what the nas finds when it looks at itself. only people who may decide there are told, and an older one doesn't know how
 fn on_the_nas() -> Vec<Check> {
-    let answer = nas::link().and_then(|link| link.atlas.get("/api/health").ok());
-    let answer: Value = answer.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let Some(link) = nas::link() else { return Vec::new() };
+    let answer: Value = match link.atlas.atlas(&link.jellyfin.token, "GET", "/api/health", None) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(why) if why.ends_with("403") || why.ends_with("404") => return Vec::new(),
+        Err(why) => {
+            crate::log::write(&format!("the nas didn't look at itself: {why}"));
+            return vec![Check::bad("Downloads on the NAS", "The NAS couldn't check them. Try again in a moment, or restart the NAS.", Fix::Nothing)];
+        }
+    };
     let text = |one: &Value, key: &str| one[key].as_str().unwrap_or_default().to_string();
     answer.as_array().into_iter().flatten().map(|one| Check { name: format!("{}, on the NAS", text(one, "name")), words: text(one, "words"), good: one["good"] == true, fix: Fix::Nothing }).collect()
 }
