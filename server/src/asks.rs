@@ -13,8 +13,14 @@ pub struct Asks {
 
 impl Asks {
     pub fn open(file: PathBuf) -> Self {
-        let kept = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok()).unwrap_or_default();
-        Self { file, list: Mutex::new(kept) }
+        let kept = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            file,
+            list: Mutex::new(kept),
+        }
     }
 
     /// false: this person has too many waiting already
@@ -34,7 +40,13 @@ impl Asks {
 
     /// everything, or only what this person asked for
     pub fn seen_by(&self, person: Option<&str>) -> Vec<Value> {
-        self.list.lock().unwrap().iter().filter(|one| person.is_none_or(|person| one["person"] == person)).cloned().collect()
+        self.list
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|one| person.is_none_or(|person| one["person"] == person))
+            .cloned()
+            .collect()
     }
 
     /// takes a title off the list, for everyone or for one person, and gives back what was asked for
@@ -50,7 +62,9 @@ impl Asks {
     fn keep(&self, list: &[Value]) {
         // written beside it and swapped, so a power cut can't leave half a list
         let part = self.file.with_extension("tmp");
-        if let Err(why) = std::fs::write(&part, json!(list).to_string()).and_then(|()| std::fs::rename(&part, &self.file)) {
+        if let Err(why) =
+            std::fs::write(&part, json!(list).to_string()).and_then(|()| std::fs::rename(&part, &self.file))
+        {
             crate::log::write(&format!("the wishes can't be kept: {why}"));
         }
     }

@@ -1,7 +1,7 @@
 //! the few libmpv calls atlas needs, loaded when the first video plays so a browsing window stays small
+use crate::upscale::{State, Upscaler, WATCHED, Wish};
 use libloading::{Library, Symbol};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use crate::upscale::{State, Upscaler, WATCHED, Wish};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -241,7 +241,9 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
                 let property = unsafe { &*(event.data as *const RawProperty) };
                 if event.reply >= UPSCALER {
                     let value = match property.format {
-                        FORMAT_STRING => unsafe { CStr::from_ptr(*(property.data as *const *const c_char)) }.to_string_lossy(),
+                        FORMAT_STRING => {
+                            unsafe { CStr::from_ptr(*(property.data as *const *const c_char)) }.to_string_lossy()
+                        }
                         _ => "".into(),
                     };
                     upscaler.learn((event.reply - UPSCALER) as usize, &value);
@@ -258,7 +260,9 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
                     (DURATION, FORMAT_DOUBLE) => on_event(Event::Duration(unsafe { *(property.data as *const f64) })),
                     (TRACKS, FORMAT_INT64) => on_event(Event::Tracks),
                     (PAUSED, FORMAT_FLAG) => on_event(Event::Paused(unsafe { *(property.data as *const c_int) } != 0)),
-                    (END, FORMAT_FLAG) if unsafe { *(property.data as *const c_int) } != 0 => on_event(Event::End(position)),
+                    (END, FORMAT_FLAG) if unsafe { *(property.data as *const c_int) } != 0 => {
+                        on_event(Event::End(position))
+                    }
                     _ => {}
                 }
             }
@@ -346,8 +350,21 @@ impl Stills {
                 ("demuxer-max-bytes", "8MiB"),
                 ("demuxer-max-back-bytes", "0"),
                 ("start", &at.to_string()),
-                ("http-header-fields", &if path.starts_with("http") { crate::nas::header().unwrap_or_default() } else { String::new() }),
-                ("vf", &format!("lavfi=[scale=w='min({width},{height}*dar)':h='min({height},{width}/dar)':flags=bilinear,setsar=1]")),
+                (
+                    "http-header-fields",
+                    &if path.starts_with("http") {
+                        crate::nas::header().unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
+                ),
+                (
+                    "vf",
+                    &format!(
+                        "lavfi=[scale=w='min({width},{height}*dar)':h='min({height},{width}/dar)'\
+                         :flags=bilinear,setsar=1]"
+                    ),
+                ),
             ] {
                 if (stills.set_property)(stills.handle, text(name).as_ptr(), text(value).as_ptr()) < 0 {
                     crate::log::write(&format!("mpv doesn't take {name}={value} for frames"));
@@ -366,7 +383,8 @@ impl Stills {
     pub fn take_at(&mut self, at: f64) -> Option<(u32, u32, Vec<u8>)> {
         // what is left from an earlier frame that came too late would be taken for this one
         while unsafe { &*(self.wait_event)(self.handle, 0.0) }.id != 0 {}
-        self.command(&["seek", &at.to_string(), "absolute+keyframes"], None).then_some(())?;
+        self.command(&["seek", &at.to_string(), "absolute+keyframes"], None)
+            .then_some(())?;
         self.take()
     }
 
@@ -384,7 +402,10 @@ impl Stills {
                 _ => {}
             }
         }
-        let mut answer = Node { value: std::ptr::null_mut(), format: 0 };
+        let mut answer = Node {
+            value: std::ptr::null_mut(),
+            format: 0,
+        };
         if !self.command(&["screenshot-raw", "video", "bgr0"], Some(&mut answer)) {
             return None;
         }
@@ -397,7 +418,13 @@ impl Stills {
         let words: Vec<CString> = words.iter().map(|word| text(word)).collect();
         let mut pointers: Vec<*const c_char> = words.iter().map(|word| word.as_ptr()).collect();
         pointers.push(std::ptr::null());
-        unsafe { (self.command)(self.handle, pointers.as_ptr(), answer.map_or(std::ptr::null_mut(), |node| node as *mut Node)) >= 0 }
+        unsafe {
+            (self.command)(
+                self.handle,
+                pointers.as_ptr(),
+                answer.map_or(std::ptr::null_mut(), |node| node as *mut Node),
+            ) >= 0
+        }
     }
 }
 
@@ -434,7 +461,12 @@ unsafe fn read_picture(answer: &Node) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || stride < width * 4 || data.len() < stride * (height - 1) + width * 4 {
         return None;
     }
-    let mut pixels: Vec<u8> = data.chunks(stride).take(height).flat_map(|row| &row[..width * 4]).copied().collect();
+    let mut pixels: Vec<u8> = data
+        .chunks(stride)
+        .take(height)
+        .flat_map(|row| &row[..width * 4])
+        .copied()
+        .collect();
     // the fourth byte is unused by mpv, but means see-through when it is drawn
     pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
     Some((width as u32, height as u32, pixels))
@@ -454,6 +486,8 @@ pub fn is_there() -> bool {
 }
 
 fn dll_path() -> std::path::PathBuf {
-    let beside = std::env::current_exe().unwrap_or_default().with_file_name("libmpv-2.dll");
+    let beside = std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name("libmpv-2.dll");
     std::env::var_os("ATLAS_MPV").map(Into::into).unwrap_or(beside)
 }

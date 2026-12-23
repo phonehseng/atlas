@@ -15,7 +15,9 @@ pub struct Taste {
 
 impl Taste {
     pub fn of(library: &Library) -> Self {
-        let titles: Vec<usize> = (0..library.items.len()).filter(|i| library.items[*i].kind != Kind::Episode && !library.items[*i].missing).collect();
+        let titles: Vec<usize> = (0..library.items.len())
+            .filter(|i| library.items[*i].kind != Kind::Episode && !library.items[*i].missing)
+            .collect();
         let mut counts: HashMap<String, f64> = HashMap::new();
         for title in &titles {
             for genre in &library.items[*title].genres {
@@ -23,7 +25,10 @@ impl Taste {
             }
         }
         let all = titles.len() as f64;
-        let telling: HashMap<String, f64> = counts.into_iter().map(|(genre, n)| (genre, (1.0 + all / n).ln())).collect();
+        let telling: HashMap<String, f64> = counts
+            .into_iter()
+            .map(|(genre, n)| (genre, (1.0 + all / n).ln()))
+            .collect();
         let mut liked: HashMap<String, f64> = HashMap::new();
         for title in titles {
             let weight = interest(library, title);
@@ -31,7 +36,10 @@ impl Taste {
                 *liked.entry(genre.clone()).or_default() += weight;
             }
         }
-        let most = liked.values().fold(0.0f64, |most, v| most.max(v.abs())).max(f64::MIN_POSITIVE);
+        let most = liked
+            .values()
+            .fold(0.0f64, |most, v| most.max(v.abs()))
+            .max(f64::MIN_POSITIVE);
         liked.values_mut().for_each(|v| *v /= most);
         Self { liked, telling }
     }
@@ -44,7 +52,11 @@ impl Taste {
         if total == 0.0 {
             return 0.0;
         }
-        genres.iter().map(|g| self.liked.get(g).copied().unwrap_or(0.0) * weight(g)).sum::<f64>() / total
+        genres
+            .iter()
+            .map(|g| self.liked.get(g).copied().unwrap_or(0.0) * weight(g))
+            .sum::<f64>()
+            / total
     }
 
     /// titles nobody started yet, best fit first
@@ -61,7 +73,12 @@ impl Taste {
         let mut found: Vec<(f64, usize)> = titles
             .into_iter()
             .filter(|i| library.items[*i].missing && !library.items[*i].overview.is_empty())
-            .map(|i| (self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * today(&library.items[i].id), i))
+            .map(|i| {
+                (
+                    self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * today(&library.items[i].id),
+                    i,
+                )
+            })
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         found.into_iter().map(|(_, title)| title).collect()
@@ -69,7 +86,12 @@ impl Taste {
 
     /// the genres this person likes most
     pub fn favourites(&self, limit: usize) -> Vec<String> {
-        let mut liked: Vec<(&String, f64)> = self.liked.iter().filter(|(_, v)| **v > 0.0).map(|(genre, v)| (genre, *v)).collect();
+        let mut liked: Vec<(&String, f64)> = self
+            .liked
+            .iter()
+            .filter(|(_, v)| **v > 0.0)
+            .map(|(genre, v)| (genre, *v))
+            .collect();
         liked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
         liked.into_iter().take(limit).map(|(genre, _)| genre.clone()).collect()
     }
@@ -83,7 +105,12 @@ impl Taste {
                 continue;
             }
             let weight = |genre: &String| self.telling.get(genre).copied().unwrap_or(1.0);
-            let shared: f64 = other.genres.iter().filter(|g| this.genres.contains(g)).map(weight).sum();
+            let shared: f64 = other
+                .genres
+                .iter()
+                .filter(|g| this.genres.contains(g))
+                .map(weight)
+                .sum();
             let own: f64 = this.genres.iter().map(weight).sum::<f64>().max(1.0);
             let mut score = shared / own + 0.4 * self.fit(library, i) + 0.1 * today(&other.id);
             score += if other.anime == this.anime { 0.2 } else { 0.0 };
@@ -101,7 +128,8 @@ impl Taste {
 
 fn untouched(library: &Library) -> impl Iterator<Item = usize> + '_ {
     (0..library.items.len()).filter(|i| {
-        let playable = !library.items[*i].missing && (library.items[*i].kind == Kind::Movie || !library.episodes(*i).is_empty());
+        let playable =
+            !library.items[*i].missing && (library.items[*i].kind == Kind::Movie || !library.episodes(*i).is_empty());
         library.items[*i].kind != Kind::Episode && playable && interest(library, *i) == 0.0
     })
 }
@@ -127,7 +155,12 @@ fn interest(library: &Library, title: usize) -> f64 {
         let (value, fresh) = one(title);
         return value * fresh;
     }
-    let episodes: Vec<(f64, f64)> = library.episodes(title).iter().map(|e| one(*e)).filter(|(value, _)| *value != 0.0).collect();
+    let episodes: Vec<(f64, f64)> = library
+        .episodes(title)
+        .iter()
+        .map(|e| one(*e))
+        .filter(|(value, _)| *value != 0.0)
+        .collect();
     let total: f64 = episodes.iter().map(|(value, _)| value).sum();
     let fresh = episodes.iter().map(|(_, fresh)| *fresh).fold(0.0, f64::max);
     total.signum() * (1.0 + total.abs()).ln() * fresh
@@ -136,12 +169,24 @@ fn interest(library: &Library, title: usize) -> f64 {
 /// a number from 0 to 1 that changes daily, so the suggestions don't look the same for weeks
 fn today(id: &str) -> f64 {
     let day = (now() / DAY) as u64;
-    let hash = id.bytes().chain(day.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let hash = id
+        .bytes()
+        .chain(day.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+        });
     (hash >> 32) as f64 / u32::MAX as f64
 }
 
 fn same_name(a: &str, b: &str) -> bool {
-    let stem = |name: &str| name.to_lowercase().split([':', '(']).next().unwrap_or_default().trim_end_matches(|c: char| c.is_numeric() || c == ' ').to_string();
+    let stem = |name: &str| {
+        name.to_lowercase()
+            .split([':', '('])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(|c: char| c.is_numeric() || c == ' ')
+            .to_string()
+    };
     let (a, b) = (stem(a), stem(b));
     a.len() > 2 && a == b
 }
@@ -153,12 +198,24 @@ mod tests {
 
     fn film(id: &str, genres: &[&str]) -> Item {
         let genres = genres.iter().map(|g| g.to_string()).collect();
-        Item { id: id.into(), name: id.into(), sort_name: id.into(), runtime: 1000.0, genres, ..Item::default() }
+        Item {
+            id: id.into(),
+            name: id.into(),
+            sort_name: id.into(),
+            runtime: 1000.0,
+            genres,
+            ..Item::default()
+        }
     }
 
     #[test]
     fn suggests_what_is_like_the_finished_ones_and_never_a_seen_one() {
-        let films = vec![film("alien", &["horror"]), film("heat", &["crime"]), film("saw", &["horror"]), film("up", &["family"])];
+        let films = vec![
+            film("alien", &["horror"]),
+            film("heat", &["crime"]),
+            film("saw", &["horror"]),
+            film("up", &["family"]),
+        ];
         let mut library = Library::with(films);
         library.save_position(library.find("alien").unwrap(), 990.0, 1000.0);
         let picks = Taste::of(&library).recommend(&library, 9);

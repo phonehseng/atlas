@@ -4,25 +4,57 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
-const VIDEOS: [&str; 11] = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg"];
+const VIDEOS: [&str; 11] = [
+    "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg",
+];
 /// folders with things that belong to a film but aren't one
-const EXTRAS: [&str; 10] =
-    ["extras", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews", "shorts", "sample", "samples", "other"];
+const EXTRAS: [&str; 10] = [
+    "extras",
+    "featurettes",
+    "trailers",
+    "behind the scenes",
+    "deleted scenes",
+    "interviews",
+    "shorts",
+    "sample",
+    "samples",
+    "other",
+];
 /// folders that sort titles and aren't one themselves
 const SORTING: [&str; 14] = [
-    "movies", "films", "movie", "tv", "tv shows", "shows", "series", "anime", "anime movies", "anime shows", "videos", "media", "downloads",
+    "movies",
+    "films",
+    "movie",
+    "tv",
+    "tv shows",
+    "shows",
+    "series",
+    "anime",
+    "anime movies",
+    "anime shows",
+    "videos",
+    "media",
+    "downloads",
     "complete",
 ];
 
 static EPISODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bs(\d{1,2})[ ._-]*e(\d{1,4})").unwrap());
 static CROSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(\d{1,2})x(\d{2,3})\b").unwrap());
-static LOOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[-_ ]+|episode |ep\.? ?)(\d{1,4})(?:v\d)?(?:$|[ ._-]*[\[(]|[ ._]*-)").unwrap());
-static SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:season|series|staffel|s)[ ._-]*(\d{1,2})\b").unwrap());
+static LOOSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[-_ ]+|episode |ep\.? ?)(\d{1,4})(?:v\d)?(?:$|[ ._-]*[\[(]|[ ._]*-)").unwrap()
+});
+static SEASON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:season|series|staffel|s)[ ._-]*(\d{1,2})\b").unwrap());
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ ._(\[](19\d\d|20\d\d)(?:$|[ ._)\]])").unwrap());
-static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[{](tmdb|tvdb|imdb)(?:id)?[-=]([a-z0-9]+)[\]}]").unwrap());
+static ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[\[{](tmdb|tvdb|imdb)(?:id)?[-=]([a-z0-9]+)[\]}]").unwrap());
 static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\{[^}]*\}|\([^)]*\)").unwrap());
 static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[ ._-](?:2160p|1080p|720p|576p|480p|4k|uhd|bluray|blu-ray|brrip|bdrip|remux|web|web-?dl|webrip|hdtv|dvdrip|x26[45]|h\.?26[45]|hevc|10bit|proper|repack|extended|unrated|multi)\b.*$").unwrap()
+    let sharpness = "2160p|1080p|720p|576p|480p|4k|uhd";
+    let source = "bluray|blu-ray|brrip|bdrip|remux|web|web-?dl|webrip|hdtv|dvdrip";
+    let picture = r"x26[45]|h\.?26[45]|hevc|10bit";
+    let edition = "proper|repack|extended|unrated|multi";
+    Regex::new(&format!(r"(?i)[ ._-](?:{sharpness}|{source}|{picture}|{edition})\b.*$")).unwrap()
 });
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,10 +88,15 @@ pub fn walk(roots: &[PathBuf]) -> Vec<Found> {
                     }
                     continue;
                 }
-                let Some(mut one) = read_name(root, &path) else { continue };
+                let Some(mut one) = read_name(root, &path) else {
+                    continue;
+                };
                 one.size = meta.len();
                 let added = meta.created().or_else(|_| meta.modified()).ok();
-                one.added = added.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or_default();
+                one.added = added
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or_default();
                 found.push(one);
             }
         }
@@ -70,7 +107,10 @@ pub fn walk(roots: &[PathBuf]) -> Vec<Found> {
 /// the folder that holds everything of one film or show: the file's own, or the one above when that is a season
 pub fn title_folder(file: &Path) -> &Path {
     let own = file.parent().unwrap_or(file);
-    let season = own.file_name().map(|name| name.to_string_lossy()).is_some_and(|name| season(&name).is_some());
+    let season = own
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .is_some_and(|name| season(&name).is_some());
     if season { own.parent().unwrap_or(own) } else { own }
 }
 
@@ -87,17 +127,35 @@ fn read_name(root: &Path, file: &Path) -> Option<Found> {
         return None;
     }
     let stem = file.file_stem()?.to_string_lossy().into_owned();
-    if stem.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| word == "sample") || stem.to_lowercase().ends_with("-trailer") {
+    if stem
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "sample")
+        || stem.to_lowercase().ends_with("-trailer")
+    {
         return None;
     }
     // a folder names a title better than its files do, unless it only sorts
     let folder = title_folder(file);
-    let folder_name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let names_a_title = folder != root && folder.starts_with(root) && !SORTING.contains(&folder_name.to_lowercase().as_str());
-    let in_season = file.parent().and_then(|p| p.file_name()).and_then(|name| season(&name.to_string_lossy()));
+    let folder_name = folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let names_a_title =
+        folder != root && folder.starts_with(root) && !SORTING.contains(&folder_name.to_lowercase().as_str());
+    let in_season = file
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|name| season(&name.to_string_lossy()));
 
-    let numbers = EPISODE.captures(&stem).or_else(|| CROSS.captures(&stem)).map(|c| (c.get(0).unwrap(), c[1].parse(), c[2].parse()));
-    let mut one = Found { path: file.display().to_string(), ..Found::default() };
+    let numbers = EPISODE
+        .captures(&stem)
+        .or_else(|| CROSS.captures(&stem))
+        .map(|c| (c.get(0).unwrap(), c[1].parse(), c[2].parse()));
+    let mut one = Found {
+        path: file.display().to_string(),
+        ..Found::default()
+    };
     let mut before = stem.clone();
     if let Some((place, Ok(season), Ok(number))) = &numbers {
         one.episode = Some((*season, *number));
@@ -114,9 +172,17 @@ fn read_name(root: &Path, file: &Path) -> Option<Found> {
         }
     }
     let from_file = title(&before);
-    let from_folder = if names_a_title { title(&folder_name) } else { (String::new(), 0) };
+    let from_folder = if names_a_title {
+        title(&folder_name)
+    } else {
+        (String::new(), 0)
+    };
     // a film's folder may hold a whole collection, so there the file decides when it knows its year
-    let (name, year) = if one.episode.is_none() && from_file.1 > 0 || from_folder.0.is_empty() { from_file } else { from_folder };
+    let (name, year) = if one.episode.is_none() && from_file.1 > 0 || from_folder.0.is_empty() {
+        from_file
+    } else {
+        from_folder
+    };
     one.title = name;
     one.year = year;
     for text in [&folder_name, &stem] {
@@ -130,7 +196,10 @@ fn read_name(root: &Path, file: &Path) -> Option<Found> {
         }
     }
     let all = file.display().to_string().to_lowercase();
-    one.anime = all.split(['\\', '/']).any(|part| part == "anime" || part.starts_with("anime ")) || (stem.starts_with('[') && one.episode.is_some());
+    one.anime = all
+        .split(['\\', '/'])
+        .any(|part| part == "anime" || part.starts_with("anime "))
+        || (stem.starts_with('[') && one.episode.is_some());
     (!one.title.is_empty()).then_some(one)
 }
 
@@ -138,7 +207,9 @@ fn read_name(root: &Path, file: &Path) -> Option<Found> {
 fn title(text: &str) -> (String, i64) {
     // the last year counts: "2001 a space odyssey 1968"
     let year = YEAR.find_iter(text).last().filter(|found| found.start() > 0);
-    let number = year.and_then(|found| YEAR.captures(found.as_str())?[1].parse().ok()).unwrap_or(0);
+    let number = year
+        .and_then(|found| YEAR.captures(found.as_str())?[1].parse().ok())
+        .unwrap_or(0);
     let name = &text[..year.map(|found| found.start()).unwrap_or(text.len())];
     let name = BRACKETS.replace_all(name, " ");
     let name = RELEASE.replace(&name, "");
@@ -150,14 +221,25 @@ fn episode_name(rest: &str) -> String {
     let rest = RELEASE.replace(&rest, "");
     // anime repeats its number counted from the first season: " - 199 - scary monsters"
     let name = tidy(&rest);
-    let after = name.split_once(" - ").filter(|(number, _)| number.chars().all(|c| c.is_ascii_digit())).map(|(_, name)| name.to_string());
+    let after = name
+        .split_once(" - ")
+        .filter(|(number, _)| number.chars().all(|c| c.is_ascii_digit()))
+        .map(|(_, name)| name.to_string());
     after.unwrap_or(name)
 }
 
 fn tidy(text: &str) -> String {
     // dots and underscores stand for spaces only when there are no real ones
-    let text = if text.trim().contains(' ') { text.to_string() } else { text.replace(['.', '_'], " ") };
-    text.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches([' ', '-', '.', '_', ',']).to_string()
+    let text = if text.trim().contains(' ') {
+        text.to_string()
+    } else {
+        text.replace(['.', '_'], " ")
+    };
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches([' ', '-', '.', '_', ','])
+        .to_string()
 }
 
 #[cfg(test)]
@@ -170,11 +252,21 @@ mod tests {
 
     #[test]
     fn a_tidy_library() {
-        let one = read(r"D:\Media\Anime\JoJo's Bizarre Adventure (2012) [tvdbid-262954]\Season 06\JoJo's Bizarre Adventure (2012) - S06E09 - 199 - Scary Monsters (1) [WEBDL-1080p].mkv");
-        assert_eq!((one.title.as_str(), one.year, one.episode, one.anime), ("JoJo's Bizarre Adventure", 2012, Some((6, 9)), true));
+        let one = read(concat!(
+            r"D:\Media\Anime\JoJo's Bizarre Adventure (2012) [tvdbid-262954]\Season 06",
+            r"\JoJo's Bizarre Adventure (2012) - S06E09 - 199 - Scary Monsters (1) [WEBDL-1080p].mkv",
+        ));
+        assert_eq!(
+            (one.title.as_str(), one.year, one.episode, one.anime),
+            ("JoJo's Bizarre Adventure", 2012, Some((6, 9)), true)
+        );
         assert_eq!((one.name.as_str(), one.tvdb.as_str()), ("Scary Monsters", "262954"));
-        let one = read(r"D:\Media\Movies\Dune - Part Two (2024) [tmdbid-693134]\Dune - Part Two (2024) [Remux-2160p].mkv");
-        assert_eq!((one.title.as_str(), one.year, one.episode, one.tmdb.as_str()), ("Dune - Part Two", 2024, None, "693134"));
+        let one =
+            read(r"D:\Media\Movies\Dune - Part Two (2024) [tmdbid-693134]\Dune - Part Two (2024) [Remux-2160p].mkv");
+        assert_eq!(
+            (one.title.as_str(), one.year, one.episode, one.tmdb.as_str()),
+            ("Dune - Part Two", 2024, None, "693134")
+        );
     }
 
     #[test]
@@ -184,9 +276,15 @@ mod tests {
         let one = read(r"D:\Media\the.office.us.s03e07.720p.web.mkv");
         assert_eq!((one.title.as_str(), one.episode), ("the office us", Some((3, 7))));
         let one = read(r"D:\Media\Shows\Firefly\Season 1\04 - Shindig.avi");
-        assert_eq!((one.title.as_str(), one.episode, one.name.as_str()), ("Firefly", Some((1, 4)), "Shindig"));
+        assert_eq!(
+            (one.title.as_str(), one.episode, one.name.as_str()),
+            ("Firefly", Some((1, 4)), "Shindig")
+        );
         let one = read(r"D:\Media\[Group] Frieren - 05 [1080p].mkv");
-        assert_eq!((one.title.as_str(), one.episode, one.anime), ("Frieren", Some((1, 5)), true));
+        assert_eq!(
+            (one.title.as_str(), one.episode, one.anime),
+            ("Frieren", Some((1, 5)), true)
+        );
         let one = read(r"D:\Media\2001 A Space Odyssey (1968)\film.mp4");
         assert_eq!((one.title.as_str(), one.year), ("2001 A Space Odyssey", 1968));
         let one = read(r"D:\Media\Holiday.mp4");
@@ -195,7 +293,13 @@ mod tests {
 
     #[test]
     fn leaves_other_files_alone() {
-        assert_eq!(read_name(Path::new(r"D:\Media"), Path::new(r"D:\Media\a\sample.mkv")), None);
-        assert_eq!(read_name(Path::new(r"D:\Media"), Path::new(r"D:\Media\a\cover.jpg")), None);
+        assert_eq!(
+            read_name(Path::new(r"D:\Media"), Path::new(r"D:\Media\a\sample.mkv")),
+            None
+        );
+        assert_eq!(
+            read_name(Path::new(r"D:\Media"), Path::new(r"D:\Media\a\cover.jpg")),
+            None
+        );
     }
 }

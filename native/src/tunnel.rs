@@ -1,5 +1,5 @@
-//! setting up atlas's own vpn tunnel from inside atlas: which vpns there are, where each hands out its connection file, and
-//! the one step that needs an administrator. nothing but downloads and searches ever goes through that tunnel
+//! setting up atlas's own vpn tunnel from inside atlas: which vpns there are, where each hands out its connection file,
+//! and the one step that needs an administrator. nothing but downloads and searches ever goes through that tunnel
 use crate::app::{Note, Post};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -19,15 +19,51 @@ pub struct Provider {
 
 /// free plans are only named where they matter: hardly any of them lets a download through
 pub const PROVIDERS: [Provider; 9] = [
-    Provider { name: "NordVPN", about: "No file needed, only the service credentials from your Nord Account.", page: "" },
-    Provider { name: "Proton VPN", about: "Choose WireGuard and a P2P server. The free plan blocks downloads like these.", page: "https://account.protonvpn.com/downloads" },
-    Provider { name: "Mullvad", about: "Paid by the month, without giving a name or an email.", page: "https://mullvad.net/en/account/wireguard-config" },
-    Provider { name: "Surfshark", about: "Choose WireGuard or OpenVPN under manual setup.", page: "https://my.surfshark.com/vpn/manual-setup/main" },
-    Provider { name: "Private Internet Access", about: "Get an OpenVPN file from its generator.", page: "https://www.privateinternetaccess.com/account/ovpn-config-generator" },
-    Provider { name: "Windscribe", about: "Files need a paid plan.", page: "https://windscribe.com/getconfig/wireguard" },
-    Provider { name: "AirVPN", about: "Get a WireGuard file for Windows from its generator.", page: "https://airvpn.org/generator/" },
-    Provider { name: "IVPN", about: "Get a WireGuard file from your account.", page: "https://www.ivpn.net/account/wireguard-config" },
-    Provider { name: "Another VPN", about: "Any WireGuard (.conf) or OpenVPN (.ovpn) file works.", page: "" },
+    Provider {
+        name: "NordVPN",
+        about: "No file needed, only the service credentials from your Nord Account.",
+        page: "",
+    },
+    Provider {
+        name: "Proton VPN",
+        about: "Choose WireGuard and a P2P server. The free plan blocks downloads like these.",
+        page: "https://account.protonvpn.com/downloads",
+    },
+    Provider {
+        name: "Mullvad",
+        about: "Paid by the month, without giving a name or an email.",
+        page: "https://mullvad.net/en/account/wireguard-config",
+    },
+    Provider {
+        name: "Surfshark",
+        about: "Choose WireGuard or OpenVPN under manual setup.",
+        page: "https://my.surfshark.com/vpn/manual-setup/main",
+    },
+    Provider {
+        name: "Private Internet Access",
+        about: "Get an OpenVPN file from its generator.",
+        page: "https://www.privateinternetaccess.com/account/ovpn-config-generator",
+    },
+    Provider {
+        name: "Windscribe",
+        about: "Files need a paid plan.",
+        page: "https://windscribe.com/getconfig/wireguard",
+    },
+    Provider {
+        name: "AirVPN",
+        about: "Get a WireGuard file for Windows from its generator.",
+        page: "https://airvpn.org/generator/",
+    },
+    Provider {
+        name: "IVPN",
+        about: "Get a WireGuard file from your account.",
+        page: "https://www.ivpn.net/account/wireguard-config",
+    },
+    Provider {
+        name: "Another VPN",
+        about: "Any WireGuard (.conf) or OpenVPN (.ovpn) file works.",
+        page: "",
+    },
 ];
 
 /// whose tunnel is set up now
@@ -55,20 +91,37 @@ fn run(provider: usize, file: Option<PathBuf>) -> Result<Option<String>, String>
     let result = work.join("result.txt");
     let _ = std::fs::remove_file(&result);
     let quoted = |text: &str| format!("\"{}\"", text.replace('"', ""));
-    let mut words = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File {} -Work {} -Name {} -User $me", quoted(&script.to_string_lossy()), quoted(&work.to_string_lossy()), quoted(PROVIDERS[provider].name));
+    let mut words = format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File {} -Work {} -Name {} -User $me",
+        quoted(&script.to_string_lossy()),
+        quoted(&work.to_string_lossy()),
+        quoted(PROVIDERS[provider].name)
+    );
     match &file {
         Some(file) => words += &format!(" -File {}", quoted(&file.to_string_lossy())),
         None => words += " -Nord",
     }
     // powershell itself asks windows for the administrator, which nothing else here ever needs
     let ask = format!(
-        "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('{}'.Replace('$me', $me))",
+        "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; Start-Process powershell.exe -Verb RunAs \
+            -WindowStyle Hidden -Wait -ArgumentList ('{}'.Replace('$me', $me))",
         words.replace('\'', "''")
     );
-    let asked = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).creation_flags(CREATE_NO_WINDOW.0).status().map_err(failed)?;
+    let asked = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map_err(failed)?;
     let said = std::fs::read_to_string(&result);
     if let Ok(details) = std::fs::read_to_string(work.join("details.txt")) {
-        crate::log::write(&format!("vpn setup: {}", details.trim_start_matches('\u{feff}').lines().next().unwrap_or_default()));
+        crate::log::write(&format!(
+            "vpn setup: {}",
+            details
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .next()
+                .unwrap_or_default()
+        ));
     }
     let _ = std::fs::remove_dir_all(&work);
     if !asked.success() {

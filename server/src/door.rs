@@ -1,5 +1,5 @@
-//! doors to the programs behind atlas. they have no sign-in of their own and can't be reached from the network, so atlas
-//! stands in front of each: only somebody who is signed in here and decides gets through
+//! doors to the programs behind atlas. they have no sign-in of their own and can't be reached from the network, so
+//! atlas stands in front of each: only somebody who is signed in here and decides gets through
 use crate::helpers::Helpers;
 use crate::people::People;
 use crate::programs::LIST;
@@ -37,7 +37,11 @@ pub struct Doors {
 
 impl Doors {
     pub fn start(people: Arc<People>) -> Arc<Self> {
-        let doors = Arc::new(Self { people, tickets: Mutex::default(), open: Mutex::default() });
+        let doors = Arc::new(Self {
+            people,
+            tickets: Mutex::default(),
+            open: Mutex::default(),
+        });
         for (n, (id, _, _)) in LIST.iter().enumerate() {
             let port = FIRST_PORT + n as u16;
             match TcpListener::bind(("0.0.0.0", port)) {
@@ -75,29 +79,75 @@ impl Doors {
     fn meet(&self, mut visitor: TcpStream, id: &str) -> std::io::Result<()> {
         visitor.set_read_timeout(Some(PATIENCE))?;
         visitor.set_write_timeout(Some(QUIET))?;
-        let Some((head, rest)) = read_head(&mut visitor) else { return Ok(()) };
-        let Some(head) = Head::from_text(&head) else { return say(&mut visitor, "400 Bad Request", "", "That wasn't a question a browser asks.") };
+        let Some((head, rest)) = read_head(&mut visitor) else {
+            return Ok(());
+        };
+        let Some(head) = Head::from_text(&head) else {
+            return say(
+                &mut visitor,
+                "400 Bad Request",
+                "",
+                "That wasn't a question a browser asks.",
+            );
+        };
         if let Some(ticket) = head.path.strip_prefix("/atlas-door?ticket=") {
-            let token = self.tickets.lock().unwrap().remove(ticket).filter(|(_, until)| *until > Instant::now()).map(|(token, _)| token);
+            let token = self
+                .tickets
+                .lock()
+                .unwrap()
+                .remove(ticket)
+                .filter(|(_, until)| *until > Instant::now())
+                .map(|(token, _)| token);
             return match token.and_then(|token| keep(&self.open, &token, STAYS_OPEN)) {
-                Some(key) => say(&mut visitor, "303 See Other", &format!("Location: /\r\nSet-Cookie: {COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict\r\n"), ""),
-                None => say(&mut visitor, "401 Unauthorized", "", "This took too long. Open it again from Atlas, under Settings."),
+                Some(key) => say(
+                    &mut visitor,
+                    "303 See Other",
+                    &format!("Location: /\r\nSet-Cookie: {COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict\r\n"),
+                    "",
+                ),
+                None => say(
+                    &mut visitor,
+                    "401 Unauthorized",
+                    "",
+                    "This took too long. Open it again from Atlas, under Settings.",
+                ),
             };
         }
         if !self.may(&head) {
-            return say(&mut visitor, "401 Unauthorized", "", "Open this from Atlas, under Settings, Download programs.");
+            return say(
+                &mut visitor,
+                "401 Unauthorized",
+                "",
+                "Open this from Atlas, under Settings, Download programs.",
+            );
         }
         if !head.from_itself() {
-            return say(&mut visitor, "403 Forbidden", "", "Another page asked for this, so it wasn't done.");
+            return say(
+                &mut visitor,
+                "403 Forbidden",
+                "",
+                "Another page asked for this, so it wasn't done.",
+            );
         }
         let helpers = Helpers::find(std::path::Path::new(""), true);
-        let place = helpers.server(id).map(|server| server.address.trim_start_matches("http://").trim_end_matches('/').to_string());
+        let place = helpers.server(id).map(|server| {
+            server
+                .address
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string()
+        });
         let program = place.as_ref().and_then(|place| {
             let mut found = place.to_socket_addrs().ok()?;
             found.find_map(|one| TcpStream::connect_timeout(&one, PATIENCE).ok())
         });
         let (Some(mut program), Some(place)) = (program, place) else {
-            return say(&mut visitor, "502 Bad Gateway", "", "This program isn't running. It may be starting, so try again in a minute.");
+            return say(
+                &mut visitor,
+                "502 Bad Gateway",
+                "",
+                "This program isn't running. It may be starting, so try again in a minute.",
+            );
         };
         for side in [&visitor, &program] {
             side.set_read_timeout(Some(QUIET))?;
@@ -119,9 +169,21 @@ impl Doors {
 
     /// asked every time, so somebody who was removed is out soon
     fn may(&self, head: &Head) -> bool {
-        let key = head.get("cookie").and_then(|all| all.split(';').find_map(|one| one.trim().strip_prefix(COOKIE)?.strip_prefix('=')));
-        let token = key.and_then(|key| self.open.lock().unwrap().get(key).filter(|(_, until)| *until > Instant::now()).map(|(token, _)| token.clone()));
-        token.and_then(|token| self.people.who(&token)).is_some_and(|person| person.decides)
+        let key = head.get("cookie").and_then(|all| {
+            all.split(';')
+                .find_map(|one| one.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        });
+        let token = key.and_then(|key| {
+            self.open
+                .lock()
+                .unwrap()
+                .get(key)
+                .filter(|(_, until)| *until > Instant::now())
+                .map(|(token, _)| token.clone())
+        });
+        token
+            .and_then(|token| self.people.who(&token))
+            .is_some_and(|person| person.decides)
     }
 }
 
@@ -158,8 +220,15 @@ fn read_head(visitor: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 }
 
 fn say(visitor: &mut TcpStream, status: &str, more: &str, words: &str) -> std::io::Result<()> {
-    let head = "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n";
-    visitor.write_all(format!("HTTP/1.1 {status}\r\n{head}{more}Content-Length: {}\r\n\r\n{words}", words.len()).as_bytes())
+    let head = "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: \
+        no-referrer\r\nConnection: close\r\n";
+    visitor.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\n{head}{more}Content-Length: {}\r\n\r\n{words}",
+            words.len()
+        )
+        .as_bytes(),
+    )
 }
 
 struct Head {
@@ -177,25 +246,59 @@ impl Head {
         if !path.starts_with('/') || !first.next()?.starts_with("HTTP/1.") || first.next().is_some() {
             return None;
         }
-        let lines: Option<Vec<_>> = lines.map(|line| line.split_once(':').filter(|(name, _)| !name.is_empty() && !name.contains([' ', '\t'])).map(|(name, value)| (name.to_lowercase(), value.trim().to_string()))).collect();
-        lines.filter(|lines| !lines.iter().any(|(_, value)| value.contains(['\r', '\n']))).map(|lines| Self { method, path, lines })
+        let lines: Option<Vec<_>> = lines
+            .map(|line| {
+                line.split_once(':')
+                    .filter(|(name, _)| !name.is_empty() && !name.contains([' ', '\t']))
+                    .map(|(name, value)| (name.to_lowercase(), value.trim().to_string()))
+            })
+            .collect();
+        lines
+            .filter(|lines| !lines.iter().any(|(_, value)| value.contains(['\r', '\n'])))
+            .map(|lines| Self { method, path, lines })
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.lines.iter().find(|line| line.0 == name).map(|line| line.1.as_str())
+        self.lines
+            .iter()
+            .find(|line| line.0 == name)
+            .map(|line| line.1.as_str())
     }
 
     /// a page from somewhere else can make a browser ask, but the browser says so
     fn from_itself(&self) -> bool {
-        self.get("origin").is_none_or(|origin| origin.split_once("://").is_some_and(|(_, place)| Some(place) == self.get("host")))
+        self.get("origin").is_none_or(|origin| {
+            origin
+                .split_once("://")
+                .is_some_and(|(_, place)| Some(place) == self.get("host"))
+        })
     }
 
-    /// the same question the way the program expects it: from beside it, and nothing about who asks. one for each connection,
-    /// so every single one was looked at
+    /// the same question the way the program expects it: from beside it, and nothing about who asks. one for each
+    /// connection, so every single one was looked at
     fn for_program(&self, place: &str) -> String {
         let live = self.get("upgrade").is_some();
-        let mut text = format!("{} {} HTTP/1.1\r\nHost: {place}\r\nConnection: {}\r\n", self.method, self.path, if live { "Upgrade" } else { "close" });
-        let hidden = |name: &str| ["host", "connection", "keep-alive", "proxy-connection", "cookie", "origin", "referer", "forwarded", "x-real-ip"].contains(&name) || name.starts_with("x-forwarded-");
+        let mut text = format!(
+            "{} {} HTTP/1.1\r\nHost: {place}\r\nConnection: {}\r\n",
+            self.method,
+            self.path,
+            if live { "Upgrade" } else { "close" }
+        );
+        let hidden = |name: &str| {
+            [
+                "host",
+                "connection",
+                "keep-alive",
+                "proxy-connection",
+                "cookie",
+                "origin",
+                "referer",
+                "forwarded",
+                "x-real-ip",
+            ]
+            .contains(&name)
+                || name.starts_with("x-forwarded-")
+        };
         for (name, value) in self.lines.iter().filter(|line| !hidden(&line.0)) {
             text += &format!("{name}: {value}\r\n");
         }
@@ -213,9 +316,22 @@ mod tests {
 
     #[test]
     fn programs_hear_nothing_about_who_asks() {
-        let text = head("\r\nCookie: atlas-door=secret; other=1\r\nReferer: http://nas:8700/\r\nX-Forwarded-For: 1.2.3.4\r\nAccept: */*\r\nConnection: keep-alive").unwrap().for_program("sonarr:8989");
-        assert_eq!(text, "GET /series?a=1 HTTP/1.1\r\nHost: sonarr:8989\r\nConnection: close\r\naccept: */*\r\n\r\n");
-        assert!(head("\r\nUpgrade: websocket\r\nConnection: Upgrade").unwrap().for_program("a").contains("Connection: Upgrade\r\nupgrade: websocket"));
+        let text = head(
+            "\r\nCookie: atlas-door=secret; other=1\r\nReferer: http://nas:8700/\r\nX-Forwarded-For: \
+            1.2.3.4\r\nAccept: */*\r\nConnection: keep-alive",
+        )
+        .unwrap()
+        .for_program("sonarr:8989");
+        assert_eq!(
+            text,
+            "GET /series?a=1 HTTP/1.1\r\nHost: sonarr:8989\r\nConnection: close\r\naccept: */*\r\n\r\n"
+        );
+        assert!(
+            head("\r\nUpgrade: websocket\r\nConnection: Upgrade")
+                .unwrap()
+                .for_program("a")
+                .contains("Connection: Upgrade\r\nupgrade: websocket")
+        );
     }
 
     #[test]
@@ -235,11 +351,17 @@ mod tests {
 
     #[test]
     fn a_stranger_stays_outside_and_a_ticket_works_once() {
-        let doors = Arc::new(Doors { people: Arc::new(People::new("http://127.0.0.1:9".into(), "")), tickets: Mutex::default(), open: Mutex::default() });
+        let doors = Arc::new(Doors {
+            people: Arc::new(People::new("http://127.0.0.1:9".into(), "")),
+            tickets: Mutex::default(),
+            open: Mutex::default(),
+        });
         let ask = |path: &str, more: &str| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut visitor = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            visitor.write_all(format!("GET {path} HTTP/1.1\r\nHost: nas\r\n{more}\r\n").as_bytes()).unwrap();
+            visitor
+                .write_all(format!("GET {path} HTTP/1.1\r\nHost: nas\r\n{more}\r\n").as_bytes())
+                .unwrap();
             doors.meet(listener.accept().unwrap().0, "sonarr").unwrap();
             let mut answer = String::new();
             let _ = visitor.read_to_string(&mut answer);

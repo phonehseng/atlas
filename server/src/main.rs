@@ -1,5 +1,5 @@
-//! atlas without a window: gets titles with the programs beside it and serves a page for every phone and computer at home.
-//! people sign in with their jellyfin account, and jellyfin sends them the films
+//! atlas without a window: gets titles with the programs beside it and serves a page for every phone and computer at
+//! home. people sign in with their jellyfin account, and jellyfin sends them the films
 // what both versions of atlas do the same way is only written once, over there. each uses a part of it
 #![allow(dead_code)]
 mod adopt;
@@ -51,7 +51,10 @@ use std::path::PathBuf;
 
 /// a setting from the environment, which is how containers get theirs
 fn setting(name: &str, usual: &str) -> String {
-    std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| usual.into())
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| usual.into())
 }
 
 fn main() {

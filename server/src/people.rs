@@ -27,8 +27,16 @@ pub struct People {
 
 impl People {
     pub fn new(jellyfin: String, deciding: &str) -> Self {
-        let deciding = deciding.split(',').map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty()).collect();
-        Self { jellyfin, deciding, known: Mutex::default() }
+        let deciding = deciding
+            .split(',')
+            .map(|name| name.trim().to_lowercase())
+            .filter(|name| !name.is_empty())
+            .collect();
+        Self {
+            jellyfin,
+            deciding,
+            known: Mutex::default(),
+        }
     }
 
     /// None: nobody jellyfin knows
@@ -37,14 +45,28 @@ impl People {
         if token.is_empty() || token.len() > 200 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
-        if let Some((person, _)) = self.known.lock().unwrap().get(token).filter(|(_, since)| since.elapsed() < GOOD) {
+        if let Some((person, _)) = self
+            .known
+            .lock()
+            .unwrap()
+            .get(token)
+            .filter(|(_, since)| since.elapsed() < GOOD)
+        {
             return Some(person.clone());
         }
-        let server = Server { address: self.jellyfin.clone(), token: token.into(), ..Server::default() };
+        let server = Server {
+            address: self.jellyfin.clone(),
+            token: token.into(),
+            ..Server::default()
+        };
         let me: Value = serde_json::from_slice(&server.get("/Users/Me").ok()?).ok()?;
         let name = me["Name"].as_str()?.to_string();
         let decides = me["Policy"]["IsAdministrator"] == true || self.deciding.contains(&name.to_lowercase());
-        let person = Person { id: me["Id"].as_str()?.into(), name, decides };
+        let person = Person {
+            id: me["Id"].as_str()?.into(),
+            name,
+            decides,
+        };
         let mut known = self.known.lock().unwrap();
         known.retain(|_, (_, since)| since.elapsed() < GOOD);
         if known.len() < MOST {

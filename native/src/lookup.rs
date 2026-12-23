@@ -27,7 +27,10 @@ impl Show {
     /// databases number episodes differently, so the name counts first and the number only when no name fits
     pub fn episode(&self, name: &str, place: (i64, i64)) -> Option<&About> {
         let wanted = simple(name);
-        let named = self.episodes.values().find(|one| !wanted.is_empty() && simple(&one.name) == wanted);
+        let named = self
+            .episodes
+            .values()
+            .find(|one| !wanted.is_empty() && simple(&one.name) == wanted);
         named.or_else(|| self.episodes.get(&place))
     }
 }
@@ -47,15 +50,30 @@ const SHOWS: &str = "https://api.tvmaze.com";
 const FILMS: &str = "https://v3-cinemeta.strem.io";
 
 pub fn show(title: &str, year: i64, tvdb: &str) -> Answer<Show> {
-    let mut found = if tvdb.is_empty() { None } else { ask(SHOWS, &format!("/lookup/shows?thetvdb={tvdb}"))? };
+    let mut found = if tvdb.is_empty() {
+        None
+    } else {
+        ask(SHOWS, &format!("/lookup/shows?thetvdb={tvdb}"))?
+    };
     if found.is_none() {
         let list = ask(SHOWS, &format!("/search/shows?q={}", http::escape(title)))?.unwrap_or_default();
         let shows: Vec<&Value> = list.as_array().into_iter().flatten().map(|one| &one["show"]).collect();
-        found = best(&shows, title, year, |show| (text(&show["name"]), first_year(&show["premiered"]))).cloned();
+        found = best(&shows, title, year, |show| {
+            (text(&show["name"]), first_year(&show["premiered"]))
+        })
+        .cloned();
     }
-    let Some(id) = found.and_then(|show| show["id"].as_i64()) else { return Ok(None) };
-    let Some(show) = ask(SHOWS, &format!("/shows/{id}?embed[]=episodes&embed[]=images"))? else { return Ok(None) };
-    let backdrop = show["_embedded"]["images"].as_array().into_iter().flatten().find(|image| image["type"] == "background");
+    let Some(id) = found.and_then(|show| show["id"].as_i64()) else {
+        return Ok(None);
+    };
+    let Some(show) = ask(SHOWS, &format!("/shows/{id}?embed[]=episodes&embed[]=images"))? else {
+        return Ok(None);
+    };
+    let backdrop = show["_embedded"]["images"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|image| image["type"] == "background");
     let picture = |value: &Value| text(&value["image"]["original"]);
     let about = About {
         name: text(&show["name"]),
@@ -64,12 +82,16 @@ pub fn show(title: &str, year: i64, tvdb: &str) -> Answer<Show> {
         genres: words(&show["genres"]),
         rating: show["rating"]["average"].as_f64().unwrap_or(0.0),
         poster: picture(&show),
-        backdrop: backdrop.map(|image| text(&image["resolutions"]["original"]["url"])).unwrap_or_default(),
+        backdrop: backdrop
+            .map(|image| text(&image["resolutions"]["original"]["url"]))
+            .unwrap_or_default(),
         ..About::default()
     };
     let mut episodes = HashMap::new();
     for one in show["_embedded"]["episodes"].as_array().into_iter().flatten() {
-        let (Some(season), Some(number)) = (one["season"].as_i64(), one["number"].as_i64()) else { continue };
+        let (Some(season), Some(number)) = (one["season"].as_i64(), one["number"].as_i64()) else {
+            continue;
+        };
         let about = About {
             name: text(&one["name"]),
             overview: plain(&text(&one["summary"])),
@@ -85,17 +107,31 @@ pub fn show(title: &str, year: i64, tvdb: &str) -> Answer<Show> {
 pub fn film(title: &str, year: i64, imdb: &str) -> Answer<About> {
     let mut id = imdb.to_string();
     if id.is_empty() {
-        let list = ask(FILMS, &format!("/catalog/movie/top/search={}.json", http::escape(title)))?.unwrap_or_default();
+        let list = ask(
+            FILMS,
+            &format!("/catalog/movie/top/search={}.json", http::escape(title)),
+        )?
+        .unwrap_or_default();
         let films: Vec<&Value> = list["metas"].as_array().into_iter().flatten().collect();
-        let Some(film) = best(&films, title, year, |film| (text(&film["name"]), first_year(&film["releaseInfo"]))) else { return Ok(None) };
+        let Some(film) = best(&films, title, year, |film| {
+            (text(&film["name"]), first_year(&film["releaseInfo"]))
+        }) else {
+            return Ok(None);
+        };
         id = text(&film["id"]);
     }
-    let Some(answer) = ask(FILMS, &format!("/meta/movie/{}.json", http::escape(&id)))? else { return Ok(None) };
+    let Some(answer) = ask(FILMS, &format!("/meta/movie/{}.json", http::escape(&id)))? else {
+        return Ok(None);
+    };
     let film = &answer["meta"];
     if film["name"].is_null() {
         return Ok(None);
     }
-    let minutes: f64 = text(&film["runtime"]).split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0.0);
+    let minutes: f64 = text(&film["runtime"])
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0.0);
     Ok(Some(About {
         name: text(&film["name"]),
         year: first_year(&film["releaseInfo"]),
@@ -131,13 +167,21 @@ fn best<'a>(list: &[&'a Value], title: &str, year: i64, facts: impl Fn(&Value) -
         let (name, wanted) = (simple(&name), simple(title));
         let alike = name.chars().zip(wanted.chars()).take_while(|(a, b)| a == b).count();
         let whole = alike >= 4 && alike == name.chars().count().min(wanted.chars().count());
-        if year == 0 { whole } else { its_year == year && alike >= 10 }
+        if year == 0 {
+            whole
+        } else {
+            its_year == year && alike >= 10
+        }
     })
 }
 
 /// letters and digits only: file names can't hold every sign a title has
 pub fn simple(name: &str) -> String {
-    name.to_lowercase().replace('&', "and").chars().filter(|c| c.is_alphanumeric()).collect()
+    name.to_lowercase()
+        .replace('&', "and")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 fn text(value: &Value) -> String {
@@ -145,7 +189,19 @@ fn text(value: &Value) -> String {
 }
 
 fn words(value: &Value) -> Vec<String> {
-    value.as_array().into_iter().flatten().map(text).map(|word| if word == "Science-Fiction" { "Sci-Fi".into() } else { word }).collect()
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .map(|word| {
+            if word == "Science-Fiction" {
+                "Sci-Fi".into()
+            } else {
+                word
+            }
+        })
+        .collect()
 }
 
 fn first_year(value: &Value) -> i64 {
@@ -164,7 +220,14 @@ fn plain(page: &str) -> String {
             _ => {}
         }
     }
-    for (sign, letter) in [("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] {
+    for (sign, letter) in [
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&"),
+    ] {
         out = out.replace(sign, letter);
     }
     out.trim().to_string()
@@ -177,7 +240,8 @@ mod tests {
 
     #[test]
     fn picks_the_right_one_or_none() {
-        let list = json!([{"n": "Fight Club: Members Only", "y": "2006"}, {"n": "Fight Club", "y": "2023"}, {"n": "Fight Club", "y": "1999"}]);
+        let list = json!([{"n": "Fight Club: Members Only", "y": "2006"}, {"n": "Fight Club", "y": "2023"},
+            {"n": "Fight Club", "y": "1999"}]);
         let list: Vec<&Value> = list.as_array().unwrap().iter().collect();
         let facts = |one: &Value| (text(&one["n"]), first_year(&one["y"]));
         assert_eq!(best(&list, "Fight Club", 1999, facts).unwrap()["y"], "1999");
@@ -186,9 +250,28 @@ mod tests {
         let one = |name: &str, year: &str| json!({"n": name, "y": year});
         assert!(best(&[&one("Frieren: Beyond Journey's End", "2023")], "Frieren", 0, facts).is_some());
         assert!(best(&[&one("The Office", "2005")], "the office us", 0, facts).is_some());
-        assert!(best(&[&one("Harry Potter and the Sorcerer's Stone", "2001")], "Harry Potter and the Philosopher's Stone", 2001, facts).is_some());
-        assert!(best(&[&one("Harry Potter and the Goblet of Fire", "2005")], "Harry Potter and the Philosopher's Stone", 2001, facts).is_none());
-        assert_eq!(simple("Percy Jackson & the Olympians: The Lightning Thief"), simple("Percy Jackson and the Olympians - The Lightning Thief"));
+        assert!(
+            best(
+                &[&one("Harry Potter and the Sorcerer's Stone", "2001")],
+                "Harry Potter and the Philosopher's Stone",
+                2001,
+                facts
+            )
+            .is_some()
+        );
+        assert!(
+            best(
+                &[&one("Harry Potter and the Goblet of Fire", "2005")],
+                "Harry Potter and the Philosopher's Stone",
+                2001,
+                facts
+            )
+            .is_none()
+        );
+        assert_eq!(
+            simple("Percy Jackson & the Olympians: The Lightning Thief"),
+            simple("Percy Jackson and the Olympians - The Lightning Thief")
+        );
     }
 
     #[test]

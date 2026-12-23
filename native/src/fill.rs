@@ -57,8 +57,14 @@ pub struct Keeper {
 impl Keeper {
     pub fn start(home: PathBuf, folders: Vec<PathBuf>, server: Server, user: String, post: Post) -> Self {
         let event = unsafe { CreateEventW(None, false, false, None) }.unwrap_or_default();
-        let wishes = Arc::new(Mutex::new(Wishes { folders, ..Wishes::default() }));
-        let keeper = Self { wishes: wishes.clone(), wake: event.0 as isize };
+        let wishes = Arc::new(Mutex::new(Wishes {
+            folders,
+            ..Wishes::default()
+        }));
+        let keeper = Self {
+            wishes: wishes.clone(),
+            wake: event.0 as isize,
+        };
         let wake = keeper.wake;
         std::thread::spawn(move || {
             let library = Library::open(&home).unwrap_or_else(|error| {
@@ -69,7 +75,16 @@ impl Keeper {
             match Connection::open(home.join("catalog.db")) {
                 Ok(db) => {
                     let _ = db.busy_timeout(Duration::from_secs(5));
-                    Worker { home, db, server, user, post, wishes, wake }.run();
+                    Worker {
+                        home,
+                        db,
+                        server,
+                        user,
+                        post,
+                        wishes,
+                        wake,
+                    }
+                    .run();
                 }
                 Err(error) => crate::log::write(&format!("the library can't be filled: {error}")),
             }
@@ -164,7 +179,16 @@ impl Worker {
             if !watched {
                 crate::log::write(&format!("{} of {} folders are watched", watches.len(), folders.len()));
             }
-            self.wait(&watches, if !watched { SOON } else if complete { ANYWAY } else { AGAIN });
+            self.wait(
+                &watches,
+                if !watched {
+                    SOON
+                } else if complete {
+                    ANYWAY
+                } else {
+                    AGAIN
+                },
+            );
             for watch in watches {
                 let _ = unsafe { FindCloseChangeNotification(watch) };
             }
@@ -173,11 +197,18 @@ impl Worker {
 
     /// returns when the folders should be read again; smaller wishes are granted on the way
     fn wait(&self, watches: &[HANDLE], patience: u32) {
-        let handles: Vec<HANDLE> = [HANDLE(self.wake as *mut _)].into_iter().chain(watches.iter().copied()).collect();
+        let handles: Vec<HANDLE> = [HANDLE(self.wake as *mut _)]
+            .into_iter()
+            .chain(watches.iter().copied())
+            .collect();
         while unsafe { WaitForMultipleObjects(&handles, false, patience) } == WAIT_OBJECT_0 {
             let (segments, folders_changed, look) = {
                 let mut wishes = self.wishes.lock().unwrap();
-                (std::mem::take(&mut wishes.segments), std::mem::take(&mut wishes.folders_changed), std::mem::take(&mut wishes.look))
+                (
+                    std::mem::take(&mut wishes.segments),
+                    std::mem::take(&mut wishes.folders_changed),
+                    std::mem::take(&mut wishes.look),
+                )
             };
             if look {
                 break; // after the pause below, for a file that is only just there
@@ -186,9 +217,16 @@ impl Worker {
                 return;
             }
             for id in segments.into_iter().filter(|id| !id.starts_with("local:")) {
-                let there: Option<String> = self.db.query_row("SELECT source FROM items WHERE id = ?1", [&id], |row| row.get(0)).optional().ok().flatten();
+                let there: Option<String> = self
+                    .db
+                    .query_row("SELECT source FROM items WHERE id = ?1", [&id], |row| row.get(0))
+                    .optional()
+                    .ok()
+                    .flatten();
                 let data = match there.as_deref() {
-                    Some(jellyfin::NAS) => nas::link().and_then(|link| jellyfin::segments(&self.db, &link.jellyfin, &id).ok()),
+                    Some(jellyfin::NAS) => {
+                        nas::link().and_then(|link| jellyfin::segments(&self.db, &link.jellyfin, &id).ok())
+                    }
                     _ if self.has_server() => jellyfin::segments(&self.db, &self.server, &id).ok(),
                     _ => None,
                 };
@@ -270,18 +308,28 @@ impl Worker {
     fn leave_folders(&self) -> rusqlite::Result<()> {
         let (left, kept, fresh) = {
             let mut wishes = self.wishes.lock().unwrap();
-            (std::mem::take(&mut wishes.left), wishes.folders.clone(), std::mem::take(&mut wishes.fresh))
+            (
+                std::mem::take(&mut wishes.left),
+                wishes.folders.clone(),
+                std::mem::take(&mut wishes.fresh),
+            )
         };
         if fresh {
-            self.db.execute("UPDATE items SET data = json_remove(data, '$.asked', '$.found') WHERE source = 'local'", [])?;
+            self.db.execute(
+                "UPDATE items SET data = json_remove(data, '$.asked', '$.found') WHERE source = 'local'",
+                [],
+            )?;
         }
         if left.is_empty() {
             return Ok(());
         }
         // what a server told about comes from its own list of folders, and stays
         let rows: Vec<(String, String)> = {
-            let mut ask = self.db.prepare("SELECT id, path FROM items WHERE source = 'local' AND path IS NOT NULL")?;
-            ask.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+            let mut ask = self
+                .db
+                .prepare("SELECT id, path FROM items WHERE source = 'local' AND path IS NOT NULL")?;
+            ask.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
         };
         let work = self.db.unchecked_transaction()?;
         for (id, _) in rows.iter().filter(|(_, path)| is_left(Path::new(path), &left, &kept)) {
@@ -323,7 +371,9 @@ impl Worker {
 
     /// (id, type, path) of everything with a file
     fn files(&self) -> rusqlite::Result<Vec<(String, String, String)>> {
-        let mut ask = self.db.prepare("SELECT id, type, path FROM items WHERE type IN ('Movie','Episode') AND path IS NOT NULL")?;
+        let mut ask = self
+            .db
+            .prepare("SELECT id, type, path FROM items WHERE type IN ('Movie','Episode') AND path IS NOT NULL")?;
         let rows = ask.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
@@ -338,21 +388,35 @@ impl Worker {
         let gone: Vec<&(String, String, String)> = known
             .iter()
             .filter(|(_, _, path)| !there.contains(&path.to_lowercase()))
-            .filter(|(_, _, path)| folders.iter().any(|folder| Path::new(path).starts_with(folder)) && !Path::new(path).exists())
+            .filter(|(_, _, path)| {
+                folders.iter().any(|folder| Path::new(path).starts_with(folder)) && !Path::new(path).exists()
+            })
             .collect();
         let gone_ids: HashSet<&str> = gone.iter().map(|(id, _, _)| id.as_str()).collect();
         let mut shows: HashMap<String, String> = HashMap::new(); // a show's folder -> its id
         {
-            let mut ask = self.db.prepare("SELECT series_id, path FROM items WHERE type = 'Episode' AND series_id IS NOT NULL AND path IS NOT NULL")?;
+            let mut ask = self.db.prepare(
+                "SELECT series_id, path FROM items WHERE type = 'Episode' AND series_id IS \
+                NOT NULL AND path IS NOT NULL",
+            )?;
             for row in ask.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
                 let (series, path) = row?;
-                shows.insert(scan::title_folder(Path::new(&path)).display().to_string().to_lowercase(), series);
+                shows.insert(
+                    scan::title_folder(Path::new(&path))
+                        .display()
+                        .to_string()
+                        .to_lowercase(),
+                    series,
+                );
             }
         }
         let work = self.db.unchecked_transaction()?;
         let mut changed = false;
         let mut replaced: HashSet<String> = HashSet::new();
-        for one in found.iter().filter(|one| !known_paths.contains(&one.path.to_lowercase())) {
+        for one in found
+            .iter()
+            .filter(|one| !known_paths.contains(&one.path.to_lowercase()))
+        {
             if let Some(id) = add(&work, one, &mut shows, &gone_ids)? {
                 replaced.insert(id);
                 changed = true;
@@ -372,9 +436,15 @@ impl Worker {
     /// asks for descriptions of what the folders brought; the window shows them as they come
     fn describe(&self) -> Result<(), String> {
         let rows: Vec<Value> = {
-            let mut ask = self.db.prepare("SELECT data FROM items WHERE source = 'local'").map_err(|e| e.to_string())?;
-            let rows = ask.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-            rows.filter_map(|data| serde_json::from_str::<Value>(&data.ok()?).ok()).collect()
+            let mut ask = self
+                .db
+                .prepare("SELECT data FROM items WHERE source = 'local'")
+                .map_err(|e| e.to_string())?;
+            let rows = ask
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|data| serde_json::from_str::<Value>(&data.ok()?).ok())
+                .collect()
         };
         let open = |row: &&Value| row["found"] != true && now() - row["asked"].as_f64().unwrap_or(0.0) > ASK_AGAIN;
         let mut shown = std::time::Instant::now();
@@ -396,22 +466,40 @@ impl Worker {
         }
         let mut shows: HashMap<String, Vec<&Value>> = HashMap::new();
         for episode in rows.iter().filter(|row| row["type"] == "Episode").filter(open) {
-            shows.entry(episode["series_id"].as_str().unwrap_or_default().to_string()).or_default().push(episode);
+            shows
+                .entry(episode["series_id"].as_str().unwrap_or_default().to_string())
+                .or_default()
+                .push(episode);
         }
         for (id, episodes) in shows {
-            let show: Option<String> =
-                self.db.query_row("SELECT data FROM items WHERE id = ?1", [&id], |row| row.get(0)).optional().map_err(|e| e.to_string())?;
-            let Some(show) = show.and_then(|data| serde_json::from_str::<Value>(&data).ok()) else { continue };
+            let show: Option<String> = self
+                .db
+                .query_row("SELECT data FROM items WHERE id = ?1", [&id], |row| row.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(show) = show.and_then(|data| serde_json::from_str::<Value>(&data).ok()) else {
+                continue;
+            };
             let title = show["name"].as_str().unwrap_or_default();
             let answer = lookup::show(title, show["year"].as_i64().unwrap_or(0), &id_of(&show, "Tvdb"))?;
             if show["source"] == "local" {
                 self.save(&show, answer.as_ref().map(|answer| &answer.about), true);
             }
             for episode in episodes {
-                let place = (episode["season_no"].as_i64().unwrap_or(0), episode["episode_no"].as_i64().unwrap_or(0));
+                let place = (
+                    episode["season_no"].as_i64().unwrap_or(0),
+                    episode["episode_no"].as_i64().unwrap_or(0),
+                );
                 // the file's own name for an episode is kept; numbering differs between databases, names don't lie
-                let name = episode["name"].as_str().filter(|name| !name.starts_with("Episode ")).unwrap_or_default();
-                self.save(episode, answer.as_ref().and_then(|answer| answer.episode(name, place)), name.is_empty());
+                let name = episode["name"]
+                    .as_str()
+                    .filter(|name| !name.starts_with("Episode "))
+                    .unwrap_or_default();
+                self.save(
+                    episode,
+                    answer.as_ref().and_then(|answer| answer.episode(name, place)),
+                    name.is_empty(),
+                );
             }
             let rename = "UPDATE items SET data = json_set(data, '$.series_name',
                 (SELECT json_extract(data, '$.name') FROM items WHERE id = ?1)) WHERE series_id = ?1";
@@ -445,7 +533,10 @@ impl Worker {
                 row["thumb"] = about.poster.clone().into();
             }
         }
-        if let Err(error) = self.db.execute("UPDATE items SET data = ?2 WHERE id = ?1", params![row["id"].as_str(), row.to_string()]) {
+        if let Err(error) = self.db.execute(
+            "UPDATE items SET data = ?2 WHERE id = ?1",
+            params![row["id"].as_str(), row.to_string()],
+        ) {
             crate::log::write(&format!("a description wasn't saved: {error}"));
         }
     }
@@ -462,7 +553,11 @@ fn library_folder<'a>(title: &str, file: &'a Path) -> Option<&'a Path> {
     let folder = scan::title_folder(file);
     let name = lookup::simple(&folder.file_name()?.to_string_lossy());
     let title = lookup::simple(title);
-    let root = if !title.is_empty() && name.starts_with(&title) { folder.parent()? } else { folder };
+    let root = if !title.is_empty() && name.starts_with(&title) {
+        folder.parent()?
+    } else {
+        folder
+    };
     root.parent().map(|_| root) // never a whole drive
 }
 
@@ -473,29 +568,54 @@ fn local_id(kind: &str, title: &str, year: i64) -> String {
 }
 
 /// puts a file into the library; the id of its entry when that changed something
-fn add(db: &Connection, one: &Found, shows: &mut HashMap<String, String>, gone: &HashSet<&str>) -> rusqlite::Result<Option<String>> {
-    let shelf = |usual: &str| if one.anime { "anime".to_string() } else { usual.to_string() };
+fn add(
+    db: &Connection,
+    one: &Found,
+    shows: &mut HashMap<String, String>,
+    gone: &HashSet<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let shelf = |usual: &str| {
+        if one.anime {
+            "anime".to_string()
+        } else {
+            usual.to_string()
+        }
+    };
     let provider = json!({"Tvdb": one.tvdb, "Tmdb": one.tmdb, "Imdb": one.imdb});
     let entry = |id: &str, kind: &str, name: &str| {
-        json!({"id": id, "type": kind, "source": "local", "library": shelf(if kind == "Movie" { "movies" } else { "shows" }), "name": name,
-               "sort_name": sort_name(name), "year": one.year, "path": one.path, "added": one.added, "provider": provider})
+        json!({"id": id, "type": kind, "source": "local",
+            "library": shelf(if kind == "Movie" { "movies" } else { "shows" }), "name": name,
+               "sort_name": sort_name(name), "year": one.year, "path": one.path, "added": one.added,
+               "provider": provider})
     };
     let put = |row: &Value| {
         db.execute(
-            "INSERT OR REPLACE INTO items (id, type, source, series_id, season_id, path, data) VALUES (?1, ?2, 'local', ?3, NULL, ?4, ?5)",
-            params![row["id"].as_str(), row["type"].as_str(), row["series_id"].as_str(), row["path"].as_str(), row.to_string()],
+            "INSERT OR REPLACE INTO items (id, type, source, series_id, season_id, path, data) VALUES (?1, ?2, \
+                'local', ?3, NULL, ?4, ?5)",
+            params![
+                row["id"].as_str(),
+                row["type"].as_str(),
+                row["series_id"].as_str(),
+                row["path"].as_str(),
+                row.to_string()
+            ],
         )
     };
     let Some((season, number)) = one.episode else {
         let id = local_id("movie", &one.title, one.year);
         return replace_or(db, one, &id, gone, || put(&entry(&id, "Movie", &one.title)).map(|_| ()));
     };
-    let folder = scan::title_folder(Path::new(&one.path)).display().to_string().to_lowercase();
+    let folder = scan::title_folder(Path::new(&one.path))
+        .display()
+        .to_string()
+        .to_lowercase();
     let series = match shows.get(&folder).filter(|id| !id.starts_with("local:")) {
         Some(id) => id.clone(),
         None => {
             let id = local_id("series", &one.title, one.year);
-            let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1)", [&id], |row| row.get(0))?;
+            let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1)", [&id], |row| {
+                row.get(0)
+            })?;
             if !exists {
                 let mut row = entry(&id, "Series", &one.title);
                 row["path"] = Value::Null;
@@ -513,11 +633,25 @@ fn add(db: &Connection, one: &Found, shows: &mut HashMap<String, String>, gone: 
             |row| row.get(0),
         )
         .optional()?;
-    let id = same.unwrap_or_else(|| format!("{}:s{season:02}e{number:02}", series.replace("local:series:", "local:ep:")));
+    let id = same.unwrap_or_else(|| {
+        format!(
+            "{}:s{season:02}e{number:02}",
+            series.replace("local:series:", "local:ep:")
+        )
+    });
     replace_or(db, one, &id, gone, || {
-        let name = if one.name.is_empty() { format!("Episode {number}") } else { one.name.clone() };
-        let show: String =
-            db.query_row("SELECT json_extract(data, '$.name') FROM items WHERE id = ?1", [&series], |row| row.get(0)).unwrap_or(one.title.clone());
+        let name = if one.name.is_empty() {
+            format!("Episode {number}")
+        } else {
+            one.name.clone()
+        };
+        let show: String = db
+            .query_row(
+                "SELECT json_extract(data, '$.name') FROM items WHERE id = ?1",
+                [&series],
+                |row| row.get(0),
+            )
+            .unwrap_or(one.title.clone());
         let mut row = entry(&id, "Episode", &name);
         row["series_id"] = series.clone().into();
         row["series_name"] = show.into();
@@ -535,11 +669,16 @@ fn replace_or(
     gone: &HashSet<&str>,
     create: impl FnOnce() -> rusqlite::Result<()>,
 ) -> rusqlite::Result<Option<String>> {
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1)", [id], |row| row.get(0))?;
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1)", [id], |row| {
+        row.get(0)
+    })?;
     if !exists {
         create()?;
     } else if gone.contains(id) {
-        db.execute("UPDATE items SET path = ?2, data = json_set(data, '$.path', ?2) WHERE id = ?1", params![id, one.path])?;
+        db.execute(
+            "UPDATE items SET path = ?2, data = json_set(data, '$.path', ?2) WHERE id = ?1",
+            params![id, one.path],
+        )?;
     } else {
         return Ok(None);
     }
@@ -548,9 +687,12 @@ fn replace_or(
 
 fn sort_name(name: &str) -> String {
     let lower = name.to_lowercase();
-    ["the ", "a ", "an "].iter().find_map(|article| lower.strip_prefix(article)).unwrap_or(&lower).to_string()
+    ["the ", "a ", "an "]
+        .iter()
+        .find_map(|article| lower.strip_prefix(article))
+        .unwrap_or(&lower)
+        .to_string()
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -560,15 +702,31 @@ mod tests {
     fn a_folder_inside_another_one_stays_when_the_other_goes() {
         let left = [PathBuf::from(r"D:\Media")];
         assert!(is_left(Path::new(r"D:\Media\Films\a.mkv"), &left, &[]));
-        assert!(!is_left(Path::new(r"D:\Media\Films\a.mkv"), &left, &[r"D:\Media\Films".into()]));
+        assert!(!is_left(
+            Path::new(r"D:\Media\Films\a.mkv"),
+            &left,
+            &[r"D:\Media\Films".into()]
+        ));
         assert!(!is_left(Path::new(r"D:\Media 2\a.mkv"), &left, &[]));
     }
 
     #[test]
     fn a_library_is_one_folder_above_its_titles_or_around_loose_files() {
-        let of = |title: &str, path: &'static str| library_folder(title, Path::new(path)).map(|root| root.display().to_string());
-        assert_eq!(of("Initial D", r"D:\Media\Anime\Initial D (1998) [tvdbid-1]\Season 01\a.mkv").as_deref(), Some(r"D:\Media\Anime"));
-        assert_eq!(of("The Matrix", r"C:\Users\me\Films\matrix.mkv").as_deref(), Some(r"C:\Users\me\Films"));
+        let of = |title: &str, path: &'static str| {
+            library_folder(title, Path::new(path)).map(|root| root.display().to_string())
+        };
+        assert_eq!(
+            of(
+                "Initial D",
+                r"D:\Media\Anime\Initial D (1998) [tvdbid-1]\Season 01\a.mkv"
+            )
+            .as_deref(),
+            Some(r"D:\Media\Anime")
+        );
+        assert_eq!(
+            of("The Matrix", r"C:\Users\me\Films\matrix.mkv").as_deref(),
+            Some(r"C:\Users\me\Films")
+        );
         assert_eq!(of("Up", r"D:\Up (2009)\Up.mkv"), None);
     }
 }

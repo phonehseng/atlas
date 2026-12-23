@@ -47,7 +47,10 @@ fn for_watching(site: &Value) -> bool {
     const FILMS: i64 = 2;
     const SHOWS: i64 = 5;
     const ADULT: i64 = 6;
-    let kinds: Vec<i64> = list(&site["capabilities"]["categories"]).filter_map(|kind| kind["id"].as_i64()).map(|id| id / 1000).collect();
+    let kinds: Vec<i64> = list(&site["capabilities"]["categories"])
+        .filter_map(|kind| kind["id"].as_i64())
+        .map(|id| id / 1000)
+        .collect();
     // general sites have a corner for adults as well; one without any other shelves is only that
     let general = kinds.iter().any(|kind| [1, 3, 4].contains(kind));
     kinds.iter().any(|kind| [FILMS, SHOWS].contains(kind)) && (general || !kinds.contains(&ADULT))
@@ -86,7 +89,10 @@ pub fn add(server: &Server, sites: &[(String, String)]) -> Result<Vec<String>, S
     let offered = read(server, "/api/v1/indexer/schema")?;
     let mine = read(server, "/api/v1/indexer")?;
     let profile = read(server, "/api/v1/appprofile")?[0]["id"].as_i64().unwrap_or(1);
-    let helpers: Vec<Value> = list(&read(server, "/api/v1/indexerproxy")?).flat_map(|one| list(&one["tags"])).cloned().collect();
+    let helpers: Vec<Value> = list(&read(server, "/api/v1/indexerproxy")?)
+        .flat_map(|one| list(&one["tags"]))
+        .cloned()
+        .collect();
     let mut failed = Vec::new();
     for (site, address) in sites {
         if list(&mine).any(|one| text(one, "definitionName") == site) {
@@ -97,7 +103,11 @@ pub fn add(server: &Server, sites: &[(String, String)]) -> Result<Vec<String>, S
             continue;
         };
         let ready = ready(one, address, profile, &helpers);
-        if text(one, "privacy") != "public" || server.call("POST", "/api/v1/indexer", Some(&ready.to_string())).is_err() {
+        if text(one, "privacy") != "public"
+            || server
+                .call("POST", "/api/v1/indexer", Some(&ready.to_string()))
+                .is_err()
+        {
             failed.push(text(one, "name").to_string());
         }
     }
@@ -113,7 +123,11 @@ pub fn remove(server: &Server, number: i64) -> Result<(), String> {
 
 /// sonarr and radarr search the sites prowlarr hands them
 fn tell_the_others(server: &Server) {
-    let _ = server.call("POST", "/api/v1/command", Some(&json!({"name": "ApplicationIndexerSync"}).to_string()));
+    let _ = server.call(
+        "POST",
+        "/api/v1/command",
+        Some(&json!({"name": "ApplicationIndexerSync"}).to_string()),
+    );
 }
 
 /// what prowlarr wants to be sent for a site it offered
@@ -150,7 +164,10 @@ pub fn save(server: &Server, file: &Path) -> Result<(), String> {
 fn to_file(mine: &Value) -> Value {
     let sites: Vec<Value> = list(mine)
         .map(|one| {
-            let address = list(&one["fields"]).find(|field| text(field, "name") == "baseUrl").map(|field| text(field, "value")).unwrap_or_default();
+            let address = list(&one["fields"])
+                .find(|field| text(field, "name") == "baseUrl")
+                .map(|field| text(field, "value"))
+                .unwrap_or_default();
             json!({"name": text(one, "name"), "site": text(one, "definitionName"), "address": address})
         })
         .collect();
@@ -166,14 +183,24 @@ pub fn load(server: &Server, file: &Path) -> Result<String, String> {
         return Ok(WRONG.into());
     }
     let failed = add(server, &sites)?;
-    Ok(if failed.is_empty() { "Your sources are ready.".into() } else { format!("Ready, except for {}. They need an account or didn't answer.", failed.join(", ")) })
+    Ok(if failed.is_empty() {
+        "Your sources are ready.".into()
+    } else {
+        format!(
+            "Ready, except for {}. They need an account or didn't answer.",
+            failed.join(", ")
+        )
+    })
 }
 
 fn from_file(kept: &Value) -> Vec<(String, String)> {
     if kept["atlas_sources"] != 1 {
         return Vec::new();
     }
-    list(&kept["sources"]).map(|one| (text(one, "site").to_string(), text(one, "address").to_string())).filter(|one| !one.0.is_empty()).collect()
+    list(&kept["sources"])
+        .map(|one| (text(one, "site").to_string(), text(one, "address").to_string()))
+        .filter(|one| !one.0.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -181,29 +208,48 @@ mod tests {
     use super::*;
 
     fn offered() -> Value {
-        json!([{"name": "Open", "definitionName": "open", "privacy": "public", "language": "en-US", "capabilities": {"categories": [{"id": 5000}]}, "indexerUrls": ["https://a/", "https://b/"],
+        json!([{"name": "Open", "definitionName": "open", "privacy": "public", "language": "en-US",
+            "capabilities": {"categories": [{"id": 5000}]}, "indexerUrls": ["https://a/", "https://b/"],
                 "fields": [{"name": "baseUrl"}, {"name": "info_flaresolverr"}]},
-               {"name": "Members", "definitionName": "members", "privacy": "private", "language": "en-US", "fields": []},
-               {"name": "Archive", "definitionName": "internetarchive", "privacy": "public", "language": "en-US", "capabilities": {"categories": [{"id": 2000}, {"id": 3000}]}, "fields": []},
-               {"name": "Adults", "definitionName": "adults", "privacy": "public", "capabilities": {"categories": [{"id": 6000}, {"id": 2000}]}, "fields": []},
-               {"name": "Books", "definitionName": "books", "privacy": "public", "capabilities": {"categories": [{"id": 7000}]}, "fields": []}])
+               {"name": "Members", "definitionName": "members", "privacy": "private", "language": "en-US",
+                   "fields": []},
+               {"name": "Archive", "definitionName": "internetarchive", "privacy": "public", "language": "en-US",
+                   "capabilities": {"categories": [{"id": 2000}, {"id": 3000}]}, "fields": []},
+               {"name": "Adults", "definitionName": "adults", "privacy": "public",
+                   "capabilities": {"categories": [{"id": 6000}, {"id": 2000}]}, "fields": []},
+               {"name": "Books", "definitionName": "books", "privacy": "public",
+                   "capabilities": {"categories": [{"id": 7000}]}, "fields": []}])
     }
 
     #[test]
     fn lists_what_is_on_and_then_the_open_ones() {
         let mine = json!([{"id": 3, "name": "Members", "definitionName": "members", "privacy": "private"}]);
-        let names: Vec<_> = sorted(&mine, &offered()).into_iter().map(|one| (one.name, one.on)).collect();
-        assert_eq!(names, [("Members".into(), Some(3)), ("Archive".into(), None), ("Open".into(), None)]);
+        let names: Vec<_> = sorted(&mine, &offered())
+            .into_iter()
+            .map(|one| (one.name, one.on))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Members".into(), Some(3)),
+                ("Archive".into(), None),
+                ("Open".into(), None)
+            ]
+        );
     }
 
     #[test]
     fn a_file_carries_no_account_and_no_address_of_its_own() {
-        let mine = json!([{"name": "Open", "definitionName": "open", "fields": [{"name": "baseUrl", "value": "https://b/"}, {"name": "password", "value": "hidden"}]}]);
+        let mine = json!([{"name": "Open", "definitionName": "open", "fields": [{"name": "baseUrl",
+            "value": "https://b/"}, {"name": "password", "value": "hidden"}]}]);
         let file = to_file(&mine);
         assert!(!file.to_string().contains("hidden"));
         assert_eq!(from_file(&file), [("open".to_string(), "https://b/".to_string())]);
         let address = |wish: &str| ready(&offered()[0], wish, 1, &[json!(2)])["fields"][0]["value"].clone();
-        assert_eq!((address("https://b/"), address("https://evil/")), (json!("https://b/"), json!("https://a/")));
+        assert_eq!(
+            (address("https://b/"), address("https://evil/")),
+            (json!("https://b/"), json!("https://a/"))
+        );
         assert_eq!(ready(&offered()[0], "", 1, &[json!(2)])["tags"], json!([2]));
         assert!(from_file(&json!({"sources": [{"site": "open"}]})).is_empty());
     }

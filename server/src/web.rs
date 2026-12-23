@@ -10,12 +10,12 @@ use crate::health;
 use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::languages;
-use crate::words;
 use crate::library::{Item, Kind};
 use crate::people::{People, Person};
 use crate::programs::LIST;
 use crate::scores;
 use crate::weight;
+use crate::words;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::sync::Arc;
@@ -33,10 +33,26 @@ const MOST_PARTS: usize = 200;
 /// path, kind, content. part of the program, so there is nothing to install beside it
 const FILES: [(&str, &str, &str); 6] = [
     ("/", "text/html; charset=utf-8", include_str!("../web/index.html")),
-    ("/style.css", "text/css; charset=utf-8", include_str!("../web/style.css")),
-    ("/app.js", "text/javascript; charset=utf-8", include_str!("../web/app.js")),
-    ("/player.js", "text/javascript; charset=utf-8", include_str!("../web/player.js")),
-    ("/hls.js", "text/javascript; charset=utf-8", include_str!("../web/hls.light.min.js")),
+    (
+        "/style.css",
+        "text/css; charset=utf-8",
+        include_str!("../web/style.css"),
+    ),
+    (
+        "/app.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/app.js"),
+    ),
+    (
+        "/player.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/player.js"),
+    ),
+    (
+        "/hls.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/hls.light.min.js"),
+    ),
     ("/icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
 ];
 
@@ -62,8 +78,24 @@ pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy:
             std::process::exit(1);
         }
     };
-    let people = Arc::new(People::new(crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"), &crate::setting("ATLAS_DECIDES", "")));
-    let desk = Arc::new(Desk { doors: Doors::start(people.clone()), people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"), away: crate::setting("ATLAS_AWAY", "").split(',').map(|place| place.trim().to_string()).filter(|place| !place.is_empty()).collect() });
+    let people = Arc::new(People::new(
+        crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"),
+        &crate::setting("ATLAS_DECIDES", ""),
+    ));
+    let desk = Arc::new(Desk {
+        doors: Doors::start(people.clone()),
+        people,
+        post,
+        orders: Mutex::new(orders),
+        asks,
+        tidy,
+        jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"),
+        away: crate::setting("ATLAS_AWAY", "")
+            .split(',')
+            .map(|place| place.trim().to_string())
+            .filter(|place| !place.is_empty())
+            .collect(),
+    });
     let hands: Vec<_> = (0..HANDS)
         .map(|_| {
             let (server, desk) = (server.clone(), desk.clone());
@@ -96,9 +128,18 @@ impl Desk {
                 false => (403, "text/plain; charset=utf-8", String::new()),
             }
         } else if path == "/api/jellyfin" {
-            (200, "application/json", json!({"address": self.jellyfin, "away": self.away}).to_string())
+            (
+                200,
+                "application/json",
+                json!({"address": self.jellyfin, "away": self.away}).to_string(),
+            )
         } else if path.starts_with("/api/") {
-            let token = request.headers().iter().find(|one| one.field.equiv("X-Atlas-Token")).map(|one| one.value.to_string()).unwrap_or_default();
+            let token = request
+                .headers()
+                .iter()
+                .find(|one| one.field.equiv("X-Atlas-Token"))
+                .map(|one| one.value.to_string())
+                .unwrap_or_default();
             match self.people.who(&token) {
                 Some(person) => {
                     let (status, answer) = self.api(&mut request, path, query, &person, &token);
@@ -116,7 +157,11 @@ impl Desk {
             ("X-Content-Type-Options", "nosniff"),
             ("Referrer-Policy", "no-referrer"),
             // pictures and films come from jellyfin and the catalogue, trailers from youtube. code only ever from here
-            ("Content-Security-Policy", "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; \
+                    frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'",
+            ),
         ] {
             response.add_header(header(name, value));
         }
@@ -124,14 +169,26 @@ impl Desk {
     }
 
     fn api(&self, request: &mut Request, path: &str, query: &str, person: &Person, token: &str) -> (u16, Value) {
-        let word = |name: &str| query.split('&').filter_map(|one| one.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| plain(value)).unwrap_or_default();
+        let word = |name: &str| {
+            query
+                .split('&')
+                .filter_map(|one| one.split_once('='))
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| plain(value))
+                .unwrap_or_default()
+        };
         let list = |items: Option<Vec<Item>>| match items {
             Some(items) => (200, items.iter().map(show).collect()),
             None => (502, Value::Null),
         };
         match (request.method(), path) {
             (Method::Get, "/api/discover") => {
-                let genres: Vec<String> = word("genres").split(',').filter(|genre| !genre.is_empty()).take(6).map(str::to_string).collect();
+                let genres: Vec<String> = word("genres")
+                    .split(',')
+                    .filter(|genre| !genre.is_empty())
+                    .take(6)
+                    .map(str::to_string)
+                    .collect();
                 list(discover::more(word("step").parse().unwrap_or(0).min(400), &genres))
             }
             (Method::Get, "/api/search") => list(discover::search(&word("q"))),
@@ -141,36 +198,73 @@ impl Desk {
             },
             (Method::Get, "/api/getting") => {
                 let asks = self.asks.seen_by(if person.decides { None } else { Some(&person.id) });
-                (200, json!({"decides": person.decides, "getting": self.post.getting().iter().map(row).collect::<Vec<_>>(), "asks": asks}))
+                (
+                    200,
+                    json!({"decides": person.decides,
+                        "getting": self.post.getting().iter().map(row).collect::<Vec<_>>(), "asks": asks}),
+                )
             }
             (Method::Get, "/api/episodes") => match discover::episodes(&word("id")) {
                 Some(list) => (200, list.into()),
                 None => (502, Value::Null),
             },
             // what is here already is only known by its number, and whether it is drawn
-            (Method::Get, "/api/scores") => (200, scores::of(&word("id"), kind(&word("kind")), word("drawn") == "true").into()),
+            (Method::Get, "/api/scores") => (
+                200,
+                scores::of(&word("id"), kind(&word("kind")), word("drawn") == "true").into(),
+            ),
             (Method::Get, "/api/trailers") => match discover::trailers(&word("id"), kind(&word("kind"))) {
                 Ok(names) => (200, names.into()),
                 Err(_) => (502, Value::Null),
             },
-            (Method::Get, "/api/programs") if person.decides => (200, LIST.iter().map(|(id, name, about)| json!({"id": id, "name": name, "about": about})).collect()),
+            (Method::Get, "/api/programs") if person.decides => (
+                200,
+                LIST.iter()
+                    .map(|(id, name, about)| json!({"id": id, "name": name, "about": about}))
+                    .collect(),
+            ),
             (Method::Get, "/api/words") => {
                 let (name, language) = (word("name"), word("language"));
-                let proper = name.len() == 11 && name.bytes().all(|one| one.is_ascii_alphanumeric() || b"-_".contains(&one)) && languages::is_known(&language);
+                let proper = name.len() == 11
+                    && name
+                        .bytes()
+                        .all(|one| one.is_ascii_alphanumeric() || b"-_".contains(&one))
+                    && languages::is_known(&language);
                 (200, Value::Bool(proper && words::has(&name, &language)))
             }
             // the page shows this under its settings, and atlas on a pc among its own checks
             (Method::Get, "/api/health") if person.decides => {
                 let list = health::programs(&Helpers::find(std::path::Path::new(""), true));
-                (200, list.iter().map(|one| json!({"name": one.name, "words": one.words, "good": one.good})).collect())
+                (
+                    200,
+                    list.iter()
+                        .map(|one| json!({"name": one.name, "words": one.words, "good": one.good}))
+                        .collect(),
+                )
             }
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
-            (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),
-            (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),
-            (Method::Post, "/api/tidy" | "/api/delete" | "/api/language" | "/api/door" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
+            (Method::Get, "/api/follow") => self.sonarr(|sonarr| {
+                follow::state(
+                    sonarr,
+                    follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?,
+                )
+            }),
+            (Method::Get, "/api/tidy") if person.decides => {
+                let since = std::fs::read_to_string(&self.tidy)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<f64>().ok());
+                (200, json!({"since": since}))
+            }
+            (
+                Method::Post,
+                "/api/tidy" | "/api/delete" | "/api/language" | "/api/door" | "/api/follow" | "/api/get"
+                | "/api/cancel" | "/api/allow" | "/api/refuse",
+            ) => {
                 let mut text = String::new();
                 let read = request.as_reader().take(LONGEST).read_to_string(&mut text);
-                let Some(wish) = read.ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()) else { return (400, Value::Null) };
+                let Some(wish) = read.ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()) else {
+                    return (400, Value::Null);
+                };
                 let id = wish["id"].as_str().unwrap_or_default();
                 // others can take back what they asked for, and nothing else
                 if path == "/api/refuse" {
@@ -182,8 +276,16 @@ impl Desk {
                 }
                 if path == "/api/tidy" {
                     // what was watched before this moment stays
-                    let done = if wish["on"] == true { std::fs::write(&self.tidy, crate::library::now().to_string()) } else { std::fs::remove_file(&self.tidy) };
-                    return if done.is_ok() || !self.tidy.exists() { (200, Value::Bool(true)) } else { (500, Value::Null) };
+                    let done = if wish["on"] == true {
+                        std::fs::write(&self.tidy, crate::library::now().to_string())
+                    } else {
+                        std::fs::remove_file(&self.tidy)
+                    };
+                    return if done.is_ok() || !self.tidy.exists() {
+                        (200, Value::Bool(true))
+                    } else {
+                        (500, Value::Null)
+                    };
                 }
                 if path == "/api/door" {
                     return match self.doors.ticket(wish["program"].as_str().unwrap_or_default(), token) {
@@ -193,38 +295,70 @@ impl Desk {
                 }
                 if path == "/api/language" {
                     let code = wish["code"].as_str().unwrap_or_default();
-                    let known = languages::is_known(code) && self.orders.lock().unwrap().send(Order::Language(code.into())).is_ok();
+                    let known = languages::is_known(code)
+                        && self.orders.lock().unwrap().send(Order::Language(code.into())).is_ok();
                     return (if known { 200 } else { 400 }, Value::Bool(known));
                 }
                 if path == "/api/delete" {
                     return delete(&wish);
                 }
                 if path == "/api/follow" {
-                    let (tvdb, imdb, on) = (wish["tvdb"].as_i64().unwrap_or(0), wish["imdb"].as_str().unwrap_or_default(), wish["on"] == true);
-                    return self.sonarr(|sonarr| follow::follow(sonarr, follow::number(sonarr, tvdb, imdb)?, on).map(|()| Value::Bool(true)));
+                    let (tvdb, imdb, on) = (
+                        wish["tvdb"].as_i64().unwrap_or(0),
+                        wish["imdb"].as_str().unwrap_or_default(),
+                        wish["on"] == true,
+                    );
+                    return self.sonarr(|sonarr| {
+                        follow::follow(sonarr, follow::number(sonarr, tvdb, imdb)?, on).map(|()| Value::Bool(true))
+                    });
                 }
                 let order = if path == "/api/cancel" {
                     Order::Cancel(id.into())
                 } else {
                     // an approval gets what was asked for, whatever the page says
-                    let asked = if path == "/api/allow" { self.asks.seen_by(None).into_iter().find(|one| one["id"] == id) } else { Some(wish.clone()) };
+                    let asked = if path == "/api/allow" {
+                        self.asks.seen_by(None).into_iter().find(|one| one["id"] == id)
+                    } else {
+                        Some(wish.clone())
+                    };
                     let Some(asked) = asked else { return (404, Value::Null) };
                     // looked up here, so nobody can ask for something that doesn't exist
-                    let Some(item) = discover::about(id, kind(asked["kind"].as_str().unwrap_or_default())) else { return (404, Value::Null) };
-                    let size = asked["size"].as_i64().filter(|size| [720, 1080, 2160].contains(size)).unwrap_or(0);
+                    let Some(item) = discover::about(id, kind(asked["kind"].as_str().unwrap_or_default())) else {
+                        return (404, Value::Null);
+                    };
+                    let size = asked["size"]
+                        .as_i64()
+                        .filter(|size| [720, 1080, 2160].contains(size))
+                        .unwrap_or(0);
                     let all = asked["all"] == true;
-                    let parts: Vec<_> = get::parts(&asked["parts"]).into_iter().filter(|(season, episode)| *season > 0 && *episode >= 0).take(MOST_PARTS).collect();
+                    let parts: Vec<_> = get::parts(&asked["parts"])
+                        .into_iter()
+                        .filter(|(season, episode)| *season > 0 && *episode >= 0)
+                        .take(MOST_PARTS)
+                        .collect();
                     // who wants what is nobody else's business, so the log doesn't say
-                    crate::log::write(if person.decides { "something new is wanted" } else { "somebody asks for something" });
+                    crate::log::write(if person.decides {
+                        "something new is wanted"
+                    } else {
+                        "somebody asks for something"
+                    });
                     if !person.decides {
                         let mut ask = show(&item);
                         ask["all"] = all.into();
                         ask["size"] = size.into();
                         ask["parts"] = json!(parts);
-                        return if self.asks.add(ask, &person.id, &person.name) { (200, "asked".into()) } else { (429, Value::Null) };
+                        return if self.asks.add(ask, &person.id, &person.name) {
+                            (200, "asked".into())
+                        } else {
+                            (429, Value::Null)
+                        };
                     }
                     self.asks.take(id, None); // it is coming, so nobody has to decide about it any more
-                    if item.kind == Kind::Series && !parts.is_empty() { Order::Pick(item, parts, size) } else { Order::Get(item, all, size) }
+                    if item.kind == Kind::Series && !parts.is_empty() {
+                        Order::Pick(item, parts, size)
+                    } else {
+                        Order::Get(item, all, size)
+                    }
                 };
                 match self.orders.lock().unwrap().send(order) {
                     Ok(()) => (200, Value::Bool(true)),
@@ -237,7 +371,11 @@ impl Desk {
 
     fn sonarr(&self, ask: impl Fn(&crate::http::Server) -> Result<Value, String>) -> (u16, Value) {
         let helpers = Helpers::find(std::path::Path::new(""), true);
-        match helpers.server("sonarr").ok_or("sonarr isn't set up".to_string()).and_then(ask) {
+        match helpers
+            .server("sonarr")
+            .ok_or("sonarr isn't set up".to_string())
+            .and_then(ask)
+        {
             Ok(answer) => (200, answer),
             Err(why) => {
                 crate::log::write(&format!("sonarr: {why}"));
@@ -256,7 +394,12 @@ impl Desk {
             words += &format!("  {} ({}): {}\n", one.item.name, one.item.year, one.stage.words());
         }
         for one in self.asks.seen_by(None) {
-            words += &format!("  {} would like {} ({})\n", one["who"].as_str().unwrap_or_default(), one["name"].as_str().unwrap_or_default(), one["year"]);
+            words += &format!(
+                "  {} would like {} ({})\n",
+                one["who"].as_str().unwrap_or_default(),
+                one["name"].as_str().unwrap_or_default(),
+                one["year"]
+            );
         }
         words
     }
@@ -269,9 +412,17 @@ fn delete(wish: &Value) -> (u16, Value) {
     if !film && part.is_none() && wish["type"] != "Series" {
         return (400, Value::Null);
     }
-    let gone = Gone { film, imdb: wish["imdb"].as_str().unwrap_or_default().into(), number: wish["number"].as_i64().unwrap_or(0), part, ..Gone::default() };
+    let gone = Gone {
+        film,
+        imdb: wish["imdb"].as_str().unwrap_or_default().into(),
+        number: wish["number"].as_i64().unwrap_or(0),
+        part,
+        ..Gone::default()
+    };
     let helpers = Helpers::find(std::path::Path::new(""), true);
-    let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else { return (200, Value::Bool(false)) };
+    let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else {
+        return (200, Value::Bool(false));
+    };
     let answer = if wish["ask"] == true {
         gone::known(server, &gone).map(|title| title.is_some())
     } else {
@@ -292,13 +443,19 @@ fn kind(word: &str) -> Kind {
 }
 
 fn show(item: &Item) -> Value {
-    json!({"id": item.id, "kind": if item.kind == Kind::Movie { "movie" } else { "series" }, "name": item.name, "year": item.year,
-           "overview": item.overview, "genres": item.genres, "rating": item.rating, "minutes": (item.runtime / 60.0).round(),
+    json!({"id": item.id, "kind": if item.kind == Kind::Movie { "movie" } else { "series" }, "name": item.name,
+        "year": item.year,
+           "overview": item.overview, "genres": item.genres, "rating": item.rating,
+           "minutes": (item.runtime / 60.0).round(),
            "seasons": item.seasons, "art": item.art, "seconds": weight::length(item), "weights": weight::table(item)})
 }
 
 fn row(one: &Wanted) -> Value {
-    let share = if let Stage::Downloading(share, ..) = one.stage { Some(share) } else { None };
+    let share = if let Stage::Downloading(share, ..) = one.stage {
+        Some(share)
+    } else {
+        None
+    };
     let mut row = show(&one.item);
     row["words"] = one.stage.words().into();
     row["share"] = share.into();

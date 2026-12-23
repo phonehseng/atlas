@@ -65,11 +65,17 @@ impl Wish {
 
     /// its name in the settings file
     pub fn word(self) -> &'static str {
-        Self::ALL.iter().find(|(wish, _)| *wish == self).map_or("auto", |(_, word)| word)
+        Self::ALL
+            .iter()
+            .find(|(wish, _)| *wish == self)
+            .map_or("auto", |(_, word)| word)
     }
 
     pub fn from_word(word: &str) -> Self {
-        Self::ALL.iter().find(|(_, known)| *known == word).map_or(Self::Automatic, |(wish, _)| *wish)
+        Self::ALL
+            .iter()
+            .find(|(_, known)| *known == word)
+            .map_or(Self::Automatic, |(wish, _)| *wish)
     }
 }
 
@@ -96,16 +102,29 @@ impl State {
         }
         let own = resolution(width, height);
         let shown = resolution(width * self.scale, height * self.scale);
-        let sharpened = self.method.is_some_and(|method| method != Method::Plain) && self.scale > WORTH_IT && shown != own;
-        Some(if whole && sharpened { format!("{own} \u{2192} {shown}") } else { own })
+        let sharpened =
+            self.method.is_some_and(|method| method != Method::Plain) && self.scale > WORTH_IT && shown != own;
+        Some(if whole && sharpened {
+            format!("{own} \u{2192} {shown}")
+        } else {
+            own
+        })
     }
 }
 
 /// what people call a size. a wide film has no black bars in its file, so 1920 x 800 is 1080p as well, and cinemas
 /// use a slightly wider 4k
 fn resolution(width: f64, height: f64) -> String {
-    const NAMES: [(f64, &str); 8] =
-        [(4320.0, "8K"), (2160.0, "4K"), (1440.0, "1440p"), (1080.0, "1080p"), (720.0, "720p"), (576.0, "576p"), (480.0, "480p"), (360.0, "360p")];
+    const NAMES: [(f64, &str); 8] = [
+        (4320.0, "8K"),
+        (2160.0, "4K"),
+        (1440.0, "1440p"),
+        (1080.0, "1080p"),
+        (720.0, "720p"),
+        (576.0, "576p"),
+        (480.0, "480p"),
+        (360.0, "360p"),
+    ];
     let lines = height.max(width * 9.0 / 16.0);
     let near = NAMES.iter().find(|(full, _)| (lines / full - 1.0).abs() < 0.08);
     near.map_or_else(|| format!("{lines:.0}p"), |(_, name)| name.to_string())
@@ -145,7 +164,15 @@ pub type Orders = Vec<(&'static str, String)>;
 
 /// the properties to watch
 pub const WATCHED: [&str; 9] = [
-    "video-params/w", "video-params/h", "osd-width", "osd-height", "hwdec-current", "frame-drop-count", "decoder-frame-drop-count", "display-fps", "speed",
+    "video-params/w",
+    "video-params/h",
+    "osd-width",
+    "osd-height",
+    "hwdec-current",
+    "frame-drop-count",
+    "decoder-frame-drop-count",
+    "display-fps",
+    "speed",
 ];
 
 impl Upscaler {
@@ -209,7 +236,11 @@ impl Upscaler {
     /// how smoothly the last video went, for the log
     pub fn report(&self) {
         if self.film {
-            crate::log::write(&format!("{} frames late in the last video, on a {:.0} hz screen", self.late(), self.facts.screen));
+            crate::log::write(&format!(
+                "{} frames late in the last video, on a {:.0} hz screen",
+                self.late(),
+                self.facts.screen
+            ));
         }
     }
 
@@ -254,7 +285,10 @@ impl Upscaler {
             } else {
                 self.keep_pace = false;
             }
-            crate::log::write(&format!("{} frames were late with {method:?} upscaling", late - self.checked.1));
+            crate::log::write(&format!(
+                "{} frames were late with {method:?} upscaling",
+                late - self.checked.1
+            ));
             self.due = Some(Instant::now());
             self.checked = (Instant::now(), late);
         } else if self.checked.0.elapsed() >= CHECK_EVERY {
@@ -264,7 +298,8 @@ impl Upscaler {
 
     /// seconds until there is something to do; None: nothing planned
     pub fn wait(&self) -> Option<f64> {
-        self.due.map(|due| due.saturating_duration_since(Instant::now()).as_secs_f64())
+        self.due
+            .map(|due| due.saturating_duration_since(Instant::now()).as_secs_f64())
     }
 
     /// what to change now, usually nothing
@@ -282,24 +317,51 @@ impl Upscaler {
             Wish::Always(_) if !self.film => Method::Plain,
             Wish::Always(Method::Anime) if self.files.is_empty() => Method::Best,
             Wish::Always(method) => method,
-            Wish::Automatic => {
-                choose(self.film, self.anime && !self.files.is_empty(), self.rtx && self.facts.on_card, scale).max(self.heaviest)
-            }
+            Wish::Automatic => choose(
+                self.film,
+                self.anime && !self.files.is_empty(),
+                self.rtx && self.facts.on_card,
+                scale,
+            )
+            .max(self.heaviest),
         };
-        let method = if method == Method::Nvidia && !(self.rtx && self.facts.on_card) { Method::Best } else { method };
+        let method = if method == Method::Nvidia && !(self.rtx && self.facts.on_card) {
+            Method::Best
+        } else {
+            method
+        };
         let method = if scale <= WORTH_IT { Method::Plain } else { method };
         // nvidia's filter works for one exact size
-        let filter = if method == Method::Nvidia { format!("d3d11vpp=scaling-mode=nvidia:scale={scale:.2}") } else { String::new() };
+        let filter = if method == Method::Nvidia {
+            format!("d3d11vpp=scaling-mode=nvidia:scale={scale:.2}")
+        } else {
+            String::new()
+        };
         let wish = (method, filter.clone());
         if self.now.as_ref() != Some(&wish) {
             let shaders: Vec<String> = self.files.iter().map(|file| file.display().to_string()).collect();
-            orders.push(("glsl-shaders", if method == Method::Anime { shaders.join(";") } else { String::new() }));
+            orders.push((
+                "glsl-shaders",
+                if method == Method::Anime {
+                    shaders.join(";")
+                } else {
+                    String::new()
+                },
+            ));
             orders.push(("vf", filter));
-            let scaler = if method == Method::Best { "ewa_lanczossharp" } else { "lanczos" };
+            let scaler = if method == Method::Best {
+                "ewa_lanczossharp"
+            } else {
+                "lanczos"
+            };
             orders.push(("scale", scaler.into()));
             orders.push(("cscale", scaler.into()));
             if self.film {
-                crate::log::write(&format!("{method:?} upscaling, {:.0}p shown at {:.0}p", video.1, video.1 * scale));
+                crate::log::write(&format!(
+                    "{method:?} upscaling, {:.0}p shown at {:.0}p",
+                    video.1,
+                    video.1 * scale
+                ));
             }
             self.now = Some(wish);
             self.changed = Instant::now();
@@ -308,7 +370,15 @@ impl Upscaler {
         let paced = self.film && self.keep_pace && screen > 0.0 && screen < FAST_SCREEN;
         if self.paced != Some(paced) {
             orders.push(("interpolation", if paced { "yes" } else { "no" }.into()));
-            orders.push(("video-sync", if self.film && self.keep_pace { "display-resample" } else { "audio" }.into()));
+            orders.push((
+                "video-sync",
+                if self.film && self.keep_pace {
+                    "display-resample"
+                } else {
+                    "audio"
+                }
+                .into(),
+            ));
             self.paced = Some(paced);
         }
         orders
@@ -342,7 +412,11 @@ fn files() -> Vec<PathBuf> {
     let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/anime4k"));
     let folder = if cfg!(debug_assertions) { source } else { beside };
     let files: Vec<PathBuf> = ANIME4K.iter().map(|name| folder.join(name)).collect();
-    if files.iter().all(|file| file.exists()) { files } else { Vec::new() }
+    if files.iter().all(|file| file.exists()) {
+        files
+    } else {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -352,8 +426,15 @@ mod tests {
     #[test]
     fn resolutions_are_called_what_people_call_them() {
         for (width, height, name) in [
-            (3840.0, 1600.0, "4K"), (4096.0, 2160.0, "4K"), (1920.0, 1080.0, "1080p"), (1920.0, 800.0, "1080p"), (1440.0, 1080.0, "1080p"),
-            (1280.0, 534.0, "720p"), (720.0, 576.0, "576p"), (720.0, 480.0, "480p"), (1600.0, 900.0, "900p"),
+            (3840.0, 1600.0, "4K"),
+            (4096.0, 2160.0, "4K"),
+            (1920.0, 1080.0, "1080p"),
+            (1920.0, 800.0, "1080p"),
+            (1440.0, 1080.0, "1080p"),
+            (1280.0, 534.0, "720p"),
+            (720.0, 576.0, "576p"),
+            (720.0, 480.0, "480p"),
+            (1600.0, 900.0, "900p"),
         ] {
             assert_eq!(resolution(width, height), name, "{width} x {height}");
         }
@@ -361,11 +442,19 @@ mod tests {
 
     #[test]
     fn sharpening_is_only_named_when_it_happens() {
-        let state = |method, scale| State { method, video: (1920.0, 800.0), scale, ..State::default() };
+        let state = |method, scale| State {
+            method,
+            video: (1920.0, 800.0),
+            scale,
+            ..State::default()
+        };
         assert_eq!(State::default().resolution(true), None);
         assert_eq!(state(None, 2.0).resolution(true).unwrap(), "1080p");
         assert_eq!(state(Some(Method::Plain), 2.0).resolution(true).unwrap(), "1080p");
-        assert_eq!(state(Some(Method::Nvidia), 2.0).resolution(true).unwrap(), "1080p \u{2192} 4K");
+        assert_eq!(
+            state(Some(Method::Nvidia), 2.0).resolution(true).unwrap(),
+            "1080p \u{2192} 4K"
+        );
         assert_eq!(state(Some(Method::Nvidia), 2.0).resolution(false).unwrap(), "1080p");
         assert_eq!(state(Some(Method::Nvidia), 1.0).resolution(true).unwrap(), "1080p");
     }
@@ -393,9 +482,16 @@ mod tests {
     }
 
     fn film(anime: bool, rtx: bool) -> Upscaler {
-        let mut upscaler = Upscaler { rtx, files: vec!["a".into()], ..Upscaler::new() };
+        let mut upscaler = Upscaler {
+            rtx,
+            files: vec!["a".into()],
+            ..Upscaler::new()
+        };
         upscaler.begin(true, anime);
-        for (which, value) in ["1920", "1080", "2560", "1440", "d3d11va", "0", "0", "60"].iter().enumerate() {
+        for (which, value) in ["1920", "1080", "2560", "1440", "d3d11va", "0", "0", "60"]
+            .iter()
+            .enumerate()
+        {
             upscaler.learn(which, value);
         }
         upscaler.due = Some(Instant::now());

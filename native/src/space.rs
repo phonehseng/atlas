@@ -42,9 +42,30 @@ const TOOLS: &str = "https://github.com/GyanD/codexffmpeg/releases/download/9.0.
 const TOOLS_HASH: &str = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba";
 /// what the graphics card's own encoders are called, and how each is told to keep the quality
 const ENCODERS: [(&str, &[&str]); 3] = [
-    ("hevc_nvenc", &["-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1"]),
+    (
+        "hevc_nvenc",
+        &[
+            "-preset",
+            "p6",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            "24",
+            "-b:v",
+            "0",
+            "-spatial-aq",
+            "1",
+            "-temporal-aq",
+            "1",
+        ],
+    ),
     ("hevc_qsv", &["-preset", "slow", "-global_quality", "22"]),
-    ("hevc_amf", &["-quality", "quality", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24"]),
+    (
+        "hevc_amf",
+        &["-quality", "quality", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24"],
+    ),
 ];
 
 pub struct Candidate {
@@ -129,9 +150,21 @@ struct Facts {
 
 impl Worker {
     fn new(home: PathBuf, post: Post, lists: Receiver<Option<Vec<Candidate>>>, playing: Arc<AtomicBool>) -> Self {
-        let kept: Value = std::fs::read(home.join("space.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let seen = kept["seen"].as_array().into_iter().flatten().filter_map(|one| one.as_str().map(str::to_string)).collect();
-        let state = State { saved: kept["saved"].as_u64().unwrap_or(0), done: kept["done"].as_u64().unwrap_or(0) as usize, ..State::default() };
+        let kept: Value = std::fs::read(home.join("space.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let seen = kept["seen"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|one| one.as_str().map(str::to_string))
+            .collect();
+        let state = State {
+            saved: kept["saved"].as_u64().unwrap_or(0),
+            done: kept["done"].as_u64().unwrap_or(0) as usize,
+            ..State::default()
+        };
         // stopped between taking the original away and naming the copy
         if let (Some(part), Some(goal)) = (kept["part"].as_str(), kept["goal"].as_str())
             && !Path::new(goal).exists()
@@ -142,7 +175,15 @@ impl Worker {
         if let Some(film) = kept["working"].as_str().map(Path::new).filter(|film| film.exists()) {
             let _ = std::fs::remove_file(part_of(film));
         }
-        Self { home, post, lists, playing, waiting: None, seen, state }
+        Self {
+            home,
+            post,
+            lists,
+            playing,
+            waiting: None,
+            seen,
+            state,
+        }
     }
 
     fn work(&mut self) {
@@ -163,7 +204,9 @@ impl Worker {
                 continue;
             };
             let Some(one) = list.pop() else { continue };
-            let Some(mark) = mark(&one.path).filter(|mark| !self.seen.contains(mark)) else { continue };
+            let Some(mark) = mark(&one.path).filter(|mark| !self.seen.contains(mark)) else {
+                continue;
+            };
             if now() - one.last_played < REST {
                 continue;
             }
@@ -238,7 +281,11 @@ impl Worker {
     }
 
     fn shrink(&mut self, tools: &Tools, one: &Candidate) -> Result<u64, Stop> {
-        let kind = one.path.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let kind = one
+            .path
+            .extension()
+            .map(|kind| kind.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         let shape = match kind.as_str() {
             "mkv" => "matroska",
             "mp4" | "m4v" => "mp4",
@@ -266,16 +313,33 @@ impl Worker {
         let part = part_of(&one.path);
         self.save(json!({"working": one.path.to_string_lossy()}));
         let mut command = encode(tools, &one.path, &facts, None);
-        command.args(["-progress", "pipe:1", "-nostats", "-f", shape]).arg(&part);
+        command
+            .args(["-progress", "pipe:1", "-nostats", "-f", shape])
+            .arg(&part);
         self.run(command, facts.seconds)?;
         // the copy has to be whole before the original goes anywhere
         let copy = self::facts(tools, &part)?;
         let after = std::fs::metadata(&part)?.len();
-        if (copy.seconds - facts.seconds).abs() > 2.0 || copy.streams != facts.streams || after as f64 > size as f64 * 0.9 {
+        if (copy.seconds - facts.seconds).abs() > 2.0
+            || copy.streams != facts.streams
+            || after as f64 > size as f64 * 0.9
+        {
             return Err(Stop::Leave("the copy wasn't good enough".into()));
         }
         let mut check = quiet(&tools.ffmpeg);
-        check.args(["-v", "error", "-xerror", "-progress", "pipe:1", "-hwaccel", "auto", "-i"]).arg(&part).args(["-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"]);
+        check
+            .args([
+                "-v",
+                "error",
+                "-xerror",
+                "-progress",
+                "pipe:1",
+                "-hwaccel",
+                "auto",
+                "-i",
+            ])
+            .arg(&part)
+            .args(["-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"]);
         self.run(check, 0.0)?;
         if self.playing.load(Ordering::Relaxed) {
             self.wait_for_quiet(None)?;
@@ -301,8 +365,19 @@ impl Worker {
             self.run(command, 0.0)?;
             bytes += std::fs::metadata(&piece)?.len();
             let mut compare = quiet(&tools.ffmpeg);
-            compare.args(["-hide_banner", "-nostats", "-i"]).arg(&piece).args(["-ss", &start.to_string(), "-t", &PIECE.to_string(), "-i"]).arg(&one.path);
-            compare.args(["-lavfi", "[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]ssim", "-an", "-f", "null", "-"]);
+            compare
+                .args(["-hide_banner", "-nostats", "-i"])
+                .arg(&piece)
+                .args(["-ss", &start.to_string(), "-t", &PIECE.to_string(), "-i"])
+                .arg(&one.path);
+            compare.args([
+                "-lavfi",
+                "[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]ssim",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ]);
             let words = compare.stderr(Stdio::piped()).stdout(Stdio::null()).output()?.stderr;
             worst = worst.min(alike(&String::from_utf8_lossy(&words)).ok_or("the pieces couldn't be compared")?);
             if self.newer() {
@@ -342,7 +417,9 @@ impl Worker {
                     return Err(Stop::Changed);
                 }
             }
-            if let Some(done) = line.strip_prefix("out_time_us=").and_then(|time| time.parse::<f64>().ok())
+            if let Some(done) = line
+                .strip_prefix("out_time_us=")
+                .and_then(|time| time.parse::<f64>().ok())
                 && seconds > 0.0
                 && told.elapsed() > Duration::from_secs(1)
             {
@@ -355,7 +432,13 @@ impl Worker {
         }
         let good = child.wait()?.success();
         let words = words.join().unwrap_or_default();
-        if good { Ok(()) } else { Err(Stop::Leave(words.lines().last().unwrap_or("it didn't work").to_string())) }
+        if good {
+            Ok(())
+        } else {
+            Err(Stop::Leave(
+                words.lines().last().unwrap_or("it didn't work").to_string(),
+            ))
+        }
     }
 
     /// holds the work still for as long as a film plays
@@ -381,17 +464,33 @@ fn tie(child: &Child) -> Option<Owned<HANDLE>> {
         let job = Owned::new(CreateJobObjectW(None, None).ok()?);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(*job, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, size_of_val(&limits) as u32).ok()?;
+        SetInformationJobObject(
+            *job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const _,
+            size_of_val(&limits) as u32,
+        )
+        .ok()?;
         AssignProcessToJobObject(*job, HANDLE(child.as_raw_handle())).ok()?;
         Some(job)
     }
 }
 
-/// stops a process where it is, or lets it go on. windows has this only as an undocumented call, which every debugger uses
+/// stops a process where it is, or lets it go on. windows has this only as an undocumented call, which every debugger
+/// uses
 fn hold(child: &Child, still: bool) {
     unsafe {
-        let Ok(ntdll) = libloading::os::windows::Library::load_with_flags("ntdll.dll", libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
-        let name: &[u8] = if still { b"NtSuspendProcess\0" } else { b"NtResumeProcess\0" };
+        let Ok(ntdll) = libloading::os::windows::Library::load_with_flags(
+            "ntdll.dll",
+            libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        ) else {
+            return;
+        };
+        let name: &[u8] = if still {
+            b"NtSuspendProcess\0"
+        } else {
+            b"NtResumeProcess\0"
+        };
         if let Ok(call) = ntdll.get::<unsafe extern "system" fn(HANDLE) -> i32>(name) {
             call(HANDLE(child.as_raw_handle()));
         }
@@ -401,7 +500,9 @@ fn hold(child: &Child, still: bool) {
 fn quiet(program: &Path) -> Command {
     let mut command = Command::new(program);
     // everything else on the pc goes first
-    command.creation_flags(CREATE_NO_WINDOW.0 | IDLE_PRIORITY_CLASS.0).stdin(Stdio::null());
+    command
+        .creation_flags(CREATE_NO_WINDOW.0 | IDLE_PRIORITY_CLASS.0)
+        .stdin(Stdio::null());
     command
 }
 
@@ -417,24 +518,58 @@ fn encode(tools: &Tools, path: &Path, facts: &Facts, piece: Option<f64>) -> Comm
         command.args(["-map", "0:v:0"]);
     } else {
         // cover pictures count as videos too, and are copied like everything else
-        command.args(["-map", "0", "-c", "copy", "-map_metadata", "0", "-map_chapters", "0", "-max_muxing_queue_size", "4096"]);
+        command.args([
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-map_metadata",
+            "0",
+            "-map_chapters",
+            "0",
+            "-max_muxing_queue_size",
+            "4096",
+        ]);
     }
     command.args(["-c:v:0", tools.encoder.0]).args(tools.encoder.1);
-    command.args(["-pix_fmt:v:0", if facts.ten_bit { "p010le" } else { "nv12" }, "-tag:v:0", "hvc1"]).args(&facts.colours);
+    command
+        .args([
+            "-pix_fmt:v:0",
+            if facts.ten_bit { "p010le" } else { "nv12" },
+            "-tag:v:0",
+            "hvc1",
+        ])
+        .args(&facts.colours);
     command
 }
 
 fn facts(tools: &Tools, path: &Path) -> Result<Facts, Stop> {
-    let answer = quiet(&tools.ffprobe).args(["-v", "error", "-show_streams", "-show_format", "-of", "json"]).arg(path).output()?;
+    let answer = quiet(&tools.ffprobe)
+        .args(["-v", "error", "-show_streams", "-show_format", "-of", "json"])
+        .arg(path)
+        .output()?;
     read_facts(&serde_json::from_slice(&answer.stdout)?)
 }
 
 fn read_facts(answer: &Value) -> Result<Facts, Stop> {
-    let number = |value: &Value| value.as_str().and_then(|text| text.parse::<f64>().ok()).or(value.as_f64()).unwrap_or(0.0);
+    let number = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|text| text.parse::<f64>().ok())
+            .or(value.as_f64())
+            .unwrap_or(0.0)
+    };
     let streams = answer["streams"].as_array().ok_or("it can't be read")?;
-    let video = streams.iter().find(|one| one["codec_type"] == "video").ok_or("it has no picture")?;
+    let video = streams
+        .iter()
+        .find(|one| one["codec_type"] == "video")
+        .ok_or("it has no picture")?;
     let word = |key: &str| video[key].as_str().unwrap_or_default();
-    let vision = video["side_data_list"].as_array().into_iter().flatten().any(|one| one["dv_profile"] == 5);
+    let vision = video["side_data_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|one| one["dv_profile"] == 5);
     if vision {
         return Err(Stop::Leave("its colours only work in the original".into()));
     }
@@ -443,7 +578,11 @@ fn read_facts(answer: &Value) -> Result<Facts, Stop> {
         return Err(Stop::Leave("it is too short".into()));
     }
     let mut colours = Vec::new();
-    for (option, key) in [("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"), ("-colorspace", "color_space")] {
+    for (option, key) in [
+        ("-color_primaries", "color_primaries"),
+        ("-color_trc", "color_transfer"),
+        ("-colorspace", "color_space"),
+    ] {
         if !["", "unknown"].contains(&word(key)) {
             colours.extend([option.to_string(), word(key).to_string()]);
         }
@@ -484,7 +623,12 @@ fn part_of(path: &Path) -> PathBuf {
 
 fn mark(path: &Path) -> Option<String> {
     let about = std::fs::metadata(path).ok()?;
-    Some(format!("{}|{}|{}", path.display(), about.len(), about.last_write_time()))
+    Some(format!(
+        "{}|{}|{}",
+        path.display(),
+        about.len(),
+        about.last_write_time()
+    ))
 }
 
 // ------------------------------------------------------------------ the tools
@@ -492,7 +636,12 @@ fn find_tools(home: &Path) -> Result<Tools, String> {
     let own = home.join("tools").join("ffmpeg");
     let mut places = vec![own.clone(), PathBuf::from(r"C:\Program Files\Jellyfin\Server")];
     places.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
-    let there = |places: &[PathBuf]| places.iter().find(|place| place.join("ffmpeg.exe").is_file() && place.join("ffprobe.exe").is_file()).cloned();
+    let there = |places: &[PathBuf]| {
+        places
+            .iter()
+            .find(|place| place.join("ffmpeg.exe").is_file() && place.join("ffprobe.exe").is_file())
+            .cloned()
+    };
     let folder = match there(&places) {
         Some(folder) => folder,
         None => {
@@ -507,17 +656,43 @@ fn find_tools(home: &Path) -> Result<Tools, String> {
     // a card may have the name of an encoder without being able to use it, so each one has to prove itself
     let works = |encoder: &str| {
         let mut test = quiet(&ffmpeg);
-        test.args(["-v", "error", "-f", "lavfi", "-i", "color=s=640x360:d=0.5", "-pix_fmt", "p010le", "-c:v", encoder, "-f", "null", "-"]);
-        test.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+        test.args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=640x360:d=0.5",
+            "-pix_fmt",
+            "p010le",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ]);
+        test.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     };
-    let encoder = ENCODERS.into_iter().find(|(name, _)| works(name)).ok_or("This PC's graphics can't do this quickly enough, so nothing was changed.")?;
-    Ok(Tools { ffprobe: folder.join("ffprobe.exe"), ffmpeg, encoder })
+    let encoder = ENCODERS
+        .into_iter()
+        .find(|(name, _)| works(name))
+        .ok_or("This PC's graphics can't do this quickly enough, so nothing was changed.")?;
+    Ok(Tools {
+        ffprobe: folder.join("ffprobe.exe"),
+        ffmpeg,
+        encoder,
+    })
 }
 
 /// the checksum that shows whether a download is what it should be
 pub fn sha256(bytes: &[u8]) -> Option<String> {
     let mut hash = [0u8; 32];
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }.ok().ok()?;
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }
+        .ok()
+        .ok()?;
     Some(hash.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -532,9 +707,20 @@ fn fetch_tools(goal: &Path) -> Result<(), String> {
     std::fs::write(&file, &bytes).map_err(failed)?;
     // windows has had this program for unpacking since 2018
     let unpack = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\tar.exe");
-    let status = quiet(&unpack).arg("-xf").arg(&file).arg("-C").arg(goal).args(["--strip-components=2", "*/bin/ffmpeg.exe", "*/bin/ffprobe.exe"]).status().map_err(failed)?;
+    let status = quiet(&unpack)
+        .arg("-xf")
+        .arg(&file)
+        .arg("-C")
+        .arg(goal)
+        .args(["--strip-components=2", "*/bin/ffmpeg.exe", "*/bin/ffprobe.exe"])
+        .status()
+        .map_err(failed)?;
     let _ = std::fs::remove_file(&file);
-    if status.success() { Ok(()) } else { Err("the download couldn't be unpacked".into()) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the download couldn't be unpacked".into())
+    }
 }
 
 // ------------------------------------------------------------------ files
@@ -542,7 +728,8 @@ fn fetch_tools(goal: &Path) -> Result<(), String> {
 fn links(path: &Path) -> u32 {
     use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     let mut about = BY_HANDLE_FILE_INFORMATION::default();
-    let read = std::fs::File::open(path).is_ok_and(|file| unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.is_ok());
+    let read = std::fs::File::open(path)
+        .is_ok_and(|file| unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.is_ok());
     if read { about.nNumberOfLinks } else { u32::MAX }
 }
 
@@ -561,23 +748,40 @@ pub fn free_space(folder: &Path) -> u64 {
 /// how much this drive's recycle bin holds. a file that doesn't fit would be gone for good, so 0 when it isn't known
 fn recycle_room(folder: &Path) -> u64 {
     let (mut root, mut volume) = ([0u16; 260], [0u16; 64]);
-    let text = |letters: &[u16]| String::from_utf16_lossy(&letters[..letters.iter().position(|c| *c == 0).unwrap_or(0)]);
+    let text =
+        |letters: &[u16]| String::from_utf16_lossy(&letters[..letters.iter().position(|c| *c == 0).unwrap_or(0)]);
     unsafe {
-        if GetVolumePathNameW(&HSTRING::from(folder), &mut root).is_err() || GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume).is_err() {
+        if GetVolumePathNameW(&HSTRING::from(folder), &mut root).is_err()
+            || GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume).is_err()
+        {
             return 0;
         }
         let name = text(&volume); // \\?\Volume{...}\
-        let Some(id) = name.find('{').and_then(|start| Some(&name[start..=name.find('}')?])) else { return 0 };
-        let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"));
+        let Some(id) = name.find('{').and_then(|start| Some(&name[start..=name.find('}')?])) else {
+            return 0;
+        };
+        let key = HSTRING::from(format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"
+        ));
         let read = |value: PCWSTR| {
             let (mut number, mut size) = (0u32, 4u32);
-            let answer = RegGetValueW(HKEY_CURRENT_USER, &key, value, RRF_RT_REG_DWORD, None, Some(&mut number as *mut u32 as *mut _), Some(&mut size));
+            let answer = RegGetValueW(
+                HKEY_CURRENT_USER,
+                &key,
+                value,
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut number as *mut u32 as *mut _),
+                Some(&mut size),
+            );
             answer.is_ok().then_some(number)
         };
         if read(w!("NukeOnDelete")) != Some(0) {
             return 0;
         }
-        read(w!("MaxCapacity")).map(|megabytes| (megabytes as u64) << 20).unwrap_or(0)
+        read(w!("MaxCapacity"))
+            .map(|megabytes| (megabytes as u64) << 20)
+            .unwrap_or(0)
     }
 }
 
@@ -604,15 +808,30 @@ pub fn delete(file: &Path) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let Some((folder, name)) = file.parent().zip(file.file_stem().map(|name| name.to_string_lossy().into_owned())) else { return Ok(()) };
-    for beside in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+    let Some((folder, name)) = file
+        .parent()
+        .zip(file.file_stem().map(|name| name.to_string_lossy().into_owned()))
+    else {
+        return Ok(());
+    };
+    for beside in std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+    {
         if belongs(&beside, &name) {
             let _ = put_away(&beside);
         }
     }
     // only ever works for an empty one: a season's folder, then its show's
-    for folder in [Some(folder), Some(crate::scan::title_folder(file))].into_iter().flatten() {
-        if std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none()) && folder.parent().is_some_and(|above| above.parent().is_some()) {
+    for folder in [Some(folder), Some(crate::scan::title_folder(file))]
+        .into_iter()
+        .flatten()
+    {
+        if std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none())
+            && folder.parent().is_some_and(|above| above.parent().is_some())
+        {
             let _ = std::fs::remove_dir(folder);
         }
     }
@@ -622,20 +841,36 @@ pub fn delete(file: &Path) -> Result<(), String> {
 /// "up.en.srt" goes with "up.mkv"
 fn belongs(file: &Path, video: &str) -> bool {
     const KINDS: [&str; 8] = ["srt", "ass", "ssa", "sub", "idx", "vtt", "sup", "nfo"];
-    let kind = file.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let kind = file
+        .extension()
+        .map(|kind| kind.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     KINDS.contains(&kind.as_str()) && name.strip_prefix(video).is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn put_away(file: &Path) -> Result<(), String> {
-    if weigh(file).1 { recycle(file).map_err(|why| why.message()) } else { std::fs::remove_file(file).map_err(|why| why.to_string()) }?;
-    if file.exists() { Err("it is still there".into()) } else { Ok(()) }
+    if weigh(file).1 {
+        recycle(file).map_err(|why| why.message())
+    } else {
+        std::fs::remove_file(file).map_err(|why| why.to_string())
+    }?;
+    if file.exists() {
+        Err("it is still there".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn recycle(path: &Path) -> windows::core::Result<()> {
     unsafe {
         let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        work.SetOperationFlags(FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+        work.SetOperationFlags(
+            FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE,
+        )?;
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         work.DeleteItem(&item, None)?;
         work.PerformOperations()
@@ -650,9 +885,13 @@ mod tests {
     fn only_tries_what_can_shrink() {
         let of = |codec: &str, megabits: f64| {
             let size = megabits * 1e6 / 8.0 * 1000.0;
-            let answer = json!({"streams": [{"codec_type": "video", "codec_name": codec, "width": 1920, "height": 1080, "pix_fmt": "yuv420p10le", "color_space": "bt709"}],
+            let answer = json!({"streams": [{"codec_type": "video", "codec_name": codec, "width": 1920, "height": 1080,
+                "pix_fmt": "yuv420p10le", "color_space": "bt709"}],
                                 "format": {"duration": "1000", "size": size.to_string()}});
-            read_facts(&answer).ok().map(|facts| (worth_trying(&facts), facts.ten_bit, facts.colours.len())).unwrap()
+            read_facts(&answer)
+                .ok()
+                .map(|facts| (worth_trying(&facts), facts.ten_bit, facts.colours.len()))
+                .unwrap()
         };
         assert_eq!(of("h264", 8.5), (true, true, 2));
         assert!(!of("h264", 2.0).0 && !of("hevc", 5.0).0 && of("hevc", 11.0).0 && !of("av1", 20.0).0);
@@ -660,31 +899,46 @@ mod tests {
 
     #[test]
     fn reads_how_alike_two_pieces_are() {
-        assert_eq!(alike("[Parsed_ssim_2 @ 0] SSIM Y:0.98 (18) U:0.99 (21) V:0.99 (22) All:0.985123 (18.27)\n"), Some(0.985123));
+        assert_eq!(
+            alike("[Parsed_ssim_2 @ 0] SSIM Y:0.98 (18) U:0.99 (21) V:0.99 (22) All:0.985123 (18.27)\n"),
+            Some(0.985123)
+        );
         assert_eq!(alike("nothing"), None);
     }
 
     #[test]
     fn only_deletes_what_was_finished_a_day_ago() {
-        let seen = crate::library::Watched { played: true, position: 0.0, last_played: 1_000_000.0, play_count: 1 };
+        let seen = crate::library::Watched {
+            played: true,
+            position: 0.0,
+            last_played: 1_000_000.0,
+            play_count: 1,
+        };
         let done = |seen, since| is_done(seen, since, 1_000_000.0 + REST + 1.0);
         assert!(done(seen, 999_999.0) && !is_done(seen, 999_999.0, 1_000_000.0 + REST / 2.0));
         // watched before it was turned on, never finished, or begun again
         assert!(!done(seen, 1_000_001.0));
-        assert!(!done(crate::library::Watched { played: false, ..seen }, 999_999.0) && !done(crate::library::Watched { position: 60.0, ..seen }, 999_999.0));
+        assert!(
+            !done(crate::library::Watched { played: false, ..seen }, 999_999.0)
+                && !done(crate::library::Watched { position: 60.0, ..seen }, 999_999.0)
+        );
     }
 
     #[test]
     fn only_its_own_subtitles_go_with_a_film() {
         let with = |name: &str| belongs(&Path::new(r"D:\a").join(name), "Up");
-        assert!(with("Up.srt") && with("Up.en.forced.ass") && !with("Up 2.srt") && !with("Up.mkv") && !with("Other.srt"));
+        assert!(
+            with("Up.srt") && with("Up.en.forced.ass") && !with("Up 2.srt") && !with("Up.mkv") && !with("Other.srt")
+        );
     }
 
     #[test]
     fn deletes_a_film_and_leaves_its_neighbours() {
         let base = std::env::temp_dir().join(format!("atlas delete {}", std::process::id()));
         let (gone, stays) = (base.join("Up (2009)"), base.join("Down (2010)"));
-        std::fs::create_dir_all(&gone).and_then(|()| std::fs::create_dir_all(&stays)).unwrap();
+        std::fs::create_dir_all(&gone)
+            .and_then(|()| std::fs::create_dir_all(&stays))
+            .unwrap();
         for file in [gone.join("Up.mkv"), gone.join("Up.en.srt"), stays.join("Down.mkv")] {
             std::fs::write(file, "test").unwrap();
         }

@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, VARIANT_FALSE, VARIANT_TRUE};
 use windows::Win32::Security::Authorization::*;
-use windows::Win32::Security::{DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows::Win32::Security::{
+    DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
 use windows::Win32::System::Services::*;
 use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject};
@@ -44,7 +46,10 @@ pub struct Memory {
 impl Memory {
     pub fn read(home: &Path) -> Self {
         let file = home.join("autostart.json");
-        let kept = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_else(|| json!({"tasks": {}, "services": []}));
+        let kept = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| json!({"tasks": {}, "services": []}));
         Self { file, kept }
     }
 
@@ -57,12 +62,21 @@ impl Memory {
     }
 
     pub fn names(&self) -> Vec<String> {
-        let tasks = self.kept["tasks"].as_object().into_iter().flatten().map(|(name, _)| name.clone());
+        let tasks = self.kept["tasks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.clone());
         tasks.chain(self.services()).collect()
     }
 
     pub fn services(&self) -> Vec<String> {
-        self.kept["services"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect()
+        self.kept["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect()
     }
 
     pub fn keep_services(&mut self, names: &[String]) {
@@ -122,7 +136,12 @@ fn triggers(name: &str, task: &IRegisteredTask) -> windows::core::Result<Vec<i32
 }
 
 /// remembered before it is changed, so a crash in between can still be undone
-pub fn switch_off(memory: &mut Memory, folder: &ITaskFolder, name: &str, task: &IRegisteredTask) -> windows::core::Result<()> {
+pub fn switch_off(
+    memory: &mut Memory,
+    folder: &ITaskFolder,
+    name: &str,
+    task: &IRegisteredTask,
+) -> windows::core::Result<()> {
     let numbers = triggers(name, task)?;
     if numbers.is_empty() {
         return Ok(());
@@ -134,8 +153,18 @@ pub fn switch_off(memory: &mut Memory, folder: &ITaskFolder, name: &str, task: &
     set(folder, name, task, &numbers, false)
 }
 
-pub fn switch_on(memory: &mut Memory, folder: &ITaskFolder, name: &str, task: &IRegisteredTask) -> windows::core::Result<()> {
-    let numbers: Vec<i32> = memory.kept["tasks"][name].as_array().into_iter().flatten().filter_map(|n| Some(n.as_i64()? as i32)).collect();
+pub fn switch_on(
+    memory: &mut Memory,
+    folder: &ITaskFolder,
+    name: &str,
+    task: &IRegisteredTask,
+) -> windows::core::Result<()> {
+    let numbers: Vec<i32> = memory.kept["tasks"][name]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| Some(n.as_i64()? as i32))
+        .collect();
     set(folder, name, task, &numbers, true)?;
     if let Some(tasks) = memory.kept["tasks"].as_object_mut() {
         tasks.remove(name);
@@ -144,12 +173,19 @@ pub fn switch_on(memory: &mut Memory, folder: &ITaskFolder, name: &str, task: &I
     Ok(())
 }
 
-fn set(folder: &ITaskFolder, name: &str, task: &IRegisteredTask, numbers: &[i32], on: bool) -> windows::core::Result<()> {
+fn set(
+    folder: &ITaskFolder,
+    name: &str,
+    task: &IRegisteredTask,
+    numbers: &[i32],
+    on: bool,
+) -> windows::core::Result<()> {
     unsafe {
         let definition = task.Definition()?;
         let list = definition.Triggers()?;
         for n in numbers {
-            list.get_Item(*n)?.SetEnabled(if on { VARIANT_TRUE } else { VARIANT_FALSE })?;
+            list.get_Item(*n)?
+                .SetEnabled(if on { VARIANT_TRUE } else { VARIANT_FALSE })?;
         }
         let mut way = TASK_LOGON_TYPE::default();
         definition.Principal()?.LogonType(&mut way)?;
@@ -163,8 +199,14 @@ fn set(folder: &ITaskFolder, name: &str, task: &IRegisteredTask, numbers: &[i32]
 /// asks windows' own question, then changes the services. false when the person said no
 pub fn change_services(names: &[String], rest: bool) -> bool {
     let Some(person) = person() else { return false };
-    let Ok(program) = std::env::current_exe() else { return false };
-    let words = HSTRING::from(format!("{AS_ADMIN} {} {person} {}", if rest { "rest" } else { "back" }, names.join(" ")));
+    let Ok(program) = std::env::current_exe() else {
+        return false;
+    };
+    let words = HSTRING::from(format!(
+        "{AS_ADMIN} {} {person} {}",
+        if rest { "rest" } else { "back" },
+        names.join(" ")
+    ));
     let program = HSTRING::from(program.as_path());
     let mut start = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -195,28 +237,57 @@ pub fn as_admin(words: &[String], known: &[&str]) {
     let [way, person, names @ ..] = words else { return };
     let rest = way == "rest";
     // both come from a command line, so only what atlas itself would have written is taken
-    if !person.starts_with("S-1-") || !person[4..].bytes().all(|letter| letter.is_ascii_digit() || letter == b'-') {
+    if !person.starts_with("S-1-")
+        || !person[4..]
+            .bytes()
+            .all(|letter| letter.is_ascii_digit() || letter == b'-')
+    {
         return;
     }
     for name in names.iter().filter(|name| known.contains(&name.as_str())) {
         let start = if rest { SERVICE_DEMAND_START } else { SERVICE_AUTO_START };
-        let _ = open(name, SERVICE_CHANGE_CONFIG | READ_CONTROL | WRITE_DAC, |service| unsafe {
-            let same = SERVICE_NO_CHANGE;
-            ChangeServiceConfigW(service, ENUM_SERVICE_TYPE(same), start, SERVICE_ERROR(same), None, None, None, None, None, None, None)?;
-            let words = allowed(&rights(service)?, person, rest);
-            let mut described = PSECURITY_DESCRIPTOR::default();
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(words), SDDL_REVISION_1, &mut described, None)?;
-            let result = SetServiceObjectSecurity(service, DACL_SECURITY_INFORMATION, described);
-            LocalFree(Some(HLOCAL(described.0)));
-            result
-        });
+        let _ = open(
+            name,
+            SERVICE_CHANGE_CONFIG | READ_CONTROL | WRITE_DAC,
+            |service| unsafe {
+                let same = SERVICE_NO_CHANGE;
+                ChangeServiceConfigW(
+                    service,
+                    ENUM_SERVICE_TYPE(same),
+                    start,
+                    SERVICE_ERROR(same),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )?;
+                let words = allowed(&rights(service)?, person, rest);
+                let mut described = PSECURITY_DESCRIPTOR::default();
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    &HSTRING::from(words),
+                    SDDL_REVISION_1,
+                    &mut described,
+                    None,
+                )?;
+                let result = SetServiceObjectSecurity(service, DACL_SECURITY_INFORMATION, described);
+                LocalFree(Some(HLOCAL(described.0)));
+                result
+            },
+        );
     }
 }
 
 const READ_CONTROL: u32 = 0x2_0000;
 const WRITE_DAC: u32 = 0x4_0000;
 
-fn open(name: &str, access: u32, work: impl FnOnce(SC_HANDLE) -> windows::core::Result<()>) -> windows::core::Result<()> {
+fn open(
+    name: &str,
+    access: u32,
+    work: impl FnOnce(SC_HANDLE) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
     unsafe {
         let manager = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?;
         let result = OpenServiceW(manager, &HSTRING::from(name), access).and_then(|service| {
@@ -238,7 +309,13 @@ unsafe fn rights(service: SC_HANDLE) -> windows::core::Result<String> {
         let described = PSECURITY_DESCRIPTOR(room.as_mut_ptr() as *mut _);
         QueryServiceObjectSecurity(service, DACL_SECURITY_INFORMATION.0, Some(described), size, &mut size)?;
         let mut words = PWSTR::null();
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(described, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut words, None)?;
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            described,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut words,
+            None,
+        )?;
         let text = words.to_string().unwrap_or_default();
         LocalFree(Some(HLOCAL(words.0 as *mut _)));
         Ok(text)
@@ -259,7 +336,13 @@ fn person() -> Option<String> {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
         let mut room = [0u64; 32];
         let mut size = 0;
-        let read = GetTokenInformation(token, TokenUser, Some(room.as_mut_ptr() as *mut _), size_of_val(&room) as u32, &mut size);
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(room.as_mut_ptr() as *mut _),
+            size_of_val(&room) as u32,
+            &mut size,
+        );
         let _ = CloseHandle(token);
         read.ok()?;
         let mut words = PWSTR::null();

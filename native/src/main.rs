@@ -15,18 +15,19 @@ mod health;
 mod helpers;
 mod http;
 mod jellyfin;
-mod library;
 mod keep;
 mod languages;
+mod library;
 mod log;
 mod lookup;
 mod menu;
 mod mpv;
 mod nas;
 mod packs;
-mod programs;
 mod page;
 mod player;
+mod programs;
+mod relay;
 mod scan;
 mod scores;
 mod settings;
@@ -36,7 +37,6 @@ mod taste;
 mod trailers;
 mod tunnel;
 mod upscale;
-mod relay;
 mod vpn;
 mod weight;
 
@@ -46,9 +46,15 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, HBRUSH, CreateSolidBrush, GetStockObject, ScreenToClient, ValidateRect};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BLACK_BRUSH, CreateSolidBrush, GetStockObject, HBRUSH, ScreenToClient, ValidateRect,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::{
@@ -59,7 +65,8 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog,
+    IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -104,7 +111,12 @@ fn main() -> Result<()> {
     let module: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let back = COLORREF(page::BACK.swap_bytes() >> 8); // windows writes colours the other way round
     let arrow = unsafe { LoadCursorW(None, IDC_ARROW)? };
-    for (class, handler) in [(MAIN, main_window as WndProc), (HOST, video_window), (BAR, bar_window), (FRAME, frame_window)] {
+    for (class, handler) in [
+        (MAIN, main_window as WndProc),
+        (HOST, video_window),
+        (BAR, bar_window),
+        (FRAME, frame_window),
+    ] {
         let class = WNDCLASSW {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(handler),
@@ -113,7 +125,11 @@ fn main() -> Result<()> {
             // the number build.rs gives it; without this the title bar and alt+tab show a blank one
             hIcon: unsafe { LoadIconW(Some(module), PCWSTR(1 as *const u16)) }.unwrap_or_default(),
             // the colour before the first frame, so nothing flashes white
-            hbrBackground: if class == HOST { HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0) } else { unsafe { CreateSolidBrush(back) } },
+            hbrBackground: if class == HOST {
+                HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0)
+            } else {
+                unsafe { CreateSolidBrush(back) }
+            },
             lpszClassName: class,
             ..Default::default()
         };
@@ -121,13 +137,36 @@ fn main() -> Result<()> {
     }
     let make = |class, title: &HSTRING, style, size: (i32, i32), parent| unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0), class, title, style, CW_USEDEFAULT, CW_USEDEFAULT, size.0, size.1, parent, None, Some(module), None,
+            WINDOW_EX_STYLE(0),
+            class,
+            title,
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            size.0,
+            size.1,
+            parent,
+            None,
+            Some(module),
+            None,
         )
     };
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let size = ((1280.0 * scale) as i32, (820.0 * scale) as i32);
-    let window = make(MAIN, &HSTRING::from("Atlas"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, size, None)?;
-    let host = make(HOST, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, (0, 0), Some(window))?;
+    let window = make(
+        MAIN,
+        &HSTRING::from("Atlas"),
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        size,
+        None,
+    )?;
+    let host = make(
+        HOST,
+        &HSTRING::new(),
+        WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+        (0, 0),
+        Some(window),
+    )?;
     let bar = make(BAR, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
     let frame = make(FRAME, &HSTRING::new(), WS_CHILD | WS_CLIPSIBLINGS, (0, 0), Some(window))?;
     dark_frame(window, back);
@@ -136,27 +175,49 @@ fn main() -> Result<()> {
 
     let (sender, notes) = channel();
     let post = Post::new(sender, window);
-    let server = http::Server { address: settings.text("server"), token: settings.secret("token"), ..Default::default() };
+    let server = http::Server {
+        address: settings.text("server"),
+        token: settings.secret("token"),
+        ..Default::default()
+    };
     let art = {
         let post = post.clone();
-        art::Art::start(settings.folder.clone(), server.clone(), move |pixels| post.send(Note::Art(pixels)))
+        art::Art::start(settings.folder.clone(), server.clone(), move |pixels| {
+            post.send(Note::Art(pixels))
+        })
     };
-    let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
+    let keeper = fill::Keeper::start(
+        settings.folder.clone(),
+        settings.folders(),
+        server,
+        settings.text("user_id"),
+        post.clone(),
+    );
     let asks = discover::start(settings.folder.clone(), post.clone());
     let trailers = trailers::start(settings.folder.clone(), post.clone());
-    vpn::WHOLE.store(settings.flag("vpn_whole_pc", false), std::sync::atomic::Ordering::Relaxed);
+    vpn::WHOLE.store(
+        settings.flag("vpn_whole_pc", false),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     if !settings.text("language").is_empty() {
         // it was chosen, so the programs may be told. until then they keep what somebody set there
-        let _ = orders.send(get::Order::Language(languages::short(&settings.text("language")).into()));
+        let _ = orders.send(get::Order::Language(
+            languages::short(&settings.text("language")).into(),
+        ));
     }
     let known = nas::Saved::from_file(&serde_json::Value::Object(settings.map("nas")));
     let nas = nas::start(known, settings.secret("nas_token"), post.clone());
-    let chosen = Some(settings.text("keep_folder")).filter(|folder| !folder.is_empty()).map(Into::into);
+    let chosen = Some(settings.text("keep_folder"))
+        .filter(|folder| !folder.is_empty())
+        .map(Into::into);
     let keep = keep::Keep::start(&settings.folder, chosen, post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new(graphics)?;
-    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, nas, keep, saver, post, notes);
+    let app = App::new(
+        window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, nas, keep, saver, post,
+        notes,
+    );
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 
@@ -193,7 +254,10 @@ fn dark_frame(window: HWND, back: COLORREF) {
         // windows has no public call for dark menus; explorer uses this one, and without it they are just light
         const SET_PREFERRED_APP_MODE: u32 = 135;
         const FORCE_DARK: i32 = 2;
-        if let Ok(theme) = libloading::os::windows::Library::load_with_flags("uxtheme.dll", libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32) {
+        if let Ok(theme) = libloading::os::windows::Library::load_with_flags(
+            "uxtheme.dll",
+            libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        ) {
             if let Ok(set) = theme.get_ordinal::<unsafe extern "system" fn(i32) -> i32>(SET_PREFERRED_APP_MODE as u16) {
                 set(FORCE_DARK);
             }
@@ -235,7 +299,12 @@ fn show_cursor(shape: PCWSTR) {
 
 /// windows only says that the mouse left a window when it is asked to
 fn tell_when_left(window: HWND) {
-    let mut leave = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+    let mut leave = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: window,
+        dwHoverTime: 0,
+    };
     // tests move a mouse that isn't really there, and windows would report at once that it left
     if !(cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some()) {
         let _ = unsafe { TrackMouseEvent(&mut leave) };
@@ -279,7 +348,13 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         }
         WM_FOLDER => {
             if let Some(folder) = choose_folder(window) {
-                with_app(|app| if wparam.0 == app::KEPT { app.keep_in(Some(folder)) } else { app.use_folder(folder) });
+                with_app(|app| {
+                    if wparam.0 == app::KEPT {
+                        app.keep_in(Some(folder))
+                    } else {
+                        app.use_folder(folder)
+                    }
+                });
             }
             Some(())
         }
@@ -305,11 +380,16 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_ERASEBKGND if with_app(|_| ()).is_some() => return LRESULT(1),
         WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => with_app(App::resized),
         // minimizing something that plays makes it small instead of hiding it
-        WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_MINIMIZE && with_app(App::minimize).unwrap_or(false) => Some(()),
+        WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_MINIMIZE && with_app(App::minimize).unwrap_or(false) => {
+            Some(())
+        }
         WM_GETMINMAXINFO if !with_app(|app| app.mini).unwrap_or(true) => {
             let scale = unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0;
             let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-            limits.ptMinTrackSize = POINT { x: (860.0 * scale) as i32, y: (560.0 * scale) as i32 };
+            limits.ptMinTrackSize = POINT {
+                x: (860.0 * scale) as i32,
+                y: (560.0 * scale) as i32,
+            };
             Some(())
         }
         WM_MOUSEMOVE => {
@@ -345,7 +425,8 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         }
         _ => None,
     };
-    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+    done.map(|()| LRESULT(0))
+        .unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
 }
 
 extern "system" fn video_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -373,7 +454,8 @@ extern "system" fn video_window(window: HWND, message: u32, wparam: WPARAM, lpar
         }
         _ => None,
     };
-    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+    done.map(|()| LRESULT(0))
+        .unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
 }
 
 extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -388,11 +470,19 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_MOUSEMOVE => {
             tell_when_left(window);
             let moved = with_app(|app| app.move_on_bar(x, y));
-            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) { IDC_HAND } else { IDC_ARROW });
+            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) {
+                IDC_HAND
+            } else {
+                IDC_ARROW
+            });
             moved
         }
         WM_SETCURSOR => {
-            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) { IDC_HAND } else { IDC_ARROW });
+            show_cursor(if with_app(|app| app.over_control()).unwrap_or(false) {
+                IDC_HAND
+            } else {
+                IDC_ARROW
+            });
             return LRESULT(1);
         }
         WM_MOUSELEAVE => with_app(App::mouse_left_bar),
@@ -400,7 +490,8 @@ extern "system" fn bar_window(window: HWND, message: u32, wparam: WPARAM, lparam
         WM_LBUTTONUP => with_app(App::release_bar),
         _ => None,
     };
-    done.map(|()| LRESULT(0)).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+    done.map(|()| LRESULT(0))
+        .unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
 }
 
 /// the small picture above the timeline. the mouse goes through it to the video
@@ -430,8 +521,14 @@ fn close(window: HWND) {
         const FINISH: i32 = 101;
         const STOP: i32 = 102;
         let buttons = [
-            TASKDIALOG_BUTTON { nButtonID: FINISH, pszButtonText: w!("Finish downloading, then close\nAtlas stays out of sight until it is done") },
-            TASKDIALOG_BUTTON { nButtonID: STOP, pszButtonText: w!("Close now\nThe download carries on the next time you open Atlas") },
+            TASKDIALOG_BUTTON {
+                nButtonID: FINISH,
+                pszButtonText: w!("Finish downloading, then close\nAtlas stays out of sight until it is done"),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: STOP,
+                pszButtonText: w!("Close now\nThe download carries on the next time you open Atlas"),
+            },
         ];
         let heading = HSTRING::from(match names.as_slice() {
             [one] => format!("{one} is still downloading"),
@@ -450,7 +547,9 @@ fn close(window: HWND) {
             ..Default::default()
         };
         let mut answer = 0;
-        if unsafe { TaskDialogIndirect(&question, Some(&mut answer), None, None) }.is_err() || answer != FINISH && answer != STOP {
+        if unsafe { TaskDialogIndirect(&question, Some(&mut answer), None, None) }.is_err()
+            || answer != FINISH && answer != STOP
+        {
             return;
         }
         finish = answer == FINISH;
@@ -467,7 +566,9 @@ fn choose_folder(window: HWND) -> Option<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let picker: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        picker.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        picker
+            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+            .ok()?;
         picker.SetTitle(w!("Where are your films and shows?")).ok()?;
         picker.Show(Some(window)).ok()?;
         let name = picker.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -506,11 +607,26 @@ fn choose_file(window: HWND, what: File) -> Option<PathBuf> {
         };
         if what == File::Subtitles {
             let kinds = w!("*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup");
-            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Subtitles"), pszSpec: kinds }]).ok()?;
+            picker
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Subtitles"),
+                    pszSpec: kinds,
+                }])
+                .ok()?;
         } else if what == File::Tunnel {
-            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("VPN connection files"), pszSpec: w!("*.conf;*.ovpn") }]).ok()?;
+            picker
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("VPN connection files"),
+                    pszSpec: w!("*.conf;*.ovpn"),
+                }])
+                .ok()?;
         } else {
-            picker.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Atlas sources"), pszSpec: w!("*.atlas-sources") }]).ok()?;
+            picker
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Atlas sources"),
+                    pszSpec: w!("*.atlas-sources"),
+                }])
+                .ok()?;
             picker.SetDefaultExtension(w!("atlas-sources")).ok()?;
         }
         if save {
@@ -529,7 +645,9 @@ fn player_menu(window: HWND, options: bool) {
     if unattended() {
         return;
     }
-    let Some(entries) = with_app(|app| app.open_menu(options)).filter(|entries| !entries.is_empty()) else { return };
+    let Some(entries) = with_app(|app| app.open_menu(options)).filter(|entries| !entries.is_empty()) else {
+        return;
+    };
     let pick = menu::show(window, entries);
     let file = pick == Some(menu::Pick::SubtitleFile);
     with_app(|app| app.picked(pick));

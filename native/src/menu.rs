@@ -25,17 +25,29 @@ pub enum Entry {
     More(String, Vec<Entry>),
 }
 
-/// shows the menu at the mouse and waits for an answer. windows runs its own message loop meanwhile, so the app must not
-/// be held by the caller
+/// shows the menu at the mouse and waits for an answer. windows runs its own message loop meanwhile, so the app must
+/// not be held by the caller
 pub fn show(window: HWND, entries: Vec<Entry>) -> Option<Pick> {
     let mut picks = Vec::new();
     unsafe {
         let menu = build(entries, &mut picks)?;
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, at.x, at.y, None, window, None).0;
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTALIGN,
+            at.x,
+            at.y,
+            None,
+            window,
+            None,
+        )
+        .0;
         let _ = DestroyMenu(menu); // takes the menus inside it along
-        (picked as usize).checked_sub(1).filter(|n| *n < picks.len()).map(|n| picks.swap_remove(n))
+        (picked as usize)
+            .checked_sub(1)
+            .filter(|n| *n < picks.len())
+            .map(|n| picks.swap_remove(n))
     }
 }
 
@@ -49,11 +61,18 @@ fn build(entries: Vec<Entry>, picks: &mut Vec<Pick>) -> Option<HMENU> {
             let _ = match entry {
                 Entry::Choice(words, chosen, pick) => {
                     picks.push(pick);
-                    AppendMenuW(menu, MF_STRING | if chosen { MF_CHECKED } else { MF_UNCHECKED }, picks.len(), &safe(words))
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | if chosen { MF_CHECKED } else { MF_UNCHECKED },
+                        picks.len(),
+                        &safe(words),
+                    )
                 }
                 Entry::Words(words) => AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &safe(words)),
                 Entry::Line => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
-                Entry::More(words, inside) => AppendMenuW(menu, MF_POPUP, build(inside, picks)?.0 as usize, &safe(words)),
+                Entry::More(words, inside) => {
+                    AppendMenuW(menu, MF_POPUP, build(inside, picks)?.0 as usize, &safe(words))
+                }
             };
         }
         Some(menu)
@@ -69,7 +88,11 @@ pub fn answer(entries: Vec<Entry>, number: usize) -> Option<Pick> {
             match entry {
                 Entry::Choice(words, chosen, pick) => {
                     picks.push(pick);
-                    crate::log::write(&format!("menu {indent}{} {}{words}", picks.len(), if chosen { "* " } else { "" }));
+                    crate::log::write(&format!(
+                        "menu {indent}{} {}{words}",
+                        picks.len(),
+                        if chosen { "* " } else { "" }
+                    ));
                 }
                 Entry::Words(words) => crate::log::write(&format!("menu {indent}- {words}")),
                 Entry::Line => {}
@@ -82,5 +105,8 @@ pub fn answer(entries: Vec<Entry>, number: usize) -> Option<Pick> {
     }
     let mut picks = Vec::new();
     read(entries, 0, &mut picks);
-    number.checked_sub(1).filter(|n| *n < picks.len()).map(|n| picks.swap_remove(n))
+    number
+        .checked_sub(1)
+        .filter(|n| *n < picks.len())
+        .map(|n| picks.swap_remove(n))
 }

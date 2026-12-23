@@ -4,14 +4,17 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HMODULE, HWND, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device,
+};
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -42,10 +45,20 @@ impl Rect {
     /// this far of the way from here to another rectangle
     pub fn toward(&self, to: Rect, share: f32) -> Rect {
         let mix = |a: f32, b: f32| a + (b - a) * share;
-        Rect::new(mix(self.x, to.x), mix(self.y, to.y), mix(self.w, to.w), mix(self.h, to.h))
+        Rect::new(
+            mix(self.x, to.x),
+            mix(self.y, to.y),
+            mix(self.w, to.w),
+            mix(self.h, to.h),
+        )
     }
     fn raw(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.x, top: self.y, right: self.right(), bottom: self.bottom() }
+        D2D_RECT_F {
+            left: self.x,
+            top: self.y,
+            right: self.right(),
+            bottom: self.bottom(),
+        }
     }
 }
 
@@ -60,11 +73,21 @@ pub struct Font {
 }
 
 pub const fn font(size: u16) -> Font {
-    Font { size, bold: false, wrap: false, icon: false }
+    Font {
+        size,
+        bold: false,
+        wrap: false,
+        icon: false,
+    }
 }
 
 pub const fn icon(size: u16) -> Font {
-    Font { size, bold: false, wrap: false, icon: true }
+    Font {
+        size,
+        bold: false,
+        wrap: false,
+        icon: true,
+    }
 }
 
 impl Font {
@@ -119,7 +142,9 @@ impl Factories {
             let newest = |names: &[&'static str]| {
                 let has = |name: &&&'static str| {
                     let (mut place, mut found) = (0, BOOL(0));
-                    let looked = fonts.as_ref().map(|f| f.FindFamilyName(&HSTRING::from(**name), &mut place, &mut found));
+                    let looked = fonts
+                        .as_ref()
+                        .map(|f| f.FindFamilyName(&HSTRING::from(**name), &mut place, &mut found));
                     looked.is_some_and(|result| result.is_ok()) && found.as_bool()
                 };
                 names.iter().find(has).copied().unwrap_or(names[names.len() - 1])
@@ -129,7 +154,13 @@ impl Factories {
                 newest(&["Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI"]),
                 newest(&["Segoe Fluent Icons", "Segoe MDL2 Assets"]),
             ];
-            Ok(Self { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, write, smooth, names, device: Rc::new(RefCell::new(Device::Coming(start.0))) })
+            Ok(Self {
+                d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                write,
+                smooth,
+                names,
+                device: Rc::new(RefCell::new(Device::Coming(start.0))),
+            })
         }
     }
 
@@ -175,7 +206,10 @@ impl Target {
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
             let chain = factory.CreateSwapChainForHwnd(&device, window, &look, None, None)?;
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
-            let context = factories.d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let context = factories
+                .d2d
+                .CreateDevice(&dxgi)?
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             context.SetTextRenderingParams(&factories.smooth);
             let brush = context.CreateSolidColorBrush(&color(0), None)?;
@@ -190,7 +224,10 @@ impl Target {
         unsafe {
             let surface: IDXGISurface = self.chain.GetBuffer(0)?;
             let look = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
                 dpiX: 96.0,
                 dpiY: 96.0,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -236,7 +273,8 @@ impl Target {
     fn resize(&self, size: (u32, u32)) -> Result<()> {
         unsafe {
             self.context.SetTarget(None); // the chain only resizes when nobody holds its pictures
-            self.chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            self.chain
+                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
         }
         self.attach()
     }
@@ -253,7 +291,15 @@ fn device(kind: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE) -> Result<I
     let how = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
     unsafe {
         D3D11CreateDevice(
-            None, kind, HMODULE::default(), how, None, D3D11_SDK_VERSION, Some(&mut device), None, None,
+            None,
+            kind,
+            HMODULE::default(),
+            how,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
         )?
     };
     device.ok_or_else(windows::core::Error::from_thread)
@@ -340,7 +386,9 @@ impl Canvas {
 
     /// would a frame drawn now be seen?
     pub fn visible(&self) -> bool {
-        self.target.as_ref().is_none_or(|t| unsafe { t.chain.Present(0, DXGI_PRESENT_TEST) } != DXGI_STATUS_OCCLUDED)
+        self.target
+            .as_ref()
+            .is_none_or(|t| unsafe { t.chain.Present(0, DXGI_PRESENT_TEST) } != DXGI_STATUS_OCCLUDED)
     }
 
     fn parts(&self) -> &Target {
@@ -361,7 +409,11 @@ impl Canvas {
         let brush = self.ink(0);
         unsafe {
             brush.SetOpacity(opacity);
-            let shape = D2D1_ROUNDED_RECT { rect: rect.raw(), radiusX: radius, radiusY: radius };
+            let shape = D2D1_ROUNDED_RECT {
+                rect: rect.raw(),
+                radiusX: radius,
+                radiusY: radius,
+            };
             self.parts().context.FillRoundedRectangle(&shape, brush);
         }
     }
@@ -384,13 +436,21 @@ impl Canvas {
     }
 
     pub fn round(&self, rect: Rect, radius: f32, rgb: u32) {
-        let shape = D2D1_ROUNDED_RECT { rect: rect.raw(), radiusX: radius, radiusY: radius };
+        let shape = D2D1_ROUNDED_RECT {
+            rect: rect.raw(),
+            radiusX: radius,
+            radiusY: radius,
+        };
         unsafe { self.parts().context.FillRoundedRectangle(&shape, self.ink(rgb)) };
     }
 
     /// nothing is drawn outside the rectangle until stop_clip
     pub fn start_clip(&self, rect: Rect) {
-        unsafe { self.parts().context.PushAxisAlignedClip(&rect.raw(), D2D1_ANTIALIAS_MODE_ALIASED) };
+        unsafe {
+            self.parts()
+                .context
+                .PushAxisAlignedClip(&rect.raw(), D2D1_ANTIALIAS_MODE_ALIASED)
+        };
     }
 
     pub fn stop_clip(&self) {
@@ -401,16 +461,39 @@ impl Canvas {
         if let Some(format) = self.formats.get(&font) {
             return Ok(format.clone());
         }
-        let weight = if font.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        let weight = if font.bold {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
         let write = &self.factories.write;
         let [small, heading, icons] = self.factories.names;
-        let name = HSTRING::from(if font.icon { icons } else if font.size >= 20 { heading } else { small });
+        let name = HSTRING::from(if font.icon {
+            icons
+        } else if font.size >= 20 {
+            heading
+        } else {
+            small
+        });
         let format = unsafe {
             let format = write.CreateTextFormat(
-                &name, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font.size as f32, w!("en-us"),
+                &name,
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                font.size as f32,
+                w!("en-us"),
             )?;
-            format.SetWordWrapping(if font.wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
-            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+            format.SetWordWrapping(if font.wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            })?;
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                ..Default::default()
+            };
             format.SetTrimming(&trimming, &write.CreateEllipsisTrimmingSign(&format)?)?;
             format
         };
@@ -421,13 +504,21 @@ impl Canvas {
     fn layout(&mut self, text: &str, font: Font, width: f32, height: f32) -> Result<IDWriteTextLayout> {
         let format = self.format(font)?;
         let text = HSTRING::from(text);
-        unsafe { self.factories.write.CreateTextLayout(&text, &format, width.max(0.0), height.max(0.0)) }
+        unsafe {
+            self.factories
+                .write
+                .CreateTextLayout(&text, &format, width.max(0.0), height.max(0.0))
+        }
     }
 
     pub fn text(&mut self, text: &str, rect: Rect, font: Font, rgb: u32) {
         if let Ok(layout) = self.layout(text, font, rect.w, rect.h) {
             let at = Vector2 { X: rect.x, Y: rect.y };
-            unsafe { self.parts().context.DrawTextLayout(at, &layout, self.ink(rgb), D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+            unsafe {
+                self.parts()
+                    .context
+                    .DrawTextLayout(at, &layout, self.ink(rgb), D2D1_DRAW_TEXT_OPTIONS_CLIP)
+            };
         }
     }
 
@@ -442,7 +533,10 @@ impl Canvas {
 
     pub fn picture(&self, pixels: &[u8], width: u32, height: u32) -> Result<ID2D1Bitmap> {
         let look = D2D1_BITMAP_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
             dpiX: 96.0,
             dpiY: 96.0,
         };
@@ -471,9 +565,16 @@ impl Canvas {
                     extendModeY: D2D1_EXTEND_MODE_CLAMP,
                     interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                 };
-                let how = D2D1_BRUSH_PROPERTIES { opacity, transform: place };
+                let how = D2D1_BRUSH_PROPERTIES {
+                    opacity,
+                    transform: place,
+                };
                 let brush = context.CreateBitmapBrush(picture, Some(&look), Some(&how))?;
-                let shape = D2D1_ROUNDED_RECT { rect: rect.raw(), radiusX: radius, radiusY: radius };
+                let shape = D2D1_ROUNDED_RECT {
+                    rect: rect.raw(),
+                    radiusX: radius,
+                    radiusY: radius,
+                };
                 context.FillRoundedRectangle(&shape, &brush);
             }
             Ok(())
@@ -488,5 +589,10 @@ fn scale(window: HWND) -> f32 {
 
 fn color(rgb: u32) -> D2D1_COLOR_F {
     let part = |shift: u32| (rgb >> shift & 0xff) as f32 / 255.0;
-    D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a: 1.0 }
+    D2D1_COLOR_F {
+        r: part(16),
+        g: part(8),
+        b: part(0),
+        a: 1.0,
+    }
 }

@@ -1,8 +1,8 @@
-//! a small web proxy on this pc whose only way out is atlas's own vpn tunnel. prowlarr and its helpers can't be tied to a
-//! network adapter the way qbittorrent can, so they are told to go through this instead. without the tunnel it answers
-//! with an error, it never falls back to the home connection.
-//! it is atlas's own program started once more without a window, because prowlarr and the others may go on searching after
-//! atlas is closed. it ends by itself some time after the tunnel did
+//! a small web proxy on this pc whose only way out is atlas's own vpn tunnel. prowlarr and its helpers can't be tied to
+//! a network adapter the way qbittorrent can, so they are told to go through this instead. without the tunnel it
+//! answers with an error, it never falls back to the home connection. it is atlas's own program started once more
+//! without a window, because prowlarr and the others may go on searching after atlas is closed. it ends by itself some
+//! time after the tunnel did
 use crate::vpn;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, w};
 
@@ -39,7 +40,11 @@ pub fn open() -> bool {
     }
     let started = std::env::current_exe().and_then(|program| {
         // a test is a program of its own, two folders below the real one
-        let program = if cfg!(test) { program.with_file_name("..").join("atlas.exe") } else { program };
+        let program = if cfg!(test) {
+            program.with_file_name("..").join("atlas.exe")
+        } else {
+            program
+        };
         Command::new(program)
             .arg(ALONE)
             .current_dir(std::env::temp_dir()) // so it never holds on to a folder somebody wants to delete
@@ -76,17 +81,23 @@ pub fn close() {
 
 /// another program could have the same port, so its name counts as well
 fn runs() -> bool {
-    let named = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, LEAVE) }.map(|event| unsafe { CloseHandle(event) }).is_ok();
+    let named = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, LEAVE) }
+        .map(|event| unsafe { CloseHandle(event) })
+        .is_ok();
     named && TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_millis(250)).is_ok()
 }
 
 /// the process itself: answers until the tunnel has been gone for long, or until it is asked to leave
 pub fn alone() {
-    let Ok(leave) = (unsafe { CreateEventW(None, true, false, LEAVE) }) else { return };
+    let Ok(leave) = (unsafe { CreateEventW(None, true, false, LEAVE) }) else {
+        return;
+    };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
-    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) else { return };
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) else {
+        return;
+    };
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
             std::thread::spawn(move || {
@@ -110,7 +121,9 @@ fn serve(mut client: TcpStream, tunnel: Option<Ipv4Addr>) -> Result<()> {
     let Some(wish) = Wish::read(&head) else {
         return client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     };
-    let site = tunnel.ok_or(Error::from(ErrorKind::NotConnected)).and_then(|tunnel| reach(&wish.host, wish.port, tunnel));
+    let site = tunnel
+        .ok_or(Error::from(ErrorKind::NotConnected))
+        .and_then(|tunnel| reach(&wish.host, wish.port, tunnel));
     let Ok(mut site) = site else {
         return client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     };
@@ -158,7 +171,11 @@ impl Wish {
         let (method, target) = (words.next()?, words.next()?);
         if method == "CONNECT" {
             let (host, port) = target.rsplit_once(':')?;
-            return Some(Self { host: host.into(), port: port.parse().ok()?, head: None });
+            return Some(Self {
+                host: host.into(),
+                port: port.parse().ok()?,
+                head: None,
+            });
         }
         let target = target.strip_prefix("http://")?;
         let (place, path) = target.find('/').map(|at| target.split_at(at)).unwrap_or((target, "/"));
@@ -171,8 +188,14 @@ impl Wish {
             let name = line.split(':').next().unwrap_or_default().to_ascii_lowercase();
             !line.is_empty() && name != "connection" && !name.starts_with("proxy-")
         });
-        let head = kept.fold(format!("{method} {path} HTTP/1.1\r\n"), |head, line| head + line + "\r\n") + "Connection: close\r\n\r\n";
-        Some(Self { host: host.into(), port, head: Some(head) })
+        let head = kept.fold(format!("{method} {path} HTTP/1.1\r\n"), |head, line| {
+            head + line + "\r\n"
+        }) + "Connection: close\r\n\r\n";
+        Some(Self {
+            host: host.into(),
+            port,
+            head: Some(head),
+        })
     }
 }
 
@@ -195,7 +218,11 @@ fn reach(host: &str, port: u16, tunnel: Ipv4Addr) -> Result<TcpStream> {
 }
 
 fn public(address: Ipv4Addr) -> bool {
-    !(address.is_loopback() || address.is_private() || address.is_link_local() || address.is_unspecified() || address.is_broadcast())
+    !(address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast())
 }
 
 fn pass(mut from: TcpStream, mut to: TcpStream) {
@@ -211,9 +238,16 @@ mod tests {
     fn understands_both_kinds_of_requests() {
         let line = Wish::read("CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n").unwrap();
         assert!(line.host == "example.org" && line.port == 443 && line.head.is_none());
-        let page = Wish::read("GET http://example.org/a?b=c HTTP/1.1\r\nHost: example.org\r\nProxy-Connection: keep-alive\r\nAccept: */*\r\n\r\n").unwrap();
+        let page = Wish::read(
+            "GET http://example.org/a?b=c HTTP/1.1\r\nHost: example.org\r\nProxy-Connection: \
+            keep-alive\r\nAccept: */*\r\n\r\n",
+        )
+        .unwrap();
         assert!(page.host == "example.org" && page.port == 80);
-        assert_eq!(page.head.unwrap(), "GET /a?b=c HTTP/1.1\r\nHost: example.org\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+        assert_eq!(
+            page.head.unwrap(),
+            "GET /a?b=c HTTP/1.1\r\nHost: example.org\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        );
         assert!(Wish::read("GET /only/a/path HTTP/1.1\r\n\r\n").is_none());
     }
 
@@ -231,6 +265,8 @@ mod tests {
 
     #[test]
     fn nothing_at_home_is_reached() {
-        assert!(!public(Ipv4Addr::new(192, 168, 2, 1)) && !public(Ipv4Addr::LOCALHOST) && public(Ipv4Addr::new(1, 1, 1, 1)));
+        assert!(
+            !public(Ipv4Addr::new(192, 168, 2, 1)) && !public(Ipv4Addr::LOCALHOST) && public(Ipv4Addr::new(1, 1, 1, 1))
+        );
     }
 }

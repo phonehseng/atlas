@@ -17,7 +17,9 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn known(sonarr: &Server, tvdb: i64) -> Result<Option<Value>, String> {
-    Ok(list(&read(sonarr, &format!("/api/v3/series?tvdbId={tvdb}"))?).next().cloned())
+    Ok(list(&read(sonarr, &format!("/api/v3/series?tvdbId={tvdb}"))?)
+        .next()
+        .cloned())
 }
 
 /// the number sonarr goes by. a show that isn't in the library yet is only known by its imdb one
@@ -25,13 +27,18 @@ pub fn number(sonarr: &Server, tvdb: i64, imdb: &str) -> Result<i64, String> {
     if tvdb > 0 {
         return Ok(tvdb);
     }
-    if !imdb.strip_prefix("tt").is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|one| one.is_ascii_digit())) {
+    if !imdb
+        .strip_prefix("tt")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|one| one.is_ascii_digit()))
+    {
         return Err("no show was named".into());
     }
     if let Ok(number) = discover::tvdb(imdb) {
         return Ok(number);
     }
-    read(sonarr, &format!("/api/v3/series/lookup?term=imdb:{imdb}"))?[0]["tvdbId"].as_i64().ok_or("it is not known there".into())
+    read(sonarr, &format!("/api/v3/series/lookup?term=imdb:{imdb}"))?[0]["tvdbId"]
+        .as_i64()
+        .ok_or("it is not known there".into())
 }
 
 /// not shown yet. one without a date was only announced
@@ -47,8 +54,13 @@ pub fn state(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
     };
     let today = date(now());
     let episodes = read(sonarr, &format!("/api/v3/episode?seriesId={}", show["id"]))?;
-    let all = list(&episodes).filter(|one| to_come(one, &today)).all(|one| one["monitored"] == true);
-    Ok(json!({"on": show["monitored"] == true && show["monitorNewItems"] == "all" && all, "ended": show["status"] == "ended"}))
+    let all = list(&episodes)
+        .filter(|one| to_come(one, &today))
+        .all(|one| one["monitored"] == true);
+    Ok(
+        json!({"on": show["monitored"] == true && show["monitorNewItems"] == "all" && all,
+            "ended": show["status"] == "ended"}),
+    )
 }
 
 /// only what is still to come. what was shown already is asked for on its own page
@@ -78,12 +90,21 @@ pub fn follow(sonarr: &Server, tvdb: i64, on: bool) -> Result<(), String> {
     // changing a season changes all of its episodes, so what each one was is put back afterwards
     // sonarr says that everything of a new one is wanted until it has sorted it, and nobody asked for the old ones
     let wanted = |one: &&Value| one["monitored"] == true && !new;
-    let (before, past): (Vec<&Value>, Vec<&Value>) = list(&episodes).filter(|one| !to_come(one, &today)).partition(wanted);
+    let (before, past): (Vec<&Value>, Vec<&Value>) =
+        list(&episodes).filter(|one| !to_come(one, &today)).partition(wanted);
     let ids = |list: &[&Value]| list.iter().filter_map(|one| one["id"].as_i64()).collect::<Vec<_>>();
-    sonarr.call("PUT", &format!("/api/v3/series/{}", show["id"]), Some(&show.to_string()))?;
+    sonarr.call(
+        "PUT",
+        &format!("/api/v3/series/{}", show["id"]),
+        Some(&show.to_string()),
+    )?;
     for (ids, wanted) in [(ids(&before), true), (ids(&past), false), (ids(&coming), on)] {
         if !ids.is_empty() {
-            sonarr.call("PUT", "/api/v3/episode/monitor", Some(&json!({"episodeIds": ids, "monitored": wanted}).to_string()))?;
+            sonarr.call(
+                "PUT",
+                "/api/v3/episode/monitor",
+                Some(&json!({"episodeIds": ids, "monitored": wanted}).to_string()),
+            )?;
         }
     }
     Ok(())
@@ -94,7 +115,11 @@ fn add(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
     let found = read(sonarr, &format!("/api/v3/series/lookup?term=tvdb:{tvdb}"))?;
     let mut show = found.get(0).cloned().ok_or("it is not known there")?;
     let anime = list(&show["genres"]).any(|genre| genre == "Anime");
-    let (others, profiles, folders) = (read(sonarr, "/api/v3/series")?, read(sonarr, "/api/v3/qualityprofile")?, read(sonarr, "/api/v3/rootfolder")?);
+    let (others, profiles, folders) = (
+        read(sonarr, "/api/v3/series")?,
+        read(sonarr, "/api/v3/qualityprofile")?,
+        read(sonarr, "/api/v3/rootfolder")?,
+    );
     let (profile, folder) = get::usual(&others, &profiles, &folders, anime).ok_or("it has no folder or quality yet")?;
     show["qualityProfileId"] = profile.into();
     show["rootFolderPath"] = folder.into();
@@ -103,11 +128,16 @@ fn add(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
     show["seasonFolder"] = true.into();
     show["seriesType"] = if anime { "anime" } else { "standard" }.into();
     show["addOptions"] = json!({"monitor": "future", "searchForMissingEpisodes": false});
-    let id = serde_json::from_slice::<Value>(&sonarr.call("POST", "/api/v3/series", Some(&show.to_string()))?).map_err(|why| why.to_string())?["id"].clone();
+    let id = serde_json::from_slice::<Value>(&sonarr.call("POST", "/api/v3/series", Some(&show.to_string()))?)
+        .map_err(|why| why.to_string())?["id"]
+        .clone();
     // it reads the list of episodes after it said yes
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if list(&read(sonarr, &format!("/api/v3/episode?seriesId={id}"))?).next().is_some() {
+        if list(&read(sonarr, &format!("/api/v3/episode?seriesId={id}"))?)
+            .next()
+            .is_some()
+        {
             break;
         }
     }
@@ -116,11 +146,24 @@ fn add(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
 
 /// the next episodes of everything that is followed
 pub fn coming(sonarr: &Server) -> Result<Value, String> {
-    let path = format!("/api/v3/calendar?includeSeries=true&start={}&end={}", date(now()), date(now() + AHEAD));
-    let picture = |show: &Value| list(&show["images"]).find(|one| one["coverType"] == "fanart").and_then(|one| one["remoteUrl"].as_str()).unwrap_or_default().to_string();
+    let path = format!(
+        "/api/v3/calendar?includeSeries=true&start={}&end={}",
+        date(now()),
+        date(now() + AHEAD)
+    );
+    let picture = |show: &Value| {
+        list(&show["images"])
+            .find(|one| one["coverType"] == "fanart")
+            .and_then(|one| one["remoteUrl"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     Ok(list(&read(sonarr, &path)?)
-        .map(|one| json!({"show": one["series"]["title"], "tvdb": one["series"]["tvdbId"], "season": one["seasonNumber"], "episode": one["episodeNumber"],
-                          "at": one["airDateUtc"], "art": picture(&one["series"])}))
+        .map(|one| {
+            json!({"show": one["series"]["title"], "tvdb": one["series"]["tvdbId"],
+            "season": one["seasonNumber"], "episode": one["episodeNumber"],
+                          "at": one["airDateUtc"], "art": picture(&one["series"])})
+        })
         .collect())
 }
 

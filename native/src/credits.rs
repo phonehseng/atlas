@@ -26,7 +26,10 @@ pub fn window(start: f64, end: f64, duration: f64) -> Option<Window> {
     if end <= start || (scene && end - start < SHORTEST) {
         return None;
     }
-    Some(Window { shrink_at: start, back_at: scene.then_some(end) })
+    Some(Window {
+        shrink_at: start,
+        back_at: scene.then_some(end),
+    })
 }
 
 /// an intro worth a button to skip it, or None when the marker isn't to be trusted
@@ -46,13 +49,25 @@ mod tests {
 
     #[test]
     fn credits_to_the_end_stay_small() {
-        assert_eq!(window(1300.0, 1420.0, 1425.0), Some(Window { shrink_at: 1300.0, back_at: None }));
+        assert_eq!(
+            window(1300.0, 1420.0, 1425.0),
+            Some(Window {
+                shrink_at: 1300.0,
+                back_at: None
+            })
+        );
     }
 
     #[test]
     fn a_scene_after_the_credits_brings_the_picture_back() {
         // initial d: 125 s of credits, then 27 s of story
-        assert_eq!(window(1268.0, 1393.0, 1420.0), Some(Window { shrink_at: 1268.0, back_at: Some(1393.0) }));
+        assert_eq!(
+            window(1268.0, 1393.0, 1420.0),
+            Some(Window {
+                shrink_at: 1268.0,
+                back_at: Some(1393.0)
+            })
+        );
     }
 
     #[test]

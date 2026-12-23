@@ -1,5 +1,5 @@
-//! the small pictures above the timeline: a second mpv that shows and plays nothing opens the same file and takes single
-//! frames from it. it starts when the mouse first rests on the timeline and closes itself again soon after
+//! the small pictures above the timeline: a second mpv that shows and plays nothing opens the same file and takes
+//! single frames from it. it starts when the mouse first rests on the timeline and closes itself again soon after
 use crate::app::{Note, Post};
 use crate::mpv::Stills;
 use std::collections::HashMap;
@@ -36,7 +36,12 @@ impl Spot {
         // short videos have no use for more than one frame a second
         let pieces = PIECES.min(duration).max(1.0);
         let piece = (share.clamp(0.0, 1.0) * pieces).min(pieces - 1.0).floor();
-        Self { path: path.into(), piece: piece as u32, at: piece * duration / pieces, room }
+        Self {
+            path: path.into(),
+            piece: piece as u32,
+            at: piece * duration / pieces,
+            room,
+        }
     }
 }
 
@@ -53,7 +58,11 @@ fn work(wishes: &Receiver<Spot>, post: &Post) {
     // a file that can't be read is not tried again for every move of the mouse
     let mut broken = String::new();
     loop {
-        let wish = if stills.is_some() { wishes.recv_timeout(REST) } else { wishes.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let wish = if stills.is_some() {
+            wishes.recv_timeout(REST)
+        } else {
+            wishes.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
         let mut wish = match wish {
             Ok(wish) => wish,
             Err(RecvTimeoutError::Timeout) => {
@@ -81,9 +90,13 @@ fn work(wishes: &Receiver<Spot>, post: &Post) {
         let began = Instant::now();
         let first = stills.is_none();
         if first {
-            stills = Stills::open(&wish.path, wish.at, wish.room).map_err(|error| crate::log::write(&format!("no frames for the timeline: {error}"))).ok();
+            stills = Stills::open(&wish.path, wish.at, wish.room)
+                .map_err(|error| crate::log::write(&format!("no frames for the timeline: {error}")))
+                .ok();
         }
-        let taken = stills.as_mut().and_then(|stills| if first { stills.take() } else { stills.take_at(wish.at) });
+        let taken = stills
+            .as_mut()
+            .and_then(|stills| if first { stills.take() } else { stills.take_at(wish.at) });
         let Some((width, height, pixels)) = taken else {
             if first {
                 broken = wish.path;
@@ -92,9 +105,17 @@ fn work(wishes: &Receiver<Spot>, post: &Post) {
             continue;
         };
         if first {
-            crate::log::write(&format!("first frame for the timeline after {} ms", began.elapsed().as_millis()));
+            crate::log::write(&format!(
+                "first frame for the timeline after {} ms",
+                began.elapsed().as_millis()
+            ));
         }
-        let frame = Frame { path: wish.path, width, height, pixels };
+        let frame = Frame {
+            path: wish.path,
+            width,
+            height,
+            pixels,
+        };
         if kept.len() >= KEEP {
             // the one farthest from the mouse is the least likely to be wanted again
             if let Some(far) = kept.keys().copied().max_by_key(|piece| piece.abs_diff(wish.piece)) {

@@ -27,7 +27,9 @@ const TRIES: usize = 3;
 /// about one time in twelve the site names a place that only gives the first part. asking again names another
 const LOOKS: usize = 3;
 /// what every graphics card plays without effort comes first
-const FORMAT: &str = "bv*[height<=1080][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]/bv*[height<=1080][protocol=https]+ba[protocol=https]/b[protocol=https]";
+const FORMAT: &str = "bv*[height<=1080][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]\
+    /bv*[height<=1080][protocol=https]+ba[protocol=https]\
+    /b[protocol=https]";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trailer {
@@ -60,8 +62,15 @@ fn work(home: &Path, wishes: &Receiver<Wish>, post: &Post) {
     let _ = std::fs::remove_dir_all(&folder);
     while let Ok(wish) = wishes.recv() {
         // the mouse went on meanwhile, so only the last title matters
-        let Wish { id, kind, language, again } = wishes.try_iter().last().unwrap_or(wish);
-        let kept = known.get(&(id.clone(), language)).filter(|(at, trailer)| !again && at.elapsed() < if trailer.is_some() { GOOD_FOR } else { AGAIN });
+        let Wish {
+            id,
+            kind,
+            language,
+            again,
+        } = wishes.try_iter().last().unwrap_or(wish);
+        let kept = known
+            .get(&(id.clone(), language))
+            .filter(|(at, trailer)| !again && at.elapsed() < if trailer.is_some() { GOOD_FOR } else { AGAIN });
         let trailer = match kept {
             Some((_, trailer)) => trailer.clone(),
             None => {
@@ -124,7 +133,18 @@ fn is_whole(answer: &Value) -> bool {
 
 fn look(program: &Path, name: &str) -> Result<Value, String> {
     let done = Command::new(program)
-        .args(["--ignore-config", "--no-playlist", "--no-warnings", "--no-js-runtimes", "--socket-timeout", "10", "-f", FORMAT, "-J", "--"])
+        .args([
+            "--ignore-config",
+            "--no-playlist",
+            "--no-warnings",
+            "--no-js-runtimes",
+            "--socket-timeout",
+            "10",
+            "-f",
+            FORMAT,
+            "-J",
+            "--",
+        ])
         .arg(format!("https://www.youtube.com/watch?v={name}"))
         .creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0)
         .stdin(Stdio::null())
@@ -132,22 +152,40 @@ fn look(program: &Path, name: &str) -> Result<Value, String> {
         .map_err(|why| why.to_string())?;
     if !done.status.success() {
         let why = String::from_utf8_lossy(&done.stderr);
-        return Err(why.lines().last().unwrap_or("it stopped without a word").chars().take(200).collect());
+        return Err(why
+            .lines()
+            .last()
+            .unwrap_or("it stopped without a word")
+            .chars()
+            .take(200)
+            .collect());
     }
     serde_json::from_slice(&done.stdout).map_err(|why| why.to_string())
 }
 
 /// the picture and the sound, which are usually two files
 fn streams(answer: &Value) -> Option<Trailer> {
-    let address = |one: &Value| one["url"].as_str().filter(|url| url.starts_with("https://")).map(str::to_string);
+    let address = |one: &Value| {
+        one["url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_string)
+    };
     match answer["requested_formats"].as_array() {
-        Some(two) => Some(Trailer { video: address(two.first()?)?, sound: address(two.get(1)?)?, subtitles: None }),
-        None => Some(Trailer { video: address(answer)?, ..Trailer::default() }),
+        Some(two) => Some(Trailer {
+            video: address(two.first()?)?,
+            sound: address(two.get(1)?)?,
+            subtitles: None,
+        }),
+        None => Some(Trailer {
+            video: address(answer)?,
+            ..Trailer::default()
+        }),
     }
 }
 
-/// words for it in this language: written by somebody, or else what the site heard. none when it has neither, because what
-/// the site translates by itself is hard to follow
+/// words for it in this language: written by somebody, or else what the site heard. none when it has neither, because
+/// what the site translates by itself is hard to follow
 fn subtitles(answer: &Value, language: &str) -> Option<String> {
     let words: Value = serde_json::from_slice(&http::fetch(&words_at(answer, language)?).ok()?).ok()?;
     Some(as_srt(&words)).filter(|text| !text.is_empty())
@@ -156,15 +194,30 @@ fn subtitles(answer: &Value, language: &str) -> Option<String> {
 fn words_at(answer: &Value, language: &str) -> Option<String> {
     let list = |kind: &str, name: &str| {
         let kinds = answer[kind][name].as_array()?;
-        kinds.iter().find(|one| one["ext"] == "json3")?["url"].as_str().map(str::to_string)
+        kinds.iter().find(|one| one["ext"] == "json3")?["url"]
+            .as_str()
+            .map(str::to_string)
     };
     // "en" and "en-GB" are the same to a reader
     let is_it = |name: &str| name == language || name.strip_prefix(language).is_some_and(|rest| rest.starts_with('-'));
-    let names = answer["subtitles"].as_object().into_iter().flatten().map(|(name, _)| name.as_str()).filter(|name| is_it(name));
-    let written = names.min_by_key(|name| name.len()).and_then(|name| list("subtitles", name));
+    let names = answer["subtitles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| is_it(name));
+    let written = names
+        .min_by_key(|name| name.len())
+        .and_then(|name| list("subtitles", name));
     let heard = || {
         let spoken = answer["language"].as_str().is_some_and(is_it);
-        list("automatic_captions", &format!("{language}-orig")).or_else(|| if spoken { list("automatic_captions", language) } else { None })
+        list("automatic_captions", &format!("{language}-orig")).or_else(|| {
+            if spoken {
+                list("automatic_captions", language)
+            } else {
+                None
+            }
+        })
     };
     written.or_else(heard)
 }
@@ -176,13 +229,25 @@ fn as_srt(words: &Value) -> String {
         .into_iter()
         .flatten()
         .filter_map(|event| {
-            let text: String = event["segs"].as_array()?.iter().filter_map(|piece| piece["utf8"].as_str()).collect();
+            let text: String = event["segs"]
+                .as_array()?
+                .iter()
+                .filter_map(|piece| piece["utf8"].as_str())
+                .collect();
             let start = event["tStartMs"].as_i64()?;
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             (!text.is_empty()).then(|| (start, start + event["dDurationMs"].as_i64().unwrap_or(2000), text))
         })
         .collect();
-    let time = |ms: i64| format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+    let time = |ms: i64| {
+        format!(
+            "{:02}:{:02}:{:02},{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    };
     let mut text = String::new();
     for (n, (start, end, words)) in lines.iter().enumerate() {
         let end = lines.get(n + 1).map_or(*end, |next| next.0.clamp(*start, *end));
@@ -194,7 +259,10 @@ fn as_srt(words: &Value) -> String {
 /// yt-dlp, fetched when it isn't there. an old one is replaced first, and still used when that doesn't work
 fn program(folder: &Path) -> Result<PathBuf, String> {
     let file = folder.join("yt-dlp.exe");
-    let age = std::fs::metadata(&file).and_then(|about| about.modified()).ok().map(|then| SystemTime::now().duration_since(then).unwrap_or_default());
+    let age = std::fs::metadata(&file)
+        .and_then(|about| about.modified())
+        .ok()
+        .map(|then| SystemTime::now().duration_since(then).unwrap_or_default());
     if age.is_some_and(|age| age < OLD) {
         return Ok(file);
     }
@@ -226,7 +294,10 @@ fn fetch(file: &Path) -> Result<(), String> {
 }
 
 fn hash_of<'a>(list: &'a str, name: &str) -> Option<&'a str> {
-    list.lines().filter_map(|line| line.split_once(char::is_whitespace)).find(|(_, file)| file.trim() == name).map(|(hash, _)| hash)
+    list.lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .find(|(_, file)| file.trim() == name)
+        .map(|(hash, _)| hash)
 }
 
 #[cfg(test)]
@@ -237,7 +308,8 @@ mod tests {
     #[test]
     fn words_come_in_the_right_language_or_not_at_all() {
         let file = |name: &str| json!([{"ext": "vtt", "url": "no"}, {"ext": "json3", "url": name}]);
-        let answer = json!({"language": "ja", "subtitles": {"en-GB": file("written")}, "automatic_captions": {"ja": file("heard"), "ja-orig": file("orig"), "fr": file("translated")}});
+        let answer = json!({"language": "ja", "subtitles": {"en-GB": file("written")},
+            "automatic_captions": {"ja": file("heard"), "ja-orig": file("orig"), "fr": file("translated")}});
         assert_eq!(words_at(&answer, "en").as_deref(), Some("written"));
         assert_eq!(words_at(&answer, "ja").as_deref(), Some("orig"));
         assert_eq!(words_at(&answer, "fr"), None);
@@ -250,7 +322,11 @@ mod tests {
             {"tStartMs": 3000, "dDurationMs": 10, "segs": [{"utf8": "\n"}]},
             {"tStartMs": 3500, "dDurationMs": 2000, "segs": [{"utf8": "resilient parasite"}]},
         ]});
-        assert_eq!(as_srt(&words), "1\n00:00:01,000 --> 00:00:03,500\nwhat is the most\n\n2\n00:00:03,500 --> 00:00:05,500\nresilient parasite\n\n");
+        assert_eq!(
+            as_srt(&words),
+            "1\n00:00:01,000 --> 00:00:03,500\nwhat is the most\n\n2\n00:00:03,500 --> 00:00:05,500\nresilient \
+                parasite\n\n"
+        );
     }
 
     /// asks the real site, so it only runs when it is asked for
@@ -281,7 +357,14 @@ mod tests {
     #[test]
     fn picture_and_sound_may_be_one_file_or_two() {
         let two = json!({"requested_formats": [{"url": "https://a/v"}, {"url": "https://a/s"}]});
-        assert_eq!(streams(&two), Some(Trailer { video: "https://a/v".into(), sound: "https://a/s".into(), subtitles: None }));
+        assert_eq!(
+            streams(&two),
+            Some(Trailer {
+                video: "https://a/v".into(),
+                sound: "https://a/s".into(),
+                subtitles: None
+            })
+        );
         assert_eq!(streams(&json!({"url": "https://a/b"})).unwrap().sound, "");
         assert_eq!(streams(&json!({"url": "file:///c:/x"})), None);
     }

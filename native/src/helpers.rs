@@ -89,7 +89,10 @@ pub enum Trouble {
 }
 
 pub fn ident(name: &str) -> String {
-    name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase()
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase()
 }
 
 impl Helpers {
@@ -97,7 +100,11 @@ impl Helpers {
     pub fn find(home: &Path, use_vpn: bool) -> Self {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // tests have a folder of their own, so they can never touch the real programs
-        let test = if cfg!(debug_assertions) { std::env::var("ATLAS_TASK_FOLDER").ok() } else { None };
+        let test = if cfg!(debug_assertions) {
+            std::env::var("ATLAS_TASK_FOLDER").ok()
+        } else {
+            None
+        };
         let folders: Vec<String> = match &test {
             Some(folder) => vec![folder.clone()],
             None => FOLDERS.iter().map(|folder| folder.to_string()).collect(),
@@ -111,7 +118,9 @@ impl Helpers {
             let Ok(tasks) = tasks(&name) else { continue };
             for (name, arguments, task) in tasks.list {
                 let Some((id, port, closes)) = PARTS.into_iter().find(|part| part.0 == ident(&name)) else {
-                    if !WATCHING.contains(&ident(&name).as_str()) && (autostart.has(&name) || autostart::starts_itself(&name, &task)) {
+                    if !WATCHING.contains(&ident(&name).as_str())
+                        && (autostart.has(&name) || autostart::starts_itself(&name, &task))
+                    {
                         others.push((name, task));
                     }
                     continue;
@@ -119,7 +128,13 @@ impl Helpers {
                 if id == "mediasorterwatcher" {
                     guard = Some(arguments.clone());
                 }
-                parts.push(Part { id, runs: Runs::Task(name, task), server: address(id, port, &arguments), closes, ours: false });
+                parts.push(Part {
+                    id,
+                    runs: Runs::Task(name, task),
+                    server: address(id, port, &arguments),
+                    closes,
+                    ours: false,
+                });
             }
             if !parts.is_empty() {
                 folder = tasks.folder;
@@ -129,7 +144,13 @@ impl Helpers {
         if test.is_none() {
             for (id, port, closes) in PARTS {
                 if ESSENTIAL.contains(&id) && !parts.iter().any(|part| part.id == id) && service_state(id).is_some() {
-                    parts.push(Part { id, runs: Runs::Service(id.into()), server: address(id, port, ""), closes, ours: false });
+                    parts.push(Part {
+                        id,
+                        runs: Runs::Service(id.into()),
+                        server: address(id, port, ""),
+                        closes,
+                        ours: false,
+                    });
                 }
             }
         }
@@ -140,7 +161,15 @@ impl Helpers {
             Some(_) => Some(home.join("qBittorrent.ini")),
             None => qbittorrent_settings(),
         };
-        let mut helpers = Self { parts, vpn, memory: home.join("started.json"), folder, others, autostart, settings };
+        let mut helpers = Self {
+            parts,
+            vpn,
+            memory: home.join("started.json"),
+            folder,
+            others,
+            autostart,
+            settings,
+        };
         helpers.remember_ours();
         helpers
     }
@@ -174,12 +203,18 @@ impl Helpers {
         let connected = self.vpn.as_mut().is_none_or(Vpn::connect);
         self.save_ours();
         if !connected {
-            let (name, tied) = self.vpn.as_ref().map(|vpn| (vpn.name.clone(), vpn.tied)).unwrap_or_default();
+            let (name, tied) = self
+                .vpn
+                .as_ref()
+                .map(|vpn| (vpn.name.clone(), vpn.tied))
+                .unwrap_or_default();
             return Err(Trouble::Vpn(name, !tied));
         }
         let private = self.vpn.as_ref().is_some_and(Vpn::private);
         if private && !relay::open() {
-            return Err(Trouble::Other("Searches can't get to the VPN. Restart the PC and try again.".into()));
+            return Err(Trouble::Other(
+                "Searches can't get to the VPN. Restart the PC and try again.".into(),
+            ));
         }
         let mut failed = None;
         for part in self.parts.iter_mut().filter(|part| !part.running()) {
@@ -201,7 +236,11 @@ impl Helpers {
             return Err(Trouble::Other(why));
         }
         let since = Instant::now();
-        while let Some(late) = self.parts.iter().find(|part| ESSENTIAL.contains(&part.id) && !part.answers()) {
+        while let Some(late) = self
+            .parts
+            .iter()
+            .find(|part| ESSENTIAL.contains(&part.id) && !part.answers())
+        {
             if vpn::LEAVING.load(Ordering::Relaxed) {
                 return Err(Trouble::Other("Atlas is closing.".into()));
             }
@@ -233,31 +272,60 @@ impl Helpers {
     /// qbittorrent only talks through the vpn, so a dropped connection stops it instead of showing the home address.
     /// a choice somebody already made there stays, unless atlas has a tunnel of its own
     fn tie_downloads(&self) {
-        let (Some(adapter), Some(server)) = (self.vpn.as_ref().and_then(Vpn::adapter), self.server("qbittorrent")) else { return };
-        let read = |path: &str| server.get(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+        let (Some(adapter), Some(server)) = (self.vpn.as_ref().and_then(Vpn::adapter), self.server("qbittorrent"))
+        else {
+            return;
+        };
+        let read = |path: &str| {
+            server
+                .get(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .unwrap_or_default()
+        };
         let now = read("/api/v2/app/preferences");
         let offered = read("/api/v2/app/networkInterfaceList");
-        let Some(one) = offered.as_array().into_iter().flatten().find(|one| one["name"] == adapter.as_str()) else { return };
+        let Some(one) = offered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|one| one["name"] == adapter.as_str())
+        else {
+            return;
+        };
         // its own tunnel can come back with another address
-        let address = vpn::private_address().filter(|_| adapter == vpn::PRIVATE).map(|address| address.to_string());
+        let address = vpn::private_address()
+            .filter(|_| adapter == vpn::PRIVATE)
+            .map(|address| address.to_string());
         let settled = match &address {
             // windows may also know it by another number each time it is opened
-            Some(address) => now["current_network_interface"] == one["value"] && now["current_interface_address"] == address.as_str(),
+            Some(address) => {
+                now["current_network_interface"] == one["value"] && now["current_interface_address"] == address.as_str()
+            }
             // tied to atlas's own tunnel from before, it would wait for that one forever
             None => now["current_network_interface"] != "" && now["current_interface_name"] != vpn::PRIVATE,
         };
         if !settled {
-            let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter, "current_interface_address": address.unwrap_or_default()});
-            let _ = server.form("/api/v2/app/setPreferences", &format!("json={}", crate::http::escape(&wish.to_string())));
+            let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter,
+                "current_interface_address": address.unwrap_or_default()});
+            let _ = server.form(
+                "/api/v2/app/setPreferences",
+                &format!("json={}", crate::http::escape(&wish.to_string())),
+            );
         }
     }
 
-    /// sonarr and radarr go through everything new every few minutes. somebody who doesn't want that has it off, and gets
-    /// their own pace back later. what atlas itself is asked to get doesn't need it
+    /// sonarr and radarr go through everything new every few minutes. somebody who doesn't want that has it off, and
+    /// gets their own pace back later. what atlas itself is asked to get doesn't need it
     fn tie_looking(&mut self) {
         for id in ["sonarr", "radarr"] {
-            let Some(server) = self.server(id).cloned() else { continue };
-            let read = server.get("/api/v3/config/indexer").ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let Some(server) = self.server(id).cloned() else {
+                continue;
+            };
+            let read = server
+                .get("/api/v3/config/indexer")
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
             let Some(mut now) = read else { continue };
             let minutes = now["rssSyncInterval"].as_i64().unwrap_or(0);
             let (wish, before) = match self.autostart.pace(id) {
@@ -286,12 +354,16 @@ impl Helpers {
         self.autostart()
     }
 
-    /// prowlarr, and the helpers it hands its settings to, go through atlas's own tunnel. without one, only a setting that
-    /// atlas made is taken back
+    /// prowlarr, and the helpers it hands its settings to, go through atlas's own tunnel. without one, only a setting
+    /// that atlas made is taken back
     fn tie_searches(&self, private: bool) -> Result<(), String> {
-        let Some(server) = self.server("prowlarr") else { return Ok(()) };
-        let mut now: Value = serde_json::from_slice(&server.get("/api/v1/config/host")?).map_err(|why| why.to_string())?;
-        let ours = now["proxyEnabled"] == true && now["proxyHostname"] == "127.0.0.1" && now["proxyPort"] == relay::PORT;
+        let Some(server) = self.server("prowlarr") else {
+            return Ok(());
+        };
+        let mut now: Value =
+            serde_json::from_slice(&server.get("/api/v1/config/host")?).map_err(|why| why.to_string())?;
+        let ours =
+            now["proxyEnabled"] == true && now["proxyHostname"] == "127.0.0.1" && now["proxyPort"] == relay::PORT;
         if ours == private {
             return Ok(());
         }
@@ -310,10 +382,24 @@ impl Helpers {
 
     /// something is still on its way in qbittorrent, also when it was not asked for here. sharing finished ones is not
     pub fn downloading(&self) -> bool {
-        const MOVING: [&str; 6] = ["downloading", "forcedDL", "metaDL", "forcedMetaDL", "allocating", "moving"];
-        let list = self.server("qbittorrent").and_then(|server| server.get("/api/v2/torrents/info").ok());
-        let list: Value = list.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        list.as_array().into_iter().flatten().any(|one| one["state"].as_str().is_some_and(|state| MOVING.contains(&state)))
+        const MOVING: [&str; 6] = [
+            "downloading",
+            "forcedDL",
+            "metaDL",
+            "forcedMetaDL",
+            "allocating",
+            "moving",
+        ];
+        let list = self
+            .server("qbittorrent")
+            .and_then(|server| server.get("/api/v2/torrents/info").ok());
+        let list: Value = list
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .any(|one| one["state"].as_str().is_some_and(|state| MOVING.contains(&state)))
     }
 
     /// the vpn dropped while it is needed
@@ -321,30 +407,60 @@ impl Helpers {
         self.vpn.as_ref().is_some_and(|vpn| !vpn.up())
     }
 
-
     /// what starts with windows and what doesn't any more
     pub fn autostart(&self) -> State {
         let on = self.autostart.on();
         if on {
-            return State { on: Some(true), names: self.autostart.names(), looks: !self.autostart.asks_only(), words: String::new() };
+            return State {
+                on: Some(true),
+                names: self.autostart.names(),
+                looks: !self.autostart.asks_only(),
+                words: String::new(),
+            };
         }
-        let tasks = self.tasks().filter(|(name, task)| autostart::starts_itself(name, task)).map(|(name, _)| name.clone());
-        State { on: Some(false), names: tasks.chain(self.services()).collect(), looks: !self.autostart.asks_only(), words: String::new() }
+        let tasks = self
+            .tasks()
+            .filter(|(name, task)| autostart::starts_itself(name, task))
+            .map(|(name, _)| name.clone());
+        State {
+            on: Some(false),
+            names: tasks.chain(self.services()).collect(),
+            looks: !self.autostart.asks_only(),
+            words: String::new(),
+        }
     }
 
     fn tasks(&self) -> impl Iterator<Item = (&String, &IRegisteredTask)> {
-        let parts = self.parts.iter().filter_map(|part| if let Runs::Task(name, task) = &part.runs { Some((name, task)) } else { None });
+        let parts = self.parts.iter().filter_map(|part| {
+            if let Runs::Task(name, task) = &part.runs {
+                Some((name, task))
+            } else {
+                None
+            }
+        });
         parts.chain(self.others.iter().map(|(name, task)| (name, task)))
     }
 
     fn services(&self) -> Vec<String> {
-        self.parts.iter().filter_map(|part| if let Runs::Service(name) = &part.runs { Some(name.clone()) } else { None }).collect()
+        self.parts
+            .iter()
+            .filter_map(|part| {
+                if let Runs::Service(name) = &part.runs {
+                    Some(name.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// true: they only start when atlas needs them. false: windows starts them again, as before
     pub fn only_when_needed(&mut self, on: bool) -> State {
-        let Some(folder) = self.folder.clone() else { return self.autostart() };
-        let list: Vec<(String, IRegisteredTask)> = self.tasks().map(|(name, task)| (name.clone(), task.clone())).collect();
+        let Some(folder) = self.folder.clone() else {
+            return self.autostart();
+        };
+        let list: Vec<(String, IRegisteredTask)> =
+            self.tasks().map(|(name, task)| (name.clone(), task.clone())).collect();
         let mut stubborn = Vec::new();
         for (name, task) in list {
             let changed = if on {
@@ -417,7 +533,9 @@ impl Helpers {
 
     /// they all run now, whoever started them
     pub fn awake(&self) -> bool {
-        ESSENTIAL.iter().all(|id| self.parts.iter().any(|part| part.id == *id && part.listens()))
+        ESSENTIAL
+            .iter()
+            .all(|id| self.parts.iter().any(|part| part.id == *id && part.listens()))
     }
 
     /// closes them and opens them again, also the ones that always run. those keep running afterwards
@@ -439,7 +557,10 @@ impl Helpers {
 
     /// after a crash atlas still knows what it started, unless windows started everything anew since
     fn remember_ours(&mut self) {
-        let kept: Value = std::fs::read(&self.memory).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let kept: Value = std::fs::read(&self.memory)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         if (kept["boot"].as_f64().unwrap_or(0.0) - boot()).abs() > 60.0 {
             return;
         }
@@ -453,7 +574,10 @@ impl Helpers {
 
     fn save_ours(&self) {
         let ours: Vec<&str> = self.parts.iter().filter(|part| part.ours).map(|part| part.id).collect();
-        let _ = std::fs::write(&self.memory, json!({"boot": boot(), "ours": ours, "vpn": self.vpn.as_ref().is_some_and(|vpn| vpn.ours)}).to_string());
+        let _ = std::fs::write(
+            &self.memory,
+            json!({"boot": boot(), "ours": ours, "vpn": self.vpn.as_ref().is_some_and(|vpn| vpn.ours)}).to_string(),
+        );
     }
 }
 
@@ -478,18 +602,31 @@ impl Part {
 
     /// a closed port on this pc takes windows two seconds to refuse, and there are many to try
     fn listens(&self) -> bool {
-        let port = self.server.address.rsplit(':').next().and_then(|rest| rest.split('/').next()?.parse::<u16>().ok());
-        port.is_some_and(|port| TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(250)).is_ok())
+        let port = self
+            .server
+            .address
+            .rsplit(':')
+            .next()
+            .and_then(|rest| rest.split('/').next()?.parse::<u16>().ok());
+        port.is_some_and(|port| {
+            TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(250)).is_ok()
+        })
     }
 
     fn answers(&self) -> bool {
-        let path = if self.id == "qbittorrent" { "/api/v2/app/version" } else { "/ping" };
+        let path = if self.id == "qbittorrent" {
+            "/api/v2/app/version"
+        } else {
+            "/ping"
+        };
         self.server.get(path).is_ok()
     }
 
     fn start(&self) -> Result<(), String> {
         match &self.runs {
-            Runs::Task(_, task) => unsafe { task.Run(&VARIANT::default()) }.map(|_| ()).map_err(|e| e.message()),
+            Runs::Task(_, task) => unsafe { task.Run(&VARIANT::default()) }
+                .map(|_| ())
+                .map_err(|e| e.message()),
             Runs::Service(name) => service(name, SERVICE_START, |handle| unsafe {
                 match StartServiceW(handle, None) {
                     Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Ok(()),
@@ -503,7 +640,9 @@ impl Part {
     fn stop(&self) -> Result<(), String> {
         let task = match &self.runs {
             Runs::Service(name) => {
-                return service(name, SERVICE_STOP, |handle| unsafe { ControlService(handle, SERVICE_CONTROL_STOP, &mut SERVICE_STATUS::default()) });
+                return service(name, SERVICE_STOP, |handle| unsafe {
+                    ControlService(handle, SERVICE_CONTROL_STOP, &mut SERVICE_STATUS::default())
+                });
             }
             Runs::Task(_, task) => task,
         };
@@ -514,7 +653,13 @@ impl Part {
             "prowlarr" => self.server.call("POST", "/api/v1/system/shutdown", None).is_ok(),
             _ => false,
         };
-        let patience = if !asked { 0 } else if self.id == "qbittorrent" { 60_000 } else { 20_000 };
+        let patience = if !asked {
+            0
+        } else if self.id == "qbittorrent" {
+            60_000
+        } else {
+            20_000
+        };
         for process in &processes {
             process.end(patience);
         }
@@ -550,7 +695,10 @@ fn tasks(folder: &str) -> windows::core::Result<Tasks> {
             }
             found.push((task.Name()?.to_string(), arguments.to_string(), task));
         }
-        Ok(Tasks { folder: Some(folder), list: found })
+        Ok(Tasks {
+            folder: Some(folder),
+            list: found,
+        })
     }
 }
 
@@ -559,7 +707,9 @@ struct Process(HANDLE);
 
 impl Process {
     fn open(id: u32) -> Option<Self> {
-        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, id) }.ok().map(Self)
+        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, id) }
+            .ok()
+            .map(Self)
     }
     fn end(&self, patience: u32) {
         unsafe {
@@ -591,14 +741,26 @@ fn started_by(task: &IRegisteredTask) -> Vec<Process> {
     unsafe {
         if let Ok(running) = task.GetInstances(0) {
             for n in 1..=running.Count().unwrap_or(0) {
-                ids.extend(running.get_Item(&VARIANT::from(n)).and_then(|one| one.EnginePID()).ok().filter(|id| *id != 0));
+                ids.extend(
+                    running
+                        .get_Item(&VARIANT::from(n))
+                        .and_then(|one| one.EnginePID())
+                        .ok()
+                        .filter(|id| *id != 0),
+                );
             }
         }
         if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
             let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
             while more {
-                children.entry(entry.th32ParentProcessID).or_default().push(entry.th32ProcessID);
+                children
+                    .entry(entry.th32ParentProcessID)
+                    .or_default()
+                    .push(entry.th32ProcessID);
                 more = Process32NextW(snapshot, &mut entry).is_ok();
             }
             let _ = CloseHandle(snapshot);
@@ -634,7 +796,10 @@ fn service(name: &str, access: u32, work: impl FnOnce(SC_HANDLE) -> windows::cor
 /// None when there is no such service
 fn service_state(name: &str) -> Option<SERVICE_STATUS_CURRENT_STATE> {
     let mut status = SERVICE_STATUS::default();
-    service(name, SERVICE_QUERY_STATUS, |handle| unsafe { QueryServiceStatus(handle, &mut status) }).ok()?;
+    service(name, SERVICE_QUERY_STATUS, |handle| unsafe {
+        QueryServiceStatus(handle, &mut status)
+    })
+    .ok()?;
     Some(status.dwCurrentState)
 }
 
@@ -645,12 +810,21 @@ fn address(id: &str, port: u16, arguments: &str) -> Server {
         return Server::default();
     }
     if id == "bazarr" {
-        return Server { address: format!("http://127.0.0.1:{port}"), key: bazarr_key(arguments).unwrap_or_default(), ..Server::default() };
+        return Server {
+            address: format!("http://127.0.0.1:{port}"),
+            key: bazarr_key(arguments).unwrap_or_default(),
+            ..Server::default()
+        };
     }
-    let usual = Server { address: format!("http://127.0.0.1:{port}"), ..Server::default() };
+    let usual = Server {
+        address: format!("http://127.0.0.1:{port}"),
+        ..Server::default()
+    };
     let shared = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(id);
     let folders = data_folder(arguments).map(PathBuf::from).into_iter().chain([shared]);
-    let text = folders.filter_map(|folder| std::fs::read_to_string(folder.join("config.xml")).ok()).next();
+    let text = folders
+        .filter_map(|folder| std::fs::read_to_string(folder.join("config.xml")).ok())
+        .next();
     let Some(text) = text else { return usual };
     let value = |tag: &str| {
         let start = text.find(&format!("<{tag}>"))? + tag.len() + 2;
@@ -659,7 +833,11 @@ fn address(id: &str, port: u16, arguments: &str) -> Server {
     let base = value("UrlBase").unwrap_or_default();
     let base = base.trim_matches('/');
     Server {
-        address: format!("http://127.0.0.1:{}{}{base}", value("Port").unwrap_or(port.to_string()), if base.is_empty() { "" } else { "/" }),
+        address: format!(
+            "http://127.0.0.1:{}{}{base}",
+            value("Port").unwrap_or(port.to_string()),
+            if base.is_empty() { "" } else { "/" }
+        ),
         key: value("ApiKey").unwrap_or_default(),
         ..Server::default()
     }
@@ -667,10 +845,12 @@ fn address(id: &str, port: u16, arguments: &str) -> Server {
 
 /// bazarr keeps its key in a file of another kind, in the folder it was told or beside its program
 fn bazarr_key(arguments: &str) -> Option<String> {
-    let after = |text: &str| Some(PathBuf::from(match text.trim_start().strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next()?,
-        None => text.split_whitespace().next()?,
-    }));
+    let after = |text: &str| {
+        Some(PathBuf::from(match text.trim_start().strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next()?,
+            None => text.split_whitespace().next()?,
+        }))
+    };
     let folder = match arguments.split_once("--config") {
         Some((_, rest)) => after(rest)?,
         None => after(arguments)?.parent()?.join("data"),
@@ -691,26 +871,40 @@ fn data_folder(arguments: &str) -> Option<&str> {
     }
 }
 
-/// prowlarr leaves a site alone for up to a day when it didn't answer, also when it was only the connection that was gone
+/// prowlarr leaves a site alone for up to a day when it didn't answer, also when it was only the connection that was
+/// gone
 fn forgive_sites(server: &Server) {
     let blocked = list(server, "/api/v1/indexerstatus");
-    let sites = list(server, "/api/v1/indexer").into_iter().filter(|site| blocked.iter().any(|one| one["indexerId"] == site["id"]));
+    let sites = list(server, "/api/v1/indexer")
+        .into_iter()
+        .filter(|site| blocked.iter().any(|one| one["indexerId"] == site["id"]));
     test_each(server, "/api/v1/indexer/test", sites.collect());
 }
 
-/// sonarr and radarr do the same with everything that didn't answer them. while atlas keeps those programs closed that is
-/// all of them, and a search would find nothing
+/// sonarr and radarr do the same with everything that didn't answer them. while atlas keeps those programs closed that
+/// is all of them, and a search would find nothing
 fn forgive(server: &Server) {
     let health = list(server, "/api/v3/health");
     for (part, kind) in [("Indexer", "indexer"), ("DownloadClient", "downloadclient")] {
-        if health.iter().any(|one| one["source"].as_str().is_some_and(|source| source.starts_with(part))) {
-            test_each(server, &format!("/api/v3/{kind}/test"), list(server, &format!("/api/v3/{kind}")));
+        if health
+            .iter()
+            .any(|one| one["source"].as_str().is_some_and(|source| source.starts_with(part)))
+        {
+            test_each(
+                server,
+                &format!("/api/v3/{kind}/test"),
+                list(server, &format!("/api/v3/{kind}")),
+            );
         }
     }
 }
 
 fn list(server: &Server, path: &str) -> Vec<Value> {
-    server.get(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    server
+        .get(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// a test that goes well makes them count again. all at the same time, and the slowest ones finish on their own: a site
@@ -722,7 +916,10 @@ fn test_each(server: &Server, path: &str, all: Vec<Value>) {
         let (server, path, done) = (server.clone(), path.to_string(), done.clone());
         std::thread::spawn(move || {
             if let Err(why) = server.call("POST", &path, Some(&one.to_string())) {
-                crate::log::write(&format!("{} is left out for now: {why}", one["name"].as_str().unwrap_or_default()));
+                crate::log::write(&format!(
+                    "{} is left out for now: {why}",
+                    one["name"].as_str().unwrap_or_default()
+                ));
             }
             let _ = done.send(());
         });
@@ -738,14 +935,18 @@ fn test_each(server: &Server, path: &str, all: Vec<Value>) {
 /// the adapter this setup insists on: mediasorter's guard names one, or qbittorrent is tied to it
 fn tied_adapter(guard: Option<&str>) -> Option<String> {
     let guarded = || {
-        let script = guard?.split('"').find(|part| part.to_lowercase().ends_with("mediasorter.py"))?;
+        let script = guard?
+            .split('"')
+            .find(|part| part.to_lowercase().ends_with("mediasorter.py"))?;
         let words = std::fs::read_to_string(Path::new(script).with_file_name("vpnguard.py")).ok()?;
         let line = words.lines().find(|line| line.starts_with("VPN_ADAPTER"))?;
         Some(line.split(['"', '\'']).nth(1)?.to_string())
     };
     let tied = || {
         let words = std::fs::read_to_string(qbittorrent_settings()?).ok()?;
-        let name = words.lines().find_map(|line| line.strip_prefix(r"Session\InterfaceName="))?;
+        let name = words
+            .lines()
+            .find_map(|line| line.strip_prefix(r"Session\InterfaceName="))?;
         Some(name.trim().to_string()).filter(|name| !name.is_empty())
     };
     guarded().or_else(tied)
@@ -758,10 +959,14 @@ fn qbittorrent_settings() -> Option<PathBuf> {
 /// no messages about downloads and none about new versions. it reads this only while starting, and writes over it while
 /// it runs
 fn keep_quiet(file: &Path) {
-    let Ok(before) = std::fs::read_to_string(file) else { return };
+    let Ok(before) = std::fs::read_to_string(file) else {
+        return;
+    };
     let after = quiet(&before);
     let new = file.with_extension("ini.atlas");
-    if after != before && let Err(why) = std::fs::write(&new, after).and_then(|()| std::fs::rename(&new, file)) {
+    if after != before
+        && let Err(why) = std::fs::write(&new, after).and_then(|()| std::fs::rename(&new, file))
+    {
         crate::log::write(&format!("qbittorrent still sends messages: {why}"));
     }
 }
@@ -769,12 +974,19 @@ fn keep_quiet(file: &Path) {
 fn quiet(settings: &str) -> String {
     let line_end = if settings.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = settings.lines().map(str::to_string).collect();
-    for (section, key, value) in [("[Preferences]", r"Advanced\updateCheck=", "false"), ("[GUI]", r"Notifications\Enabled=", "false")] {
+    for (section, key, value) in [
+        ("[Preferences]", r"Advanced\updateCheck=", "false"),
+        ("[GUI]", r"Notifications\Enabled=", "false"),
+    ] {
         let start = lines.iter().position(|line| line == section).unwrap_or_else(|| {
             lines.extend([String::new(), section.to_string()]);
             lines.len() - 1
         });
-        let end = lines[start + 1..].iter().position(|line| line.starts_with('[')).map(|n| start + 1 + n).unwrap_or(lines.len());
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.starts_with('['))
+            .map(|n| start + 1 + n)
+            .unwrap_or(lines.len());
         match lines[start..end].iter().position(|line| line.starts_with(key)) {
             Some(n) => lines[start + n] = format!("{key}{value}"),
             None => lines.insert(start + 1, format!("{key}{value}")),
@@ -791,9 +1003,16 @@ mod tests {
     fn qbittorrent_is_told_to_be_quiet() {
         let before = "[GUI]\r\nNotifications\\Enabled=true\r\nX=1\r\n\r\n[Preferences]\r\nA=2\r\n";
         let after = quiet(before);
-        assert_eq!(after, "[GUI]\r\nNotifications\\Enabled=false\r\nX=1\r\n\r\n[Preferences]\r\nAdvanced\\updateCheck=false\r\nA=2\r\n");
+        assert_eq!(
+            after,
+            "[GUI]\r\nNotifications\\Enabled=false\r\nX=1\r\n\r\n[Preferences]\r\n\
+             Advanced\\updateCheck=false\r\nA=2\r\n"
+        );
         assert_eq!(quiet(&after), after);
-        assert_eq!(quiet("A=1\n"), "A=1\n\n[Preferences]\nAdvanced\\updateCheck=false\n\n[GUI]\nNotifications\\Enabled=false\n");
+        assert_eq!(
+            quiet("A=1\n"),
+            "A=1\n\n[Preferences]\nAdvanced\\updateCheck=false\n\n[GUI]\nNotifications\\Enabled=false\n"
+        );
     }
 
     #[test]
@@ -811,7 +1030,13 @@ mod tests {
     fn real_rest() {
         let home = PathBuf::from(std::env::var("ATLAS_HOME").unwrap());
         let mut helpers = Helpers::find(&home, true);
-        assert!(helpers.complete() && !helpers.others.iter().any(|(name, _)| WATCHING.contains(&ident(name).as_str())));
+        assert!(
+            helpers.complete()
+                && !helpers
+                    .others
+                    .iter()
+                    .any(|(name, _)| WATCHING.contains(&ident(name).as_str()))
+        );
         println!("{:?}", helpers.look_alone(false));
         println!("{:?}", helpers.only_when_needed(true));
         assert!(!helpers.downloading());
@@ -821,7 +1046,8 @@ mod tests {
         }
     }
 
-    /// needs a pc with the download programs and a vpn login, and starts them for real: cargo test real_tunnel -- --ignored
+    /// needs a pc with the download programs and a vpn login, and starts them for real: cargo test real_tunnel --
+    /// --ignored
     #[test]
     #[ignore]
     fn real_tunnel() {
@@ -832,7 +1058,10 @@ mod tests {
         let since = Instant::now();
         let started = helpers.start().is_ok();
         println!("started: {started}, after {:.1} s", since.elapsed().as_secs_f32());
-        let hold = std::env::var("ATLAS_HOLD").ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
+        let hold = std::env::var("ATLAS_HOLD")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(0);
         std::thread::sleep(Duration::from_secs(hold)); // time to look at it from outside
         helpers.stop();
         assert!(started && helpers.unprotected());

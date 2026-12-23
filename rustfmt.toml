@@ -1,0 +1,2 @@
+# how `cargo fmt` lays out both versions of atlas, native and server
+max_width = 120

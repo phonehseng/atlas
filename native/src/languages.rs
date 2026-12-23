@@ -26,12 +26,19 @@ pub const USUAL: &str = "English";
 
 /// every code of a language, the way the player wants them; none for a name nobody knows
 pub fn codes(name: &str) -> String {
-    LANGUAGES.iter().find(|(_, known)| *known == name).map(|(codes, _)| codes.join(",")).unwrap_or_default()
+    LANGUAGES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map(|(codes, _)| codes.join(","))
+        .unwrap_or_default()
 }
 
 /// the short code of a language, like "en"
 pub fn short(name: &str) -> &'static str {
-    LANGUAGES.iter().find(|(_, known)| *known == name).map_or("en", |(codes, _)| codes[0])
+    LANGUAGES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map_or("en", |(codes, _)| codes[0])
 }
 
 /// is it one that can be chosen? it ends up in addresses and settings
@@ -41,8 +48,15 @@ pub fn is_known(code: &str) -> bool {
 
 /// the key of bazarr's own pages, out of its settings file. others in that file belong to the programs it talks to
 pub fn key_in(settings: &str) -> Option<String> {
-    let mut lines = settings.lines().skip_while(|line| line.trim_end() != "auth:").skip(1).take_while(|line| line.starts_with(' '));
-    let key = lines.find_map(|line| line.trim().strip_prefix("apikey:"))?.trim().trim_matches(['\'', '"']);
+    let mut lines = settings
+        .lines()
+        .skip_while(|line| line.trim_end() != "auth:")
+        .skip(1)
+        .take_while(|line| line.starts_with(' '));
+    let key = lines
+        .find_map(|line| line.trim().strip_prefix("apikey:"))?
+        .trim()
+        .trim_matches(['\'', '"']);
     (!key.is_empty()).then(|| key.to_string())
 }
 
@@ -54,22 +68,38 @@ pub fn fetch(bazarr: &Server, code: &str) -> Result<(), String> {
     }
     turn(&mut profiles, code);
     let known = read(bazarr, "/api/system/languages")?;
-    let on = known.as_array().into_iter().flatten().filter(|one| one["enabled"] == true).filter_map(|one| one["code2"].as_str());
-    let mut fields: Vec<String> = on.chain([code]).map(|one| format!("languages-enabled={}", escape(one))).collect();
+    let on = known
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|one| one["enabled"] == true)
+        .filter_map(|one| one["code2"].as_str());
+    let mut fields: Vec<String> = on
+        .chain([code])
+        .map(|one| format!("languages-enabled={}", escape(one)))
+        .collect();
     fields.push(format!("languages-profiles={}", escape(&profiles.to_string())));
     bazarr.form("/api/system/settings", &fields.join("&")).map(|_| ())
 }
 
 /// the first profile is the one every title has
 fn turn(profiles: &mut Value, code: &str) {
-    let name = LANGUAGES.iter().find(|(codes, _)| codes[0] == code).map_or(USUAL, |(_, name)| name);
+    let name = LANGUAGES
+        .iter()
+        .find(|(codes, _)| codes[0] == code)
+        .map_or(USUAL, |(_, name)| name);
     let Some(list) = profiles.as_array_mut() else { return };
     if list.is_empty() {
-        list.push(json!({"profileId": 1, "cutoff": null, "mustContain": [], "mustNotContain": [], "originalFormat": false, "tag": null}));
+        list.push(
+            json!({"profileId": 1, "cutoff": null, "mustContain": [], "mustNotContain": [],
+            "originalFormat": false, "tag": null}),
+        );
     }
     let first = &mut list[0];
     // skipped when it is spoken in that language already
-    let mut item = first["items"].get(0).cloned().unwrap_or(json!({"id": 1, "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}));
+    let mut item = first["items"].get(0).cloned().unwrap_or(
+        json!({"id": 1, "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}),
+    );
     item["language"] = code.into();
     first["name"] = name.into();
     first["items"] = json!([item]);
@@ -82,24 +112,46 @@ mod tests {
 
     #[test]
     fn only_the_language_of_a_profile_changes() {
-        let mut profiles = json!([{"profileId": 1, "name": "English", "cutoff": null, "tag": null, "items": [{"id": 1, "language": "en", "audio_exclude": "True", "hi": "False"}]}, {"profileId": 2, "name": "Mine"}]);
+        let mut profiles = json!([{"profileId": 1, "name": "English", "cutoff": null, "tag": null, "items": [{"id": 1,
+            "language": "en", "audio_exclude": "True", "hi": "False"}]}, {"profileId": 2, "name": "Mine"}]);
         turn(&mut profiles, "es");
-        assert_eq!(profiles[0]["items"][0], json!({"id": 1, "language": "es", "audio_exclude": "True", "hi": "False"}));
-        assert_eq!((&profiles[0]["name"], &profiles[1]["name"]), (&json!("Spanish"), &json!("Mine")));
+        assert_eq!(
+            profiles[0]["items"][0],
+            json!({"id": 1, "language": "es", "audio_exclude": "True", "hi": "False"})
+        );
+        assert_eq!(
+            (&profiles[0]["name"], &profiles[1]["name"]),
+            (&json!("Spanish"), &json!("Mine"))
+        );
         let mut none = json!([]);
         turn(&mut none, "de");
-        assert_eq!((&none[0]["profileId"], &none[0]["items"][0]["language"]), (&json!(1), &json!("de")));
+        assert_eq!(
+            (&none[0]["profileId"], &none[0]["items"][0]["language"]),
+            (&json!(1), &json!("de"))
+        );
     }
 
     #[test]
     fn bazarrs_own_key_and_no_other() {
-        assert_eq!(key_in("addic7ed:\n  apikey: wrong\nauth:\n  apikey: 'right'\n  type: form\nsonarr:\n  apikey: other\n").as_deref(), Some("right"));
+        assert_eq!(
+            key_in("addic7ed:\n  apikey: wrong\nauth:\n  apikey: 'right'\n  type: form\nsonarr:\n  apikey: other\n")
+                .as_deref(),
+            Some("right")
+        );
         assert_eq!(key_in("auth:\n  type: null\nsonarr:\n  apikey: other\n"), None);
     }
 
     #[test]
     fn names_and_codes() {
-        assert_eq!((codes("French").as_str(), short("French"), codes("Klingon").as_str(), short("")), ("fr,fre,fra", "fr", "", "en"));
+        assert_eq!(
+            (
+                codes("French").as_str(),
+                short("French"),
+                codes("Klingon").as_str(),
+                short("")
+            ),
+            ("fr,fre,fra", "fr", "", "en")
+        );
         assert!(is_known("ja") && !is_known("jpn") && !is_known("en&x=1"));
     }
 }

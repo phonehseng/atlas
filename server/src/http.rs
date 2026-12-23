@@ -28,7 +28,10 @@ pub struct Server {
 impl Server {
     /// a site anyone may read, which has no business knowing who asks
     pub fn public(address: &str) -> Self {
-        Self { address: address.to_string(), ..Self::default() }
+        Self {
+            address: address.to_string(),
+            ..Self::default()
+        }
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -46,7 +49,9 @@ impl Server {
 
     /// body: what kind it is, and the body itself
     fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
-        let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.address.trim_end_matches('/')));
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.address.trim_end_matches('/')));
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("MediaBrowser Token=\"{}\"", self.token));
         }
@@ -64,8 +69,17 @@ impl Server {
         let mut answer = answer.map_err(failed)?;
         let status = answer.status().as_u16();
         let mut body = Vec::new();
-        answer.body_mut().as_reader().take(LARGEST).read_to_end(&mut body).map_err(|why| why.to_string())?;
-        if (200..300).contains(&status) { Ok(body) } else { Err(format!("the server answered {status}")) }
+        answer
+            .body_mut()
+            .as_reader()
+            .take(LARGEST)
+            .read_to_end(&mut body)
+            .map_err(|why| why.to_string())?;
+        if (200..300).contains(&status) {
+            Ok(body)
+        } else {
+            Err(format!("the server answered {status}"))
+        }
     }
 }
 
@@ -77,7 +91,13 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
 /// makes a text safe inside an address
 pub fn escape(text: &str) -> String {
     text.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -86,7 +106,9 @@ pub fn plain(text: &str) -> String {
     let bytes = text.as_bytes();
     let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
     while at < bytes.len() {
-        let code = bytes.get(at + 1..at + 3).and_then(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok());
+        let code = bytes
+            .get(at + 1..at + 3)
+            .and_then(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok());
         match (bytes[at], code) {
             (b'%', Some(byte)) => {
                 out.push(byte);
@@ -110,6 +132,9 @@ mod tests {
         for text in ["Am\u{e9}lie & 50% off", "a+b/c?d=e", ""] {
             assert_eq!(plain(&escape(text)), text);
         }
-        assert_eq!((plain("a+b"), plain("100%"), plain("%zz")), ("a b".into(), "100%".into(), "%zz".into()));
+        assert_eq!(
+            (plain("a+b"), plain("100%"), plain("%zz")),
+            ("a b".into(), "100%".into(), "%zz".into())
+        );
     }
 }

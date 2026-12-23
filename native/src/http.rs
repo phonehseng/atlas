@@ -25,7 +25,10 @@ impl Drop for Handle {
 impl Server {
     /// a site anyone may read, which has no business knowing who asks
     pub fn public(address: &str) -> Self {
-        Self { address: address.to_string(), ..Self::default() }
+        Self {
+            address: address.to_string(),
+            ..Self::default()
+        }
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -43,18 +46,35 @@ impl Server {
 
     /// says which program asks, for somebody who isn't signed in yet
     pub fn greet(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
-        self.send(method, path, json.map(|json| ("application/json", json)), &format!("Authorization: {}\r\n", self.introduction()))
+        self.send(
+            method,
+            path,
+            json.map(|json| ("application/json", json)),
+            &format!("Authorization: {}\r\n", self.introduction()),
+        )
     }
 
     /// asks atlas on a nas, which knows people by the sign-in jellyfin gave them
     pub fn atlas(&self, token: &str, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
-        self.send(method, path, json.map(|json| ("application/json", json)), &format!("X-Atlas-Token: {token}\r\n"))
+        self.send(
+            method,
+            path,
+            json.map(|json| ("application/json", json)),
+            &format!("X-Atlas-Token: {token}\r\n"),
+        )
     }
 
     fn introduction(&self) -> String {
-        let device = if self.device.is_empty() { "atlas-windows" } else { &self.device };
+        let device = if self.device.is_empty() {
+            "atlas-windows"
+        } else {
+            &self.device
+        };
         // the client name is what jellyfin lists under devices
-        format!("MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"{device}\", Version=\"{}\"", env!("CARGO_PKG_VERSION"))
+        format!(
+            "MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"{device}\", Version=\"{}\"",
+            env!("CARGO_PKG_VERSION")
+        )
     }
 
     /// body: what kind it is, and the body itself. more: headers only this request has
@@ -64,21 +84,50 @@ impl Server {
             answer.extend_from_slice(part);
             Ok(())
         })?;
-        if (200..300).contains(&status) { Ok(answer) } else { Err(format!("{ANSWERED}{status}")) }
+        if (200..300).contains(&status) {
+            Ok(answer)
+        } else {
+            Err(format!("{ANSWERED}{status}"))
+        }
     }
 
-    /// reads a file from this byte on and hands over each part with the status of the answer: 206 when it really starts there
-    pub fn stream(&self, path: &str, from: u64, take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>) -> Result<(), String> {
-        let more = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+    /// reads a file from this byte on and hands over each part with the status of the answer: 206 when it really starts
+    /// there
+    pub fn stream(
+        &self,
+        path: &str,
+        from: u64,
+        take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let more = if from > 0 {
+            format!("Range: bytes={from}-\r\n")
+        } else {
+            String::new()
+        };
         let status = self.exchange("GET", path, None, &more, take)?;
-        if (200..300).contains(&status) { Ok(()) } else { Err(format!("{ANSWERED}{status}")) }
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(format!("{ANSWERED}{status}"))
+        }
     }
 
-    fn exchange(&self, method: &str, path: &str, body: Option<(&str, &str)>, more: &str, take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>) -> Result<u32, String> {
+    fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, &str)>,
+        more: &str,
+        take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>,
+    ) -> Result<u32, String> {
         let (secure, host, port, base) = parts(&self.address).ok_or("no server is set up")?;
         let mut headers = format!("Accept: */*\r\n{more}");
         if !self.token.is_empty() {
-            headers.push_str(&format!("Authorization: {}, Token=\"{}\"\r\n", self.introduction(), self.token));
+            headers.push_str(&format!(
+                "Authorization: {}, Token=\"{}\"\r\n",
+                self.introduction(),
+                self.token
+            ));
         }
         if !self.key.is_empty() {
             headers.push_str(&format!("X-Api-Key: {}\r\n", self.key));
@@ -88,19 +137,48 @@ impl Server {
         }
         let body = body.map(|(_, body)| body).unwrap_or_default().as_bytes();
         let failed = |e: windows::core::Error| e.message();
-        let opened = |raw: *mut core::ffi::c_void| if raw.is_null() { Err(windows::core::Error::from_thread().message()) } else { Ok(Handle(raw)) };
+        let opened = |raw: *mut core::ffi::c_void| {
+            if raw.is_null() {
+                Err(windows::core::Error::from_thread().message())
+            } else {
+                Ok(Handle(raw))
+            }
+        };
         unsafe {
-            let session = opened(WinHttpOpen(w!("Atlas"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+            let session = opened(WinHttpOpen(
+                w!("Atlas"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ))?;
             WinHttpSetTimeouts(session.0, 3000, 3000, 10_000, 60_000).map_err(failed)?;
             let connection = opened(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
-            let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+            let flags = if secure {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
             let target = HSTRING::from(format!("{base}{path}"));
             let request = opened(WinHttpOpenRequest(
-                connection.0, &HSTRING::from(method), &target, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags,
+                connection.0,
+                &HSTRING::from(method),
+                &target,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
             ))?;
             let headers: Vec<u16> = headers.encode_utf16().collect();
-            WinHttpSendRequest(request.0, Some(&headers), Some(body.as_ptr() as *const _), body.len() as u32, body.len() as u32, 0)
-                .map_err(failed)?;
+            WinHttpSendRequest(
+                request.0,
+                Some(&headers),
+                Some(body.as_ptr() as *const _),
+                body.len() as u32,
+                body.len() as u32,
+                0,
+            )
+            .map_err(failed)?;
             WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(failed)?;
             let (mut status, mut size) = (0u32, 4u32);
             WinHttpQueryHeaders(
@@ -126,7 +204,8 @@ impl Server {
             let mut chunk = vec![0u8; 64 * 1024];
             loop {
                 let mut got = 0;
-                WinHttpReadData(request.0, chunk.as_mut_ptr() as *mut _, chunk.len() as u32, &mut got).map_err(failed)?;
+                WinHttpReadData(request.0, chunk.as_mut_ptr() as *mut _, chunk.len() as u32, &mut got)
+                    .map_err(failed)?;
                 if got == 0 {
                     break;
                 }
@@ -150,7 +229,9 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
 
 /// can this one byte of a public file be read?
 pub fn has_byte(url: &str, at: u64) -> bool {
-    split(url).and_then(|(site, path)| site.send("GET", path, None, &format!("Range: bytes={at}-{at}\r\n"))).is_ok()
+    split(url)
+        .and_then(|(site, path)| site.send("GET", path, None, &format!("Range: bytes={at}-{at}\r\n")))
+        .is_ok()
 }
 
 fn split(url: &str) -> Result<(Server, &str), String> {
@@ -162,7 +243,13 @@ fn split(url: &str) -> Result<(Server, &str), String> {
 /// makes a text safe inside an address
 pub fn escape(text: &str) -> String {
     text.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -185,7 +272,10 @@ mod tests {
     #[test]
     fn addresses() {
         assert_eq!(parts("http://localhost:8096/"), Some((false, "localhost", 8096, "")));
-        assert_eq!(parts("https://tv.example/jellyfin"), Some((true, "tv.example", 443, "/jellyfin")));
+        assert_eq!(
+            parts("https://tv.example/jellyfin"),
+            Some((true, "tv.example", 443, "/jellyfin"))
+        );
         assert_eq!(parts(""), None);
     }
 }

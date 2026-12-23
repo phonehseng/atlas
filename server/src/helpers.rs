@@ -28,15 +28,38 @@ impl Helpers {
             .filter_map(|(name, port)| {
                 let text = std::fs::read_to_string(folder.join(name).join("config.xml")).ok()?;
                 let key = text.split_once("<ApiKey>")?.1.split_once("</ApiKey>")?.0.to_string();
-                let address = crate::setting(&format!("ATLAS_{}", name.to_uppercase()), &format!("http://{name}:{port}"));
-                Some((*name, Server { address, key, ..Server::default() }))
+                let address = crate::setting(
+                    &format!("ATLAS_{}", name.to_uppercase()),
+                    &format!("http://{name}:{port}"),
+                );
+                Some((
+                    *name,
+                    Server {
+                        address,
+                        key,
+                        ..Server::default()
+                    },
+                ))
             })
             .collect();
-        if let Some(key) = std::fs::read_to_string(folder.join("bazarr/config/config.yaml")).ok().and_then(|text| crate::languages::key_in(&text)) {
-            servers.insert("bazarr", Server { address: crate::setting("ATLAS_BAZARR", "http://bazarr:6767"), key, ..Server::default() });
+        if let Some(key) = std::fs::read_to_string(folder.join("bazarr/config/config.yaml"))
+            .ok()
+            .and_then(|text| crate::languages::key_in(&text))
+        {
+            servers.insert(
+                "bazarr",
+                Server {
+                    address: crate::setting("ATLAS_BAZARR", "http://bazarr:6767"),
+                    key,
+                    ..Server::default()
+                },
+            );
         }
         // it shares the vpn's network, and trusts the programs beside it without a key
-        servers.insert("qbittorrent", Server::public(&crate::setting("ATLAS_QBITTORRENT", "http://vpn:8085")));
+        servers.insert(
+            "qbittorrent",
+            Server::public(&crate::setting("ATLAS_QBITTORRENT", "http://vpn:8085")),
+        );
         Self { servers, vpn: None }
     }
 

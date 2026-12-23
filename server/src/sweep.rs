@@ -21,7 +21,9 @@ pub fn start() {
             let helpers = Helpers::find(Path::new(""), true);
             if connected(helpers.server("qbittorrent")) {
                 for film in [true, false] {
-                    let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else { continue };
+                    let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else {
+                        continue;
+                    };
                     if let Err(why) = look(server, film, &mut seen) {
                         crate::log::write(&format!("downloads that stand still weren't looked for: {why}"));
                     }
@@ -41,11 +43,19 @@ fn connected(client: Option<&Server>) -> bool {
 }
 
 fn look(server: &Server, film: bool, seen: &mut Seen) -> Result<(), String> {
-    let unknown = if film { "includeUnknownMovieItems" } else { "includeUnknownSeriesItems" };
+    let unknown = if film {
+        "includeUnknownMovieItems"
+    } else {
+        "includeUnknownSeriesItems"
+    };
     let queue = crate::get::read(server, &format!("/api/v3/queue?pageSize=1000&{unknown}=false"))?;
     let records = queue["records"].as_array().cloned().unwrap_or_default();
     for (id, name) in standing(&records, if film { "film" } else { "show" }, seen, Instant::now()) {
-        server.call("DELETE", &format!("/api/v3/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=false"), None)?;
+        server.call(
+            "DELETE",
+            &format!("/api/v3/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=false"),
+            None,
+        )?;
         crate::log::write(&format!("{name} stood still for hours, so another copy is looked for"));
     }
     Ok(())
@@ -57,14 +67,19 @@ fn standing(records: &[Value], kind: &str, seen: &mut Seen, now: Instant) -> Vec
     let key = |record: &Value| format!("{kind} {}", record["downloadId"].as_str().unwrap_or_default());
     // what waits for its turn, was paused or is complete doesn't stand still
     let tries = |record: &&Value| {
-        matches!(record["status"].as_str(), Some("downloading" | "warning")) && record["trackedDownloadState"] == "downloading" && record["downloadId"].is_string() && record["sizeleft"].as_f64().is_some_and(|left| left > 0.0)
+        matches!(record["status"].as_str(), Some("downloading" | "warning"))
+            && record["trackedDownloadState"] == "downloading"
+            && record["downloadId"].is_string()
+            && record["sizeleft"].as_f64().is_some_and(|left| left > 0.0)
     };
     let trying: Vec<&Value> = records.iter().filter(tries).collect();
     seen.retain(|known, _| !known.starts_with(kind) || trying.iter().any(|record| key(record) == *known));
     let mut left: HashMap<String, (f64, i64, String)> = HashMap::new();
     for record in &trying {
         let Some(id) = record["id"].as_i64() else { continue };
-        let one = left.entry(key(record)).or_insert((0.0, id, record["title"].as_str().unwrap_or("a download").to_string()));
+        let one =
+            left.entry(key(record))
+                .or_insert((0.0, id, record["title"].as_str().unwrap_or("a download").to_string()));
         one.0 += record["sizeleft"].as_f64().unwrap_or_default();
     }
     let mut given_up = Vec::new();
@@ -86,25 +101,43 @@ mod tests {
     use serde_json::json;
 
     fn record(id: i64, download: &str, status: &str, left: i64) -> Value {
-        json!({"id": id, "downloadId": download, "status": status, "trackedDownloadState": "downloading", "sizeleft": left, "title": download})
+        json!({"id": id, "downloadId": download, "status": status, "trackedDownloadState": "downloading",
+            "sizeleft": left, "title": download})
     }
 
     #[test]
     fn only_gives_up_on_what_stands_still() {
         let (mut seen, start) = (Seen::new(), Instant::now());
-        let queue = |moving: i64| [record(1, "still", "warning", 50), record(2, "moving", "downloading", moving), record(3, "paused", "paused", 50), record(4, "waiting", "queued", 50), record(5, "whole", "downloading", 0)];
+        let queue = |moving: i64| {
+            [
+                record(1, "still", "warning", 50),
+                record(2, "moving", "downloading", moving),
+                record(3, "paused", "paused", 50),
+                record(4, "waiting", "queued", 50),
+                record(5, "whole", "downloading", 0),
+            ]
+        };
         assert!(standing(&queue(90), "film", &mut seen, start).is_empty());
         assert!(standing(&queue(80), "film", &mut seen, start + PATIENCE / 2).is_empty());
-        assert_eq!(standing(&queue(80), "film", &mut seen, start + PATIENCE), [(1, "still".to_string())]);
+        assert_eq!(
+            standing(&queue(80), "film", &mut seen, start + PATIENCE),
+            [(1, "still".to_string())]
+        );
         // the other kind's downloads aren't forgotten when this one's are looked at
         assert!(standing(&[], "show", &mut seen, start + PATIENCE).is_empty());
-        assert_eq!(standing(&queue(80), "film", &mut seen, start + PATIENCE * 3 / 2), [(2, "moving".to_string())]);
+        assert_eq!(
+            standing(&queue(80), "film", &mut seen, start + PATIENCE * 3 / 2),
+            [(2, "moving".to_string())]
+        );
     }
 
     #[test]
     fn a_season_is_one_download() {
         let (mut seen, start) = (Seen::new(), Instant::now());
-        let season = [record(1, "season", "downloading", 10), record(2, "season", "downloading", 10)];
+        let season = [
+            record(1, "season", "downloading", 10),
+            record(2, "season", "downloading", 10),
+        ];
         assert!(standing(&season, "show", &mut seen, start).is_empty());
         assert_eq!(standing(&season, "show", &mut seen, start + PATIENCE).len(), 1);
     }
@@ -113,7 +146,20 @@ mod tests {
     fn a_pause_starts_the_time_anew() {
         let (mut seen, start) = (Seen::new(), Instant::now());
         standing(&[record(1, "one", "downloading", 10)], "film", &mut seen, start);
-        standing(&[record(1, "one", "paused", 10)], "film", &mut seen, start + PATIENCE / 2);
-        assert!(standing(&[record(1, "one", "downloading", 10)], "film", &mut seen, start + PATIENCE * 2).is_empty());
+        standing(
+            &[record(1, "one", "paused", 10)],
+            "film",
+            &mut seen,
+            start + PATIENCE / 2,
+        );
+        assert!(
+            standing(
+                &[record(1, "one", "downloading", 10)],
+                "film",
+                &mut seen,
+                start + PATIENCE * 2
+            )
+            .is_empty()
+        );
     }
 }

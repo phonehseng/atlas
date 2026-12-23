@@ -48,7 +48,8 @@ impl Art {
         let folder = own.clone();
         std::thread::spawn(move || make_room(&folder));
         for _ in 0..2 {
-            let (queue, own, old, deliver, server) = (queue.clone(), own.clone(), old.clone(), deliver.clone(), server.clone());
+            let (queue, own, old, deliver, server) =
+                (queue.clone(), own.clone(), old.clone(), deliver.clone(), server.clone());
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 loop {
@@ -62,11 +63,20 @@ impl Art {
                         }
                     };
                     let size = load(&url, &own, &old, &server).and_then(|bytes| decode(&bytes, width).ok());
-                    deliver(Pixels { key: (url, width), size });
+                    deliver(Pixels {
+                        key: (url, width),
+                        size,
+                    });
                 }
             });
         }
-        Self { ready: HashMap::new(), asked: HashSet::new(), missing: HashSet::new(), queue, clock: 0 }
+        Self {
+            ready: HashMap::new(),
+            asked: HashSet::new(),
+            missing: HashSet::new(),
+            queue,
+            clock: 0,
+        }
     }
 
     /// the picture if it's ready; otherwise it's on its way
@@ -101,11 +111,22 @@ impl Art {
             return;
         };
         if self.ready.len() >= KEEP
-            && let Some(oldest) = self.ready.iter().min_by_key(|(_, shown)| shown.used).map(|(key, _)| key.clone())
+            && let Some(oldest) = self
+                .ready
+                .iter()
+                .min_by_key(|(_, shown)| shown.used)
+                .map(|(key, _)| key.clone())
         {
             self.ready.remove(&oldest);
         }
-        self.ready.insert(key, Shown { picture, since: Instant::now(), used: self.clock });
+        self.ready.insert(
+            key,
+            Shown {
+                picture,
+                since: Instant::now(),
+                used: self.clock,
+            },
+        );
     }
 
     /// a server can be reached again, so its pictures are worth another try
@@ -122,7 +143,10 @@ impl Art {
 
 /// "/img/Items/<id>/Images/<kind>?<size>" as the library stores it -> (id, kind, size). on a nas it begins with /nas
 fn split(url: &str) -> Option<(&str, &str, &str)> {
-    let (id, rest) = url.strip_prefix("/img/Items/").or_else(|| url.strip_prefix("/nas/Items/"))?.split_once("/Images/")?;
+    let (id, rest) = url
+        .strip_prefix("/img/Items/")
+        .or_else(|| url.strip_prefix("/nas/Items/"))?
+        .split_once("/Images/")?;
     let (kind, size) = rest.split_once('?').unwrap_or((rest, ""));
     Some((id, kind, size))
 }
@@ -145,13 +169,20 @@ fn earlier_pictures(folder: &PathBuf) -> HashMap<String, PathBuf> {
 /// a list that goes on for ever would fill the disk with its pictures, so the oldest go when there are too many
 fn make_room(folder: &PathBuf) {
     // named by a number: fetched from the web. the library's own pictures have names of their own and stay
-    let fetched = |name: &str| name.strip_suffix(".img").is_some_and(|name| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+    let fetched = |name: &str| {
+        name.strip_suffix(".img")
+            .is_some_and(|name| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|file| fetched(&file.file_name().to_string_lossy()))
-        .filter_map(|file| file.metadata().ok().and_then(|about| Some((about.modified().ok()?, about.len(), file.path()))))
+        .filter_map(|file| {
+            file.metadata()
+                .ok()
+                .and_then(|about| Some((about.modified().ok()?, about.len(), file.path())))
+        })
         .collect();
     let mut all: u64 = files.iter().map(|(_, bytes, _)| bytes).sum();
     files.sort();
@@ -184,14 +215,21 @@ fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http:
         return Some(bytes);
     }
     let path = format!("/Items/{id}/Images/{kind}?{size}");
-    let bytes = if url.starts_with("/nas/") { crate::nas::link()?.jellyfin.get(&path) } else { server.get(&path) }.ok()?;
+    let bytes = if url.starts_with("/nas/") {
+        crate::nas::link()?.jellyfin.get(&path)
+    } else {
+        server.get(&path)
+    }
+    .ok()?;
     let _ = std::fs::write(&file, &bytes);
     Some(bytes)
 }
 
 /// a file name for an address; it has to stay the same between versions
 fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 fn decode(bytes: &[u8], width: u32) -> windows::core::Result<(u32, u32, Vec<u8>)> {
@@ -208,7 +246,14 @@ fn decode(bytes: &[u8], width: u32) -> windows::core::Result<(u32, u32, Vec<u8>)
         let scaler = factory.CreateBitmapScaler()?;
         scaler.Initialize(&frame, target_w, target_h, WICBitmapInterpolationModeFant)?;
         let converter = factory.CreateFormatConverter()?;
-        converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        converter.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
         let mut pixels = vec![0; (target_w * target_h * 4) as usize];
         converter.CopyPixels(std::ptr::null(), target_w * 4, &mut pixels)?;
         Ok((target_w, target_h, pixels))
@@ -219,8 +264,14 @@ fn decode(bytes: &[u8], width: u32) -> windows::core::Result<(u32, u32, Vec<u8>)
 mod tests {
     #[test]
     fn picture_addresses() {
-        assert_eq!(super::split("/img/Items/abc/Images/Thumb?fillWidth=640"), Some(("abc", "Thumb", "fillWidth=640")));
-        assert_eq!(super::split("/nas/Items/abc/Images/Primary"), Some(("abc", "Primary", "")));
+        assert_eq!(
+            super::split("/img/Items/abc/Images/Thumb?fillWidth=640"),
+            Some(("abc", "Thumb", "fillWidth=640"))
+        );
+        assert_eq!(
+            super::split("/nas/Items/abc/Images/Primary"),
+            Some(("abc", "Primary", ""))
+        );
         assert_eq!(super::split("/img/tmdb/w500/x.jpg"), None);
     }
 }

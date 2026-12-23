@@ -6,8 +6,8 @@ use crate::discover::{Ask, Guide};
 use crate::fill::Keeper;
 use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Stage, Wanted};
-use crate::gone::Gone;
 use crate::gfx::{Canvas, Factories, Rect};
+use crate::gone::Gone;
 use crate::health::Check;
 use crate::keep::{self, Keep};
 use crate::library::{Item, Kind, Library, Shelf};
@@ -26,22 +26,26 @@ use crate::upscale::{self, Method};
 use crate::vpn;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
-use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// something waits in the channel
 pub const WM_NOTE: u32 = WM_APP + 1;
-/// open one of the player's menus: 0 for subtitles and sound, 1 for speed and sharpness (a menu runs its own message loop, so it can't open mid-click)
+/// open one of the player's menus: 0 for subtitles and sound, 1 for speed and sharpness (a menu runs its own message
+/// loop, so it can't open mid-click)
 pub const WM_TRACKS: u32 = WM_APP + 2;
 /// open windows' folder picker, for the same reason
 pub const WM_FOLDER: u32 = WM_APP + 3;
@@ -77,10 +81,29 @@ const INTRO_STAY: Duration = Duration::from_secs(6);
 /// the click that closes a menu also reaches the picture behind it, where it would pause
 const AFTER_MENU: Duration = Duration::from_millis(250);
 /// the choices about playing, by their names in the settings
-const WATCHING: [&str; 12] =
-    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "language", "sound_language", "passthrough", "upscaling", "hwdec"];
+const WATCHING: [&str; 12] = [
+    "fullscreen_on_play",
+    "autoplay_next",
+    "skip_intros",
+    "credits_mini",
+    "previews",
+    "subtitles",
+    "sub_size",
+    "language",
+    "sound_language",
+    "passthrough",
+    "upscaling",
+    "hwdec",
+];
 /// the others that say something to a person who helps
-const ELSEWHERE: [&str; 6] = ["download_size", "get_here", "use_vpn", "vpn_whole_pc", "save_space", "delete_watched"];
+const ELSEWHERE: [&str; 6] = [
+    "download_size",
+    "get_here",
+    "use_vpn",
+    "vpn_whole_pc",
+    "save_space",
+    "delete_watched",
+];
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const SKIP: f64 = 10.0;
 /// the genres a page that goes on takes turns with
@@ -236,7 +259,11 @@ pub enum Note {
     /// what is being copied from there
     Keeping(Vec<keep::One>),
     /// a copy is complete, in this folder
-    Kept { root: PathBuf, path: PathBuf, id: String },
+    Kept {
+        root: PathBuf,
+        path: PathBuf,
+        id: String,
+    },
     /// files were deleted, or this one somebody chose couldn't be
     Deleted(Option<PathBuf>),
     Closed,
@@ -270,7 +297,10 @@ pub struct Post {
 
 impl Post {
     pub fn new(sender: Sender<Note>, window: HWND) -> Self {
-        Self { sender, window: window.0 as isize }
+        Self {
+            sender,
+            window: window.0 as isize,
+        }
     }
     pub fn send(&self, note: Note) {
         if self.sender.send(note).is_ok() {
@@ -447,7 +477,24 @@ type Going = (PathBuf, Gone);
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, trailers: Sender<Wish>, orders: Sender<Order>, nas: Sender<nas::Ask>, keep: Keep, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(
+        window: HWND,
+        host: HWND,
+        bar: HWND,
+        frame_window: HWND,
+        factories: &Factories,
+        settings: Settings,
+        art: Art,
+        keeper: Keeper,
+        asks: Sender<Ask>,
+        trailers: Sender<Wish>,
+        orders: Sender<Order>,
+        nas: Sender<nas::Ask>,
+        keep: Keep,
+        saver: Saver,
+        post: Post,
+        notes: Receiver<Note>,
+    ) -> Self {
         Self {
             window,
             host,
@@ -574,12 +621,24 @@ impl App {
             }
             Do::UsualWatching => {
                 self.settings.forget(&WATCHING);
-                for (key, usual) in [("sub_size", 1.0.into()), ("language", "".into()), ("sound_language", "".into()), ("passthrough", false.into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
+                for (key, usual) in [
+                    ("sub_size", 1.0.into()),
+                    ("language", "".into()),
+                    ("sound_language", "".into()),
+                    ("passthrough", false.into()),
+                    ("upscaling", "auto".into()),
+                    ("hwdec", true.into()),
+                ] {
                     self.choose(key, usual);
                 }
             }
             Do::RemoveFolder(folder) => {
-                let rest: Vec<Value> = self.settings.list("library_folders").into_iter().filter(|one| one != folder.as_str()).collect();
+                let rest: Vec<Value> = self
+                    .settings
+                    .list("library_folders")
+                    .into_iter()
+                    .filter(|one| one != folder.as_str())
+                    .collect();
                 self.settings.set("library_folders", rest.into());
                 self.keeper.leave_folder(folder.into(), self.settings.folders());
             }
@@ -632,7 +691,11 @@ impl App {
             }
             Do::Again(title) => {
                 if let Some(one) = self.wanted(title).cloned() {
-                    let order = if one.parts.is_empty() { Order::Get(one.item, one.all, self.size()) } else { Order::Pick(one.item, one.parts, self.size()) };
+                    let order = if one.parts.is_empty() {
+                        Order::Get(one.item, one.all, self.size())
+                    } else {
+                        Order::Pick(one.item, one.parts, self.size())
+                    };
                     self.order(order);
                 }
             }
@@ -640,7 +703,9 @@ impl App {
                 self.settings.set("download_size", size.into());
                 // one that nobody had is looked for right away in the other resolution
                 if let View::Title(title) = self.view
-                    && self.wanted(title).is_some_and(|one| matches!(one.stage, Stage::Waiting(..)) && one.size != size)
+                    && self
+                        .wanted(title)
+                        .is_some_and(|one| matches!(one.stage, Stage::Waiting(..)) && one.size != size)
                 {
                     self.act(Do::Again(title));
                 }
@@ -652,7 +717,12 @@ impl App {
             }
             Do::Delete(title) => {
                 let sizes: Vec<(u64, bool)> = self.files(title).iter().map(|file| space::weigh(file)).collect();
-                self.sure = Some(Sure { title, bytes: sizes.iter().map(|one| one.0).sum(), bin: sizes.iter().all(|one| one.1), far: sizes.is_empty() });
+                self.sure = Some(Sure {
+                    title,
+                    bytes: sizes.iter().map(|one| one.0).sum(),
+                    bin: sizes.iter().all(|one| one.1),
+                    far: sizes.is_empty(),
+                });
             }
             Do::Keep => self.sure = None,
             Do::ReallyDelete => {
@@ -666,7 +736,11 @@ impl App {
                 }
                 let film = self.library.items[sure.title].kind == Kind::Movie;
                 let going = self.files(sure.title).into_iter().map(|file| {
-                    let gone = Gone { film, path: file.display().to_string(), ..Gone::default() };
+                    let gone = Gone {
+                        film,
+                        path: file.display().to_string(),
+                        ..Gone::default()
+                    };
                     (file, gone)
                 });
                 let going = going.collect();
@@ -706,13 +780,21 @@ impl App {
                 self.save_space(true);
             }
             Do::KeepHere(index) => {
-                let new = self.library.on_nas(index).map(|id| (id.to_string(), self.is_anime(index)));
+                let new = self
+                    .library
+                    .on_nas(index)
+                    .map(|id| (id.to_string(), self.is_anime(index)));
                 self.keeping = self.keep.add(new.into_iter().collect());
             }
             Do::KeepSeason(season) => {
                 if let View::Title(title) = self.view {
-                    let episodes = self.library.episodes(title).iter().filter(|one| self.library.items[**one].season == season && self.library.items[**one].remote);
-                    let new = episodes.map(|one| (self.library.items[*one].id.clone(), self.library.items[title].anime)).collect();
+                    let episodes =
+                        self.library.episodes(title).iter().filter(|one| {
+                            self.library.items[**one].season == season && self.library.items[**one].remote
+                        });
+                    let new = episodes
+                        .map(|one| (self.library.items[*one].id.clone(), self.library.items[title].anime))
+                        .collect();
                     self.keeping = self.keep.add(new);
                 }
             }
@@ -790,7 +872,8 @@ impl App {
     }
 
     pub fn keep_in(&mut self, folder: Option<String>) {
-        self.settings.set("keep_folder", folder.clone().unwrap_or_default().into());
+        self.settings
+            .set("keep_folder", folder.clone().unwrap_or_default().into());
         self.keep.use_folder(folder.map(Into::into));
         self.dirty = true;
     }
@@ -813,7 +896,12 @@ impl App {
             self.checking += 1;
             let _ = self.orders.send(programs);
         }
-        let files = || self.library.items.iter().filter(|item| !item.missing && item.kind != Kind::Series);
+        let files = || {
+            self.library
+                .items
+                .iter()
+                .filter(|item| !item.missing && item.kind != Kind::Series)
+        };
         let mut disks: Vec<PathBuf> = files().filter_map(|item| checkup::disk_of(&item.path)).collect();
         disks.sort();
         disks.dedup();
@@ -821,7 +909,11 @@ impl App {
             folders: self.settings.folders(),
             disks,
             videos: files().count(),
-            nas: self.nas_state.known.as_ref().map(|(name, _)| (name.clone(), self.nas_state.reachable)),
+            nas: self
+                .nas_state
+                .known
+                .as_ref()
+                .map(|(name, _)| (name.clone(), self.nas_state.reachable)),
             downloads: here,
             use_vpn: self.settings.flag("use_vpn", true),
             plays: crate::mpv::is_there(),
@@ -831,19 +923,41 @@ impl App {
 
     /// a text file that opens right away, so the person sees what is in it before giving it to anybody
     fn report(&mut self) {
-        let mut private: Vec<String> = ["USERPROFILE", "USERNAME", "COMPUTERNAME"].iter().filter_map(|name| std::env::var(name).ok()).collect();
+        let mut private: Vec<String> = ["USERPROFILE", "USERNAME", "COMPUTERNAME"]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .collect();
         private.extend([self.settings.text("user_name"), self.nas_address.clone()]);
-        private.extend(self.nas_state.known.iter().flat_map(|(name, person)| [name.clone(), person.clone()]));
-        let choices: Vec<(&str, String)> = WATCHING.iter().chain(&ELSEWHERE).filter_map(|key| self.settings.value(key).map(|value| (*key, value.to_string()))).collect();
+        private.extend(
+            self.nas_state
+                .known
+                .iter()
+                .flat_map(|(name, person)| [name.clone(), person.clone()]),
+        );
+        let choices: Vec<(&str, String)> = WATCHING
+            .iter()
+            .chain(&ELSEWHERE)
+            .filter_map(|key| self.settings.value(key).map(|value| (*key, value.to_string())))
+            .collect();
         let log = std::fs::read_to_string(self.settings.folder.join("logs").join("atlas.log")).unwrap_or_default();
         let text = checkup::report(&self.checks, &choices, &log, &private);
         // a test has no business on somebody's desktop
-        let place = if cfg!(debug_assertions) { None } else { checkup::desktop() };
-        let file = place.unwrap_or_else(|| self.settings.folder.clone()).join("Atlas report.txt");
+        let place = if cfg!(debug_assertions) {
+            None
+        } else {
+            checkup::desktop()
+        };
+        let file = place
+            .unwrap_or_else(|| self.settings.folder.clone())
+            .join("Atlas report.txt");
         self.notice = match std::fs::write(&file, text) {
             Ok(()) => {
                 open_page(&file.to_string_lossy());
-                format!("Saved as {}. Names, addresses and passwords aren't in it. Titles you watched or got can be, so read it before you send it.", file.display())
+                format!(
+                    "Saved as {}. Names, addresses and passwords aren't in it. Titles you watched or got can be, so \
+                        read it before you send it.",
+                    file.display()
+                )
             }
             Err(why) => {
                 crate::log::write(&format!("the report wasn't saved: {why}"));
@@ -856,7 +970,8 @@ impl App {
         let _ = self.nas.send(ask);
     }
 
-    /// with a nas, new things are got there unless the person wants them here. what is on its way already stays where it is
+    /// with a nas, new things are got there unless the person wants them here. what is on its way already stays where
+    /// it is
     fn order(&self, order: Order) {
         let id = match &order {
             Order::Get(item, ..) | Order::Pick(item, ..) => &item.id,
@@ -874,13 +989,21 @@ impl App {
 
     fn is_anime(&self, index: usize) -> bool {
         let item = &self.library.items[index];
-        item.anime || self.library.find(&item.series_id).is_some_and(|show| self.library.items[show].anime)
+        item.anime
+            || self
+                .library
+                .find(&item.series_id)
+                .is_some_and(|show| self.library.items[show].anime)
     }
 
     /// can this be played now: is its file on the disk, or the nas within reach?
     fn there(&self, index: usize) -> bool {
         let item = &self.library.items[index];
-        if item.remote { nas::link().is_some() } else { std::path::Path::new(&item.path).exists() }
+        if item.remote {
+            nas::link().is_some()
+        } else {
+            std::path::Path::new(&item.path).exists()
+        }
     }
 
     /// how much of a video is copied from the nas already, while that goes on
@@ -922,11 +1045,24 @@ impl App {
         if !on && !changed {
             return;
         }
-        let watched = self.library.items.iter().enumerate().filter(|(_, item)| !item.missing && !item.path.is_empty() && item.kind != Kind::Series);
+        let watched = self
+            .library
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.missing && !item.path.is_empty() && item.kind != Kind::Series);
         let watched = watched.filter_map(|(index, item)| {
             let seen = self.library.watched(index);
-            let name = if item.kind == Kind::Episode { format!("{}, season {} episode {}", item.series_name, item.season, item.episode) } else { item.name.clone() };
-            seen.played.then(|| Candidate { path: item.path.clone().into(), name, last_played: seen.last_played })
+            let name = if item.kind == Kind::Episode {
+                format!("{}, season {} episode {}", item.series_name, item.season, item.episode)
+            } else {
+                item.name.clone()
+            };
+            seen.played.then(|| Candidate {
+                path: item.path.clone().into(),
+                name,
+                last_played: seen.last_played,
+            })
         });
         self.saver.set(on.then(|| watched.collect()));
     }
@@ -934,8 +1070,20 @@ impl App {
     /// the videos of a film or a whole show
     fn files(&self, title: usize) -> Vec<PathBuf> {
         let item = &self.library.items[title];
-        let paths = if item.kind == Kind::Series { self.library.episodes(title).iter().map(|one| &self.library.items[*one].path).collect() } else { vec![&item.path] };
-        paths.into_iter().filter(|path| !path.is_empty()).map(PathBuf::from).collect()
+        let paths = if item.kind == Kind::Series {
+            self.library
+                .episodes(title)
+                .iter()
+                .map(|one| &self.library.items[*one].path)
+                .collect()
+        } else {
+            vec![&item.path]
+        };
+        paths
+            .into_iter()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .collect()
     }
 
     /// on a thread of its own, because a large file on a slow disk takes a while. `asked`: somebody waits for it
@@ -949,8 +1097,12 @@ impl App {
                     Ok(()) => {
                         crate::log::write(&format!("deleted {}", file.display()));
                         // a show is told about once, not for every episode
-                        let folder = |gone: &Gone| crate::scan::title_folder(std::path::Path::new(&gone.path)).to_path_buf();
-                        if !told.iter().any(|one| !gone.film && gone.part.is_none() && folder(one) == folder(&gone)) {
+                        let folder =
+                            |gone: &Gone| crate::scan::title_folder(std::path::Path::new(&gone.path)).to_path_buf();
+                        if !told
+                            .iter()
+                            .any(|one| !gone.film && gone.part.is_none() && folder(one) == folder(&gone))
+                        {
                             let _ = orders.send(Order::Gone(gone.clone()));
                             told.push(gone);
                         }
@@ -984,7 +1136,15 @@ impl App {
             })
             .map(|(_, item)| {
                 let part = (item.kind == Kind::Episode).then_some((item.season, item.episode));
-                (PathBuf::from(&item.path), Gone { film: part.is_none(), path: item.path.clone(), part, ..Gone::default() })
+                (
+                    PathBuf::from(&item.path),
+                    Gone {
+                        film: part.is_none(),
+                        path: item.path.clone(),
+                        part,
+                        ..Gone::default()
+                    },
+                )
             })
             .collect();
         if !going.is_empty() {
@@ -1001,7 +1161,8 @@ impl App {
     pub fn wanted(&self, title: usize) -> Option<&Wanted> {
         // more of a show that is here is asked for under the name the catalogue has for it
         let other = self.guide(title).map(|guide| &guide.show.id);
-        self.on_its_way().find(|one| one.item.id == self.library.items[title].id || Some(&one.item.id) == other)
+        self.on_its_way()
+            .find(|one| one.item.id == self.library.items[title].id || Some(&one.item.id) == other)
     }
 
     /// everything that is being got, by this pc or by the nas
@@ -1011,7 +1172,9 @@ impl App {
 
     /// every episode there is of this show, once that is known
     pub fn guide(&self, title: usize) -> Option<&Guide> {
-        self.guide.as_deref().filter(|guide| guide.of == self.library.items[title].id)
+        self.guide
+            .as_deref()
+            .filter(|guide| guide.of == self.library.items[title].id)
     }
 
     fn read_guide(&self) {
@@ -1025,7 +1188,11 @@ impl App {
 
     /// the names of what closing would interrupt. what only waits for its turn or for the vpn goes on next time anyway
     pub fn downloading(&self) -> Vec<String> {
-        self.getting.iter().filter(|one| one.stage.busy() && !matches!(one.stage, Stage::Vpn(..) | Stage::Starting)).map(|one| one.item.name.clone()).collect()
+        self.getting
+            .iter()
+            .filter(|one| one.stage.busy() && !matches!(one.stage, Stage::Vpn(..) | Stage::Starting))
+            .map(|one| one.item.name.clone())
+            .collect()
     }
 
     pub fn close_helpers(&self, finish: bool) {
@@ -1120,7 +1287,8 @@ impl App {
 
     /// only while letters really go here
     pub fn blink(&mut self) {
-        let typing = unsafe { GetForegroundWindow() } == self.window || cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some();
+        let typing = unsafe { GetForegroundWindow() } == self.window
+            || cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some();
         let caret = typing && !self.caret;
         self.dirty |= caret != self.caret;
         self.caret = caret;
@@ -1138,7 +1306,11 @@ impl App {
         let title = self.title_of(index);
         let current = if index == title { self.entry(title) } else { index };
         // a preview that is already playing carries on in its larger place
-        let clip = self.peek.take().and_then(|_| self.player.take()).filter(|player| player.item == current);
+        let clip = self
+            .peek
+            .take()
+            .and_then(|_| self.player.take())
+            .filter(|player| player.item == current);
         self.go(View::Title(title));
         self.current = current;
         self.season = self.library.items[current].season;
@@ -1162,8 +1334,14 @@ impl App {
 
     /// the film or show something belongs to
     fn title_of(&self, index: usize) -> usize {
-        let Some(item) = self.library.items.get(index) else { return index };
-        if item.kind == Kind::Episode { self.library.find(&item.series_id).unwrap_or(index) } else { index }
+        let Some(item) = self.library.items.get(index) else {
+            return index;
+        };
+        if item.kind == Kind::Episode {
+            self.library.find(&item.series_id).unwrap_or(index)
+        } else {
+            index
+        }
     }
 
     /// what a title starts with: itself, or the episode of a show that is next
@@ -1171,7 +1349,10 @@ impl App {
         if self.library.items[title].kind != Kind::Series {
             return title;
         }
-        self.library.up_next(title).or(self.library.episodes(title).first().copied()).unwrap_or(title)
+        self.library
+            .up_next(title)
+            .or(self.library.episodes(title).first().copied())
+            .unwrap_or(title)
     }
 
     // ---------------------------------------------------------------- previews
@@ -1203,7 +1384,12 @@ impl App {
             return;
         }
         let card = page::card_place(from, self.canvas().area());
-        self.peek = Some(Peek { title, from, card, since: Instant::now() });
+        self.peek = Some(Peek {
+            title,
+            from,
+            card,
+            since: Instant::now(),
+        });
         self.dirty = true;
         let item = self.entry(title);
         if self.library.items[item].missing {
@@ -1224,7 +1410,9 @@ impl App {
     pub fn start_clip(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
         if self.library.items[self.current].missing {
-            return if self.player.is_none() { self.ask_for_trailer(self.current) };
+            return if self.player.is_none() {
+                self.ask_for_trailer(self.current)
+            };
         }
         let there = self.there(self.current);
         if matches!(self.view, View::Title(_)) && self.player.is_none() && there {
@@ -1235,19 +1423,39 @@ impl App {
     fn ask_for_trailer(&mut self, index: usize) {
         let item = &self.library.items[index];
         // opening a title from its card asks again, while the first answer is still on its way
-        if !self.seeking.as_ref().is_some_and(|(id, _, none)| *id == item.id && !none) {
+        if !self
+            .seeking
+            .as_ref()
+            .is_some_and(|(id, _, none)| *id == item.id && !none)
+        {
             self.seeking = Some((item.id.clone(), Instant::now(), false));
         }
         self.dirty = true;
         let language = crate::languages::short(&crate::player::language(&self.settings));
-        let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, language, again: false });
+        let _ = self.trailers.send(Wish {
+            id: item.id.clone(),
+            kind: item.kind,
+            language,
+            again: false,
+        });
     }
 
     /// what the picture of this title says while its preview isn't there yet, and whether it is still coming
     pub fn preview_words(&self, index: usize) -> Option<(&'static str, bool)> {
         let item = &self.library.items[index];
-        if let Some(player) = self.player.as_ref().filter(|player| player.item == index && player.mode == Mode::Clip) {
-            return (!player.showing).then_some((if player.trailer { "Loading trailer\u{2026}" } else { "Loading preview\u{2026}" }, true));
+        if let Some(player) = self
+            .player
+            .as_ref()
+            .filter(|player| player.item == index && player.mode == Mode::Clip)
+        {
+            return (!player.showing).then_some((
+                if player.trailer {
+                    "Loading trailer\u{2026}"
+                } else {
+                    "Loading preview\u{2026}"
+                },
+                true,
+            ));
         }
         match self.seeking.as_ref().filter(|one| item.missing && one.0 == item.id)? {
             (_, _, false) => Some(("Loading trailer\u{2026}", true)),
@@ -1320,14 +1528,17 @@ impl App {
         if self.player.is_none() {
             self.player_number += 1;
             let (post, number) = (self.post.clone(), self.player_number);
-            match Player::start(self.host.0 as isize, &self.settings, move |event| post.send(Note::Video(number, event))) {
+            match Player::start(self.host.0 as isize, &self.settings, move |event| {
+                post.send(Note::Video(number, event))
+            }) {
                 Ok(mut player) => {
                     player.clip_sound = self.clip_sound;
                     self.player = Some(player);
                 }
                 Err(error) => {
                     crate::log::write(&error);
-                    self.notice = "Videos can't play because a part of Atlas is missing. Installing Atlas again fixes it.".into();
+                    self.notice =
+                        "Videos can't play because a part of Atlas is missing. Installing Atlas again fixes it.".into();
                     return false;
                 }
             }
@@ -1369,7 +1580,11 @@ impl App {
     fn click_video(&mut self) {
         let missing = self.library.items[self.current].missing;
         let Some(player) = &mut self.player else {
-            return if missing { self.ask_for_trailer(self.current) } else { self.play(self.current, false) };
+            return if missing {
+                self.ask_for_trailer(self.current)
+            } else {
+                self.play(self.current, false)
+            };
         };
         match player.mode {
             // there is no film behind this clip yet
@@ -1443,7 +1658,8 @@ impl App {
                     self.nas_state = state;
                 }
                 Note::NasIs(saved) => {
-                    let (about, token) = saved.map_or((Value::Null, String::new()), |(saved, token)| (saved.to_file(), token));
+                    let (about, token) =
+                        saved.map_or((Value::Null, String::new()), |(saved, token)| (saved.to_file(), token));
                     if about.is_null() {
                         self.keeper.forget_nas();
                         // the copies of it that are complete stay
@@ -1456,7 +1672,8 @@ impl App {
                 }
                 Note::NasNew => self.keeper.look(),
                 Note::NasGetting(list) => {
-                    self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
+                    self.library
+                        .add_missing(list.iter().map(|one| one.item.clone()).collect());
                     self.nas_getting = list;
                     self.dirty = true;
                 }
@@ -1469,7 +1686,11 @@ impl App {
                 }
                 Note::NasPage(page) => open_page(&page),
                 Note::NasWords(id, words) => {
-                    if let Some(player) = self.player.as_mut().filter(|player| self.library.items[player.item].id == id) {
+                    if let Some(player) = self
+                        .player
+                        .as_mut()
+                        .filter(|player| self.library.items[player.item].id == id)
+                    {
                         player.add_words(words);
                     }
                 }
@@ -1482,7 +1703,10 @@ impl App {
                     let mut folders = self.settings.folders();
                     if !folders.iter().any(|known| folder.starts_with(known)) {
                         folders.push(folder);
-                        let list: Vec<Value> = folders.iter().map(|folder| folder.display().to_string().into()).collect();
+                        let list: Vec<Value> = folders
+                            .iter()
+                            .map(|folder| folder.display().to_string().into())
+                            .collect();
                         self.settings.set("library_folders", list.into());
                         self.keeper.use_folders(folders);
                     }
@@ -1490,15 +1714,25 @@ impl App {
                 }
                 Note::Getting(list) => {
                     // one that is no longer on its way has usually arrived
-                    if self.getting.iter().any(|old| !list.iter().any(|one| one.item.id == old.item.id)) {
+                    if self
+                        .getting
+                        .iter()
+                        .any(|old| !list.iter().any(|one| one.item.id == old.item.id))
+                    {
                         self.keeper.look();
                     }
-                    self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
+                    self.library
+                        .add_missing(list.iter().map(|one| one.item.clone()).collect());
                     self.getting = list;
                     self.dirty = true;
                 }
                 Note::Deleted(trouble) => {
-                    let left = trouble.and_then(|file| self.library.items.iter().position(|item| std::path::Path::new(&item.path) == file));
+                    let left = trouble.and_then(|file| {
+                        self.library
+                            .items
+                            .iter()
+                            .position(|item| std::path::Path::new(&item.path) == file)
+                    });
                     if let Some(item) = left {
                         self.open(item);
                         self.notice = "This couldn't be deleted. Another program may be using it.".into();
@@ -1580,7 +1814,9 @@ impl App {
                     }
                 }
                 Note::Art(pixels) => {
-                    let picture = pixels.size.and_then(|(w, h, bytes)| self.canvas().picture(&bytes, w, h).ok());
+                    let picture = pixels
+                        .size
+                        .and_then(|(w, h, bytes)| self.canvas().picture(&bytes, w, h).ok());
                     self.art.arrived(pixels.key, picture);
                     self.dirty = true;
                 }
@@ -1604,7 +1840,10 @@ impl App {
         if self.fetching || wait || self.in_vain >= ENOUGH || !self.loaded {
             return;
         }
-        self.fetching = self.asks.send(Ask::More(self.steps, self.taste.favourites(FEED_GENRES))).is_ok();
+        self.fetching = self
+            .asks
+            .send(Ask::More(self.steps, self.taste.favourites(FEED_GENRES)))
+            .is_ok();
     }
 
     /// what goes with a title, then everything else worth getting
@@ -1624,14 +1863,28 @@ impl App {
         library.keep_watched(&self.library);
         library.add_missing(self.library.items.iter().filter(|item| item.missing).cloned().collect());
         self.beside = None;
-        self.feed = self.feed.iter().filter_map(|index| library.same(&self.library.items[*index])).filter(|index| library.items[*index].missing).collect();
-        self.found.1 = self.found.1.iter().filter_map(|index| library.same(&self.library.items[*index])).collect();
+        self.feed = self
+            .feed
+            .iter()
+            .filter_map(|index| library.same(&self.library.items[*index]))
+            .filter(|index| library.items[*index].missing)
+            .collect();
+        self.found.1 = self
+            .found
+            .1
+            .iter()
+            .filter_map(|index| library.same(&self.library.items[*index]))
+            .collect();
         let place = |index: usize| self.library.items.get(index).and_then(|item| library.same(item));
         let view = |view: &View| match view {
             View::Title(title) => place(*title).map(View::Title),
             other => Some(other.clone()),
         };
-        let back = self.back.iter().filter_map(|(old, scroll)| Some((view(old)?, *scroll))).collect();
+        let back = self
+            .back
+            .iter()
+            .filter_map(|(old, scroll)| Some((view(old)?, *scroll)))
+            .collect();
         let here = view(&self.view);
         let current = place(self.current);
         self.back = back;
@@ -1693,7 +1946,10 @@ impl App {
             Then::Nothing => {}
             Then::Shrink | Then::Grow => {}
             Then::Over => {
-                let next = self.library.after(self.current).filter(|_| self.settings.flag("autoplay_next", true));
+                let next = self
+                    .library
+                    .after(self.current)
+                    .filter(|_| self.settings.flag("autoplay_next", true));
                 match next {
                     Some(next) => self.play(next, false),
                     None => self.finish(""),
@@ -1704,11 +1960,18 @@ impl App {
                 let item = &self.library.items[player.item];
                 crate::log::write(&format!("the clip of {} couldn't be played", item.name));
                 // now and then the site names a place that turns out to be closed
-                self.seeking = player.trailer.then(|| (item.id.clone(), Instant::now(), self.found_again == item.id));
+                self.seeking = player
+                    .trailer
+                    .then(|| (item.id.clone(), Instant::now(), self.found_again == item.id));
                 if player.trailer && self.found_again != item.id {
                     self.found_again = item.id.clone();
                     let language = crate::languages::short(&crate::player::language(&self.settings));
-                    let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, language, again: true });
+                    let _ = self.trailers.send(Wish {
+                        id: item.id.clone(),
+                        kind: item.kind,
+                        language,
+                        again: true,
+                    });
                 }
                 self.stop();
             }
@@ -1736,7 +1999,11 @@ impl App {
     /// what a choice of sound is remembered for: a whole show, or one film
     fn choice_name(&self, index: usize) -> String {
         let item = &self.library.items[index];
-        if item.kind == Kind::Episode { item.series_id.clone() } else { item.id.clone() }
+        if item.kind == Kind::Episode {
+            item.series_id.clone()
+        } else {
+            item.id.clone()
+        }
     }
 
     fn chosen_tracks(&self, index: usize) -> Tracks {
@@ -1744,10 +2011,18 @@ impl App {
         let subtitles = self.settings.map("subtitles");
         let name = subtitles.get("name").and_then(Value::as_str).unwrap_or_default();
         let on = subtitles.get("on").and_then(Value::as_bool);
-        let sound = self.settings.map("sound").get(&self.choice_name(index)).and_then(Value::as_str).map(str::to_string);
+        let sound = self
+            .settings
+            .map("sound")
+            .get(&self.choice_name(index))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         // on without a language yet: the player picks one
         let wish = on.filter(|on| !on || !name.is_empty());
-        Tracks { subtitles: wish.map(|on| if on { name.to_string() } else { String::new() }), sound }
+        Tracks {
+            subtitles: wish.map(|on| if on { name.to_string() } else { String::new() }),
+            sound,
+        }
     }
 
     fn choose_track(&mut self, kind: &str, id: &str, name: &str) {
@@ -1772,15 +2047,23 @@ impl App {
 
     /// subtitles off, or back on
     fn toggle_subtitles(&mut self) {
-        let Some(list) = self.player.as_ref().map(Player::tracks) else { return };
+        let Some(list) = self.player.as_ref().map(Player::tracks) else {
+            return;
+        };
         if list.iter().any(|(kind, .., shown)| kind == "sub" && *shown) {
             return self.choose_track("sub", "no", "");
         }
         let subtitles = self.settings.map("subtitles");
         let last = subtitles.get("name").and_then(Value::as_str).unwrap_or("English");
-        let first = list.iter().find(|(kind, ..)| kind == "sub").map(|track| track.1.clone());
+        let first = list
+            .iter()
+            .find(|(kind, ..)| kind == "sub")
+            .map(|track| track.1.clone());
         let id = wanted_track(&list, "sub", last).or(first);
-        if let Some((_, id, name, _)) = list.iter().find(|track| track.0 == "sub" && Some(&track.1) == id.as_ref()) {
+        if let Some((_, id, name, _)) = list
+            .iter()
+            .find(|track| track.0 == "sub" && Some(&track.1) == id.as_ref())
+        {
             self.choose_track("sub", id, name);
         }
     }
@@ -1795,14 +2078,28 @@ impl App {
         let list = player.tracks();
         let of_kind = |wanted: &str| -> Vec<Entry> {
             let these = list.iter().filter(|(kind, ..)| kind == wanted);
-            these.map(|(kind, id, name, used)| Entry::Choice(name.clone(), *used, Pick::Track(kind.clone(), id.clone(), name.clone()))).collect()
+            these
+                .map(|(kind, id, name, used)| {
+                    Entry::Choice(name.clone(), *used, Pick::Track(kind.clone(), id.clone(), name.clone()))
+                })
+                .collect()
         };
         let shown = list.iter().any(|(kind, .., used)| kind == "sub" && *used);
-        let mut menu = vec![Entry::Choice("No subtitles".into(), !shown, Pick::Track("sub".into(), "no".into(), String::new()))];
+        let mut menu = vec![Entry::Choice(
+            "No subtitles".into(),
+            !shown,
+            Pick::Track("sub".into(), "no".into(), String::new()),
+        )];
         menu.extend(of_kind("sub"));
-        menu.push(Entry::Choice("Open a subtitle file\u{2026}".into(), false, Pick::SubtitleFile));
+        menu.push(Entry::Choice(
+            "Open a subtitle file\u{2026}".into(),
+            false,
+            Pick::SubtitleFile,
+        ));
         if shown {
-            let sizes = SUBTITLE_SIZES.iter().map(|(name, size)| Entry::Choice((*name).into(), player.subtitle_size == *size, Pick::SubtitleSize(*size)));
+            let sizes = SUBTITLE_SIZES.iter().map(|(name, size)| {
+                Entry::Choice((*name).into(), player.subtitle_size == *size, Pick::SubtitleSize(*size))
+            });
             menu.push(Entry::More("Size".into(), sizes.collect()));
             let delay = player.subtitle_delay;
             let now = match delay {
@@ -1812,15 +2109,33 @@ impl App {
             };
             let by = |words: &str, by: f64| Entry::Choice(words.into(), false, Pick::SubtitleTiming(Some(by)));
             let mut timing = vec![Entry::Words(now), Entry::Line];
-            timing.extend([by("1 s earlier", -1.0), by("0.25 s earlier", -0.25), by("0.25 s later", 0.25), by("1 s later", 1.0)]);
+            timing.extend([
+                by("1 s earlier", -1.0),
+                by("0.25 s earlier", -0.25),
+                by("0.25 s later", 0.25),
+                by("1 s later", 1.0),
+            ]);
             if delay != 0.0 {
-                timing.extend([Entry::Line, Entry::Choice("Put it back".into(), false, Pick::SubtitleTiming(None))]);
+                timing.extend([
+                    Entry::Line,
+                    Entry::Choice("Put it back".into(), false, Pick::SubtitleTiming(None)),
+                ]);
             }
             menu.push(Entry::More("Timing".into(), timing));
         }
         let sound = of_kind("audio");
         if !sound.is_empty() {
-            menu.extend([Entry::Line, Entry::Words(if player.at_receiver() { "Sound, straight to your receiver" } else { "Sound" }.into())]);
+            menu.extend([
+                Entry::Line,
+                Entry::Words(
+                    if player.at_receiver() {
+                        "Sound, straight to your receiver"
+                    } else {
+                        "Sound"
+                    }
+                    .into(),
+                ),
+            ]);
             menu.extend(sound);
         }
         menu
@@ -1829,10 +2144,17 @@ impl App {
     fn speed_and_sharpness(&self, player: &Player) -> Vec<Entry> {
         let mut menu = vec![Entry::Words("Speed".into())];
         menu.extend(SPEEDS.iter().map(|speed| {
-            let name = if *speed == 1.0 { "Normal".to_string() } else { format!("{speed}\u{d7}") };
+            let name = if *speed == 1.0 {
+                "Normal".to_string()
+            } else {
+                format!("{speed}\u{d7}")
+            };
             Entry::Choice(name, player.speed == *speed, Pick::Speed(*speed))
         }));
-        let (state, wish) = (player.upscaling(), upscale::Wish::from_word(&self.settings.text("upscaling")));
+        let (state, wish) = (
+            player.upscaling(),
+            upscale::Wish::from_word(&self.settings.text("upscaling")),
+        );
         let now = match state.method {
             _ if !state.needed => "Upscaling: not needed, the video fills the screen".to_string(),
             None | Some(Method::Plain) => "Upscaling: off now".to_string(),
@@ -1902,8 +2224,14 @@ impl App {
 
     /// one step slower or faster
     fn change_speed(&mut self, faster: bool) {
-        let Some(now) = self.player.as_ref().map(|p| p.speed) else { return };
-        let next = if faster { SPEEDS.iter().find(|s| **s > now) } else { SPEEDS.iter().rev().find(|s| **s < now) };
+        let Some(now) = self.player.as_ref().map(|p| p.speed) else {
+            return;
+        };
+        let next = if faster {
+            SPEEDS.iter().find(|s| **s > now)
+        } else {
+            SPEEDS.iter().rev().find(|s| **s < now)
+        };
         self.set_speed(*next.unwrap_or(&now));
     }
 
@@ -1951,7 +2279,11 @@ impl App {
         if let Some(peek) = &self.peek {
             return (peek.since.elapsed().as_secs_f32() >= page::GROW).then(|| page::card_picture(peek.card));
         }
-        Some(if big { Rect::new(0.0, 0.0, area.0, area.1) } else { page::video_place(area) })
+        Some(if big {
+            Rect::new(0.0, 0.0, area.0, area.1)
+        } else {
+            page::video_place(area)
+        })
     }
 
     pub fn place_video(&mut self) {
@@ -1966,7 +2298,10 @@ impl App {
         if target != self.video {
             // only the credits slide; going full screen or resizing the window is instant
             let slides = self.full && !self.mini && self.video.w > 0.0;
-            self.slide = slides.then(|| Slide { from: self.current_place(), since: Instant::now() });
+            self.slide = slides.then(|| Slide {
+                from: self.current_place(),
+                since: Instant::now(),
+            });
             self.video = target;
         }
         self.move_video();
@@ -2007,9 +2342,18 @@ impl App {
     fn bar_place(&self) -> Rect {
         let place = self.current_place();
         if !self.is_film() {
-            return Rect::new(place.right() - page::SOUND, place.bottom() - page::SOUND, page::SOUND, page::SOUND);
+            return Rect::new(
+                place.right() - page::SOUND,
+                place.bottom() - page::SOUND,
+                page::SOUND,
+                page::SOUND,
+            );
         }
-        let y = if self.bar_covers() { place.bottom() - page::BAR } else { place.bottom() };
+        let y = if self.bar_covers() {
+            place.bottom() - page::BAR
+        } else {
+            place.bottom()
+        };
         Rect::new(place.x, y, place.w, page::BAR)
     }
 
@@ -2021,13 +2365,19 @@ impl App {
         }
         let line = self.bar_places().line;
         let over = line.w > 0.0 && line.holds(self.bar_mouse.0, self.bar_mouse.1) && !self.dragging_volume;
-        self.dragging.or_else(|| over.then(|| (self.bar_mouse.0 - line.x) / line.w))
+        self.dragging
+            .or_else(|| over.then(|| (self.bar_mouse.0 - line.x) / line.w))
     }
 
-    /// shows the picture for the place the mouse is on, and asks for it when it isn't there yet. until then the last one stays
+    /// shows the picture for the place the mouse is on, and asks for it when it isn't there yet. until then the last
+    /// one stays
     fn place_frame(&mut self) {
         let share = self.pointed();
-        let film = self.player.as_ref().filter(|player| player.duration > 0.0).map(|player| (player.item, player.duration));
+        let film = self
+            .player
+            .as_ref()
+            .filter(|player| player.duration > 0.0)
+            .map(|player| (player.item, player.duration));
         let (Some(share), Some((item, duration))) = (share, film) else {
             self.still_wish = None;
             let _ = unsafe { ShowWindow(self.frame_window, SW_HIDE) };
@@ -2035,7 +2385,11 @@ impl App {
         };
         let scale = self.canvas().scale;
         let item = &self.library.items[item];
-        let path = &if item.remote { nas::video(&item.id).unwrap_or_default() } else { item.path.clone() };
+        let path = &if item.remote {
+            nas::video(&item.id).unwrap_or_default()
+        } else {
+            item.path.clone()
+        };
         let room = ((page::STILL.0 * scale) as u32, (page::STILL.1 * scale) as u32);
         let wish = Spot::new(path, share as f64, duration, room);
         if self.still.as_ref().is_some_and(|still| still.path != *path) {
@@ -2052,14 +2406,23 @@ impl App {
         };
         let bar = self.bar_place();
         let line = self.bar_places().line;
-        let place = page::still_place(bar, bar.x + line.x + line.w * share, (still.width as f32 / scale, still.height as f32 / scale));
+        let place = page::still_place(
+            bar,
+            bar.x + line.x + line.w * share,
+            (still.width as f32 / scale, still.height as f32 / scale),
+        );
         set_place(self.frame_window, HWND_TOP, place, scale);
         self.draw_frame();
     }
 
     pub fn draw_frame(&mut self) {
-        let (Some(share), Some(still)) = (self.pointed(), &self.still) else { return };
-        let time = self.player.as_ref().map_or(0.0, |player| player.duration * share as f64);
+        let (Some(share), Some(still)) = (self.pointed(), &self.still) else {
+            return;
+        };
+        let time = self
+            .player
+            .as_ref()
+            .map_or(0.0, |player| player.duration * share as f64);
         let mut canvas = self.frame_canvas.take().expect("only taken while drawing");
         if let Ok(fresh) = canvas.begin() {
             if fresh || self.still_picture.is_none() {
@@ -2082,15 +2445,39 @@ impl App {
             if full {
                 self.windowed.length = size_of::<WINDOWPLACEMENT>() as u32;
                 let _ = GetWindowPlacement(self.window, &mut self.windowed);
-                let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mut screen = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
                 let _ = GetMonitorInfoW(MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST), &mut screen);
-                let RECT { left, top, right, bottom } = screen.rcMonitor;
+                let RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                } = screen.rcMonitor;
                 SetWindowLongPtrW(self.window, GWL_STYLE, style & !frame);
-                let _ = SetWindowPos(self.window, Some(HWND_TOP), left, top, right - left, bottom - top, SWP_FRAMECHANGED);
+                let _ = SetWindowPos(
+                    self.window,
+                    Some(HWND_TOP),
+                    left,
+                    top,
+                    right - left,
+                    bottom - top,
+                    SWP_FRAMECHANGED,
+                );
             } else {
                 SetWindowLongPtrW(self.window, GWL_STYLE, style | frame);
                 let _ = SetWindowPlacement(self.window, &self.windowed);
-                let _ = SetWindowPos(self.window, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                let _ = SetWindowPos(
+                    self.window,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                );
             }
         }
         self.slide = None;
@@ -2126,21 +2513,55 @@ impl App {
         unsafe {
             let style = GetWindowLongPtrW(self.window, GWL_STYLE);
             let frame = (WS_OVERLAPPEDWINDOW.0 | WS_MAXIMIZE.0) as isize;
-            let _ = DwmSetWindowAttribute(self.window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
+            let _ = DwmSetWindowAttribute(
+                self.window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &round as *const _ as *const _,
+                4,
+            );
             if mini {
                 self.windowed.length = size_of::<WINDOWPLACEMENT>() as u32;
                 let _ = GetWindowPlacement(self.window, &mut self.windowed);
                 let place = self.mini_place();
                 SetWindowLongPtrW(self.window, GWL_STYLE, style & !frame | WS_POPUP.0 as isize);
                 let (w, h) = (place.right - place.left, place.bottom - place.top);
-                let _ = SetWindowPos(self.window, Some(HWND_TOPMOST), place.left, place.top, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    self.window,
+                    Some(HWND_TOPMOST),
+                    place.left,
+                    place.top,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                );
             } else {
                 let mut place = RECT::default();
                 let _ = GetWindowRect(self.window, &mut place);
-                self.settings.set("pip_bounds", vec![place.left, place.top, place.right - place.left, place.bottom - place.top].into());
-                SetWindowLongPtrW(self.window, GWL_STYLE, style & !(WS_POPUP.0 as isize) | WS_OVERLAPPEDWINDOW.0 as isize);
+                self.settings.set(
+                    "pip_bounds",
+                    vec![
+                        place.left,
+                        place.top,
+                        place.right - place.left,
+                        place.bottom - place.top,
+                    ]
+                    .into(),
+                );
+                SetWindowLongPtrW(
+                    self.window,
+                    GWL_STYLE,
+                    style & !(WS_POPUP.0 as isize) | WS_OVERLAPPEDWINDOW.0 as isize,
+                );
                 let _ = SetWindowPlacement(self.window, &self.windowed);
-                let _ = SetWindowPos(self.window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetWindowPos(
+                    self.window,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE,
+                );
             }
         }
         self.video = Rect::default();
@@ -2154,19 +2575,38 @@ impl App {
 
     /// where the small window was last time, or the bottom right corner of the screen
     fn mini_place(&self) -> RECT {
-        let last: Vec<i32> = self.settings.list("pip_bounds").iter().filter_map(|n| n.as_i64()).map(|n| n as i32).collect();
+        let last: Vec<i32> = self
+            .settings
+            .list("pip_bounds")
+            .iter()
+            .filter_map(|n| n.as_i64())
+            .map(|n| n as i32)
+            .collect();
         if let [x, y, w, h] = last[..] {
-            let place = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            let place = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
             // that screen may be gone by now
             if w > 0 && h > 0 && !unsafe { MonitorFromRect(&place, MONITOR_DEFAULTTONULL) }.is_invalid() {
                 return place;
             }
         }
-        let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST), &mut screen) };
         let px = |units: f32| (units * self.canvas().scale) as i32;
         let (right, bottom) = (screen.rcWork.right - px(20.0), screen.rcWork.bottom - px(20.0));
-        RECT { left: right - px(MINI), top: bottom - px(MINI * 9.0 / 16.0), right, bottom }
+        RECT {
+            left: right - px(MINI),
+            top: bottom - px(MINI * 9.0 / 16.0),
+            right,
+            bottom,
+        }
     }
 
     pub fn grab(&mut self, x: i32, y: i32) {
@@ -2176,7 +2616,12 @@ impl App {
             let _ = GetWindowRect(self.window, &mut window);
             SetCapture(self.host);
         }
-        self.grip = Some(Grip { mouse: (mouse.x, mouse.y), window, corner: self.corner(x, y), moved: false });
+        self.grip = Some(Grip {
+            mouse: (mouse.x, mouse.y),
+            window,
+            corner: self.corner(x, y),
+            moved: false,
+        });
     }
 
     /// the corner of the small window nearest to the mouse, when the mouse is at an edge
@@ -2204,7 +2649,12 @@ impl App {
                 // the shape stays; the opposite corner stays where it is
                 let wide = (if right { w + dx } else { w - dx }).max(least);
                 let high = wide * h / w.max(1);
-                (if right { old.left } else { old.right - wide }, if bottom { old.top } else { old.bottom - high }, wide, high)
+                (
+                    if right { old.left } else { old.right - wide },
+                    if bottom { old.top } else { old.bottom - high },
+                    wide,
+                    high,
+                )
             }
         };
         let _ = unsafe { SetWindowPos(self.window, None, left, top, w, h, SWP_NOACTIVATE | SWP_NOZORDER) };
@@ -2245,7 +2695,10 @@ impl App {
     }
 
     pub fn maybe_hide_controls(&mut self) {
-        let waiting = self.player.as_ref().is_some_and(|p| p.paused) || self.dragging.is_some() || self.dragging_volume || self.menu_open;
+        let waiting = self.player.as_ref().is_some_and(|p| p.paused)
+            || self.dragging.is_some()
+            || self.dragging_volume
+            || self.menu_open;
         if waiting || self.controls_until.is_some_and(|until| until > Instant::now()) {
             return;
         }
@@ -2258,7 +2711,10 @@ impl App {
     }
 
     pub fn hides_cursor(&self) -> bool {
-        self.full && self.is_film() && self.controls_until.is_none() && self.player.as_ref().is_some_and(|p| !p.in_credits)
+        self.full
+            && self.is_film()
+            && self.controls_until.is_none()
+            && self.player.as_ref().is_some_and(|p| !p.in_credits)
     }
 
     // ---------------------------------------------------------------- mouse and keys
@@ -2293,7 +2749,11 @@ impl App {
     }
 
     pub fn under_mouse(&self) -> Option<&Do> {
-        self.zones.iter().rev().find(|(zone, _)| zone.holds(self.mouse.0, self.mouse.1)).map(|(_, action)| action)
+        self.zones
+            .iter()
+            .rev()
+            .find(|(zone, _)| zone.holds(self.mouse.0, self.mouse.1))
+            .map(|(_, action)| action)
     }
 
     pub fn click(&mut self, x: i32, y: i32) {
@@ -2379,7 +2839,11 @@ impl App {
 
     fn bar_places(&self) -> page::BarPlaces {
         let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
-        page::bar_places(area, self.mini, self.player.as_ref().is_some_and(|p| p.intro_end().is_some()))
+        page::bar_places(
+            area,
+            self.mini,
+            self.player.as_ref().is_some_and(|p| p.intro_end().is_some()),
+        )
     }
 
     /// is the mouse on one of the player's controls?
@@ -2388,8 +2852,12 @@ impl App {
             return true;
         }
         let p = self.bar_places();
-        let all = [p.play, p.back, p.forward, p.intro, p.line, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full, p.close];
-        all.iter().any(|place| place.w > 0.0 && place.holds(self.bar_mouse.0, self.bar_mouse.1))
+        let all = [
+            p.play, p.back, p.forward, p.intro, p.line, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full,
+            p.close,
+        ];
+        all.iter()
+            .any(|place| place.w > 0.0 && place.holds(self.bar_mouse.0, self.bar_mouse.1))
     }
 
     fn drag_volume(&mut self, x: f32) {
@@ -2459,7 +2927,9 @@ impl App {
 
     /// letters go into the address of the nas
     pub fn types_address(&self) -> bool {
-        self.view == View::Nas && self.nas_state.known.is_none() && !matches!(self.nas_state.step, nas::Step::Code(..) | nas::Step::Searching)
+        self.view == View::Nas
+            && self.nas_state.known.is_none()
+            && !matches!(self.nas_state.step, nas::Step::Code(..) | nas::Step::Searching)
     }
 
     pub fn typed(&mut self, letter: char) {
@@ -2542,7 +3012,11 @@ impl App {
         let now = self.glows.get(&key).copied().unwrap_or(0.0);
         let next = now + (goal - now) * (1.0 - (-self.frame * 14.0).exp());
         if (goal - next).abs() < 0.01 {
-            if over { self.glows.insert(key, 1.0) } else { self.glows.remove(&key) };
+            if over {
+                self.glows.insert(key, 1.0)
+            } else {
+                self.glows.remove(&key)
+            };
             return goal;
         }
         self.glows.insert(key, next);
@@ -2552,7 +3026,9 @@ impl App {
 
     /// brings everything up to date; true while something still moves
     pub fn tick(&mut self) -> bool {
-        self.saver.playing.store(self.player.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.saver
+            .playing
+            .store(self.player.is_some(), std::sync::atomic::Ordering::Relaxed);
         if !self.is_film()
             && let Some(library) = self.next_library.take()
         {
@@ -2565,7 +3041,11 @@ impl App {
         self.scroll_to = self.scroll_to.clamp(0.0, self.deepest.max(0.0));
         let rest = self.scroll_to - self.scroll;
         if rest != 0.0 {
-            self.scroll = if rest.abs() < 0.5 { self.scroll_to } else { self.scroll + rest * (1.0 - (-step * 16.0).exp()) };
+            self.scroll = if rest.abs() < 0.5 {
+                self.scroll_to
+            } else {
+                self.scroll + rest * (1.0 - (-step * 16.0).exp())
+            };
             self.dirty = true;
         }
         if let Some(slide) = &self.slide {
@@ -2629,7 +3109,11 @@ impl App {
 
     #[cfg(debug_assertions)]
     pub fn save_frame(&mut self) {
-        for (canvas, name) in [(&mut self.canvas, "page.raw"), (&mut self.bar_canvas, "bar.raw"), (&mut self.frame_canvas, "still.raw")] {
+        for (canvas, name) in [
+            (&mut self.canvas, "page.raw"),
+            (&mut self.bar_canvas, "bar.raw"),
+            (&mut self.frame_canvas, "still.raw"),
+        ] {
             canvas.as_mut().expect("only taken while drawing").save_to = Some(self.settings.folder.join(name));
         }
         self.dirty = true;
@@ -2679,15 +3163,35 @@ fn open_page(address: &str) {
         return;
     }
     use windows::Win32::UI::Shell::ShellExecuteW;
-    unsafe { ShellExecuteW(None, windows::core::w!("open"), &windows::core::HSTRING::from(address), None, None, SW_SHOWNORMAL) };
+    unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &windows::core::HSTRING::from(address),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 fn set_up() {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let program = std::env::current_exe().unwrap_or_default().with_file_name("MediaStackSetup.exe");
+    let program = std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name("MediaStackSetup.exe");
     let program = windows::core::HSTRING::from(program.as_path());
-    let started = unsafe { ShellExecuteW(None, windows::core::PCWSTR::null(), &program, windows::core::w!("--for-atlas"), None, SW_SHOWNORMAL) };
+    let started = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::PCWSTR::null(),
+            &program,
+            windows::core::w!("--for-atlas"),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
     if started.0 as usize <= 32 {
         crate::log::write("the setup for the download programs did not open");
     }

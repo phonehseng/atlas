@@ -12,9 +12,9 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let folder = std::env::var_os("MARQUEE_HOME").map(PathBuf::from).unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Marquee")
-        });
+        let folder = std::env::var_os("MARQUEE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Marquee"));
         let _ = std::fs::create_dir_all(&folder);
         let values = read(&folder.join("settings.json"));
         Self { folder, values }
@@ -26,7 +26,11 @@ impl Settings {
     }
 
     pub fn text(&self, key: &str) -> String {
-        self.values.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+        self.values
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     }
 
     pub fn flag(&self, key: &str, default: bool) -> bool {
@@ -38,26 +42,43 @@ impl Settings {
     }
 
     pub fn list(&self, key: &str) -> Vec<Value> {
-        self.values.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+        self.values
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn map(&self, key: &str) -> Map<String, Value> {
-        self.values.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
+        self.values
+            .get(key)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// where the person said the films and shows are
     pub fn folders(&self) -> Vec<PathBuf> {
-        self.list("library_folders").iter().filter_map(Value::as_str).map(PathBuf::from).collect()
+        self.list("library_folders")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .collect()
     }
 
     pub fn secret(&self, key: &str) -> String {
-        decode_base64(&self.text(key)).and_then(|sealed| unprotect(&sealed)).unwrap_or_default()
+        decode_base64(&self.text(key))
+            .and_then(|sealed| unprotect(&sealed))
+            .unwrap_or_default()
     }
 
     /// empty: forgets it
     pub fn set_secret(&mut self, key: &str, secret: &str) {
         let sealed = if secret.is_empty() { None } else { protect(secret) };
-        self.set(key, sealed.map(|sealed| encode_base64(&sealed)).unwrap_or_default().into());
+        self.set(
+            key,
+            sealed.map(|sealed| encode_base64(&sealed)).unwrap_or_default().into(),
+        );
     }
 
     /// back to how it is for somebody who never chose anything
@@ -120,14 +141,20 @@ fn encode_base64(bytes: &[u8]) -> String {
     bytes
         .chunks(3)
         .flat_map(|three| {
-            let bits = three.iter().enumerate().fold(0, |bits, (n, byte)| bits | (*byte as u32) << (16 - 8 * n));
+            let bits = three
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (n, byte)| bits | (*byte as u32) << (16 - 8 * n));
             (0..4).map(move |place| if place <= three.len() { sign(bits, place) } else { '=' })
         })
         .collect()
 }
 
 fn protect(secret: &str) -> Option<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB { cbData: secret.len() as u32, pbData: secret.as_ptr() as *mut u8 };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: secret.len() as u32,
+        pbData: secret.as_ptr() as *mut u8,
+    };
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptProtectData(&input, None, None, None, None, 0, &mut output).ok()?;
@@ -138,7 +165,10 @@ fn protect(secret: &str) -> Option<Vec<u8>> {
 }
 
 fn unprotect(sealed: &[u8]) -> Option<String> {
-    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: sealed.len() as u32,
+        pbData: sealed.as_ptr() as *mut u8,
+    };
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptUnprotectData(&input, None, None, None, None, 0, &mut output).ok()?;
@@ -155,7 +185,10 @@ mod tests {
         assert_eq!(super::decode_base64("QXRsYXM=").unwrap(), b"Atlas");
         assert_eq!(super::decode_base64("not base64!"), None);
         for text in ["A", "At", "Atl", "Atlas"] {
-            assert_eq!(super::decode_base64(&super::encode_base64(text.as_bytes())).unwrap(), text.as_bytes());
+            assert_eq!(
+                super::decode_base64(&super::encode_base64(text.as_bytes())).unwrap(),
+                text.as_bytes()
+            );
         }
         assert_eq!(super::encode_base64(b"Atlas"), "QXRsYXM=");
     }
