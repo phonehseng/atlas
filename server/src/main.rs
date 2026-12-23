@@ -19,6 +19,8 @@ mod credits;
 mod discover;
 #[path = "../../native/src/get.rs"]
 mod get;
+#[path = "../../native/src/gone.rs"]
+mod gone;
 #[path = "../../native/src/library.rs"]
 mod library;
 #[path = "../../native/src/lookup.rs"]
@@ -52,7 +54,7 @@ fn main() {
     }
     let post = app::Post::default();
     let asks = asks::Asks::open(home.join("asks.json"));
-    let orders = get::start(home, true, post.clone());
+    let orders = get::start(home.clone(), true, post.clone());
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
-    web::serve(&format!("0.0.0.0:{port}"), post, orders, asks);
+    web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, home.join("tidy"));
 }

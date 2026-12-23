@@ -23,7 +23,7 @@ impl Helpers {
     /// each made a key for itself, which is in its settings
     pub fn find(_home: &Path, _use_vpn: bool) -> Self {
         let folder = PathBuf::from(crate::setting("ATLAS_PROGRAMS", "/programs"));
-        let servers = PROGRAMS
+        let mut servers: HashMap<_, _> = PROGRAMS
             .iter()
             .filter_map(|(name, port)| {
                 let text = std::fs::read_to_string(folder.join(name).join("config.xml")).ok()?;
@@ -32,11 +32,13 @@ impl Helpers {
                 Some((*name, Server { address, key, ..Server::default() }))
             })
             .collect();
+        // it shares the vpn's network, and trusts the programs beside it without a key
+        servers.insert("qbittorrent", Server::public(&crate::setting("ATLAS_QBITTORRENT", "http://vpn:8085")));
         Self { servers, vpn: None }
     }
 
     pub fn complete(&self) -> bool {
-        self.servers.len() == PROGRAMS.len()
+        PROGRAMS.iter().all(|(name, _)| self.servers.contains_key(name))
     }
 
     pub fn server(&self, id: &str) -> Option<&Server> {

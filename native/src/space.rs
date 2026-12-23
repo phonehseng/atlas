@@ -571,6 +571,57 @@ fn recycle_room(folder: &Path) -> u64 {
     }
 }
 
+/// finished after this was turned on, not begun anew, and left alone for a day in case somebody wants to see it again
+pub fn is_done(seen: crate::library::Watched, since: f64, now: f64) -> bool {
+    seen.played && seen.position == 0.0 && seen.last_played > since && now - seen.last_played > REST
+}
+
+/// how large a file is, and whether it fits in the recycle bin
+pub fn weigh(file: &Path) -> (u64, bool) {
+    let size = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+    (size, file.parent().is_some_and(|folder| recycle_room(folder) > size))
+}
+
+/// deletes a video with its subtitles, then its folder when nothing else is in it
+pub fn delete(file: &Path) -> Result<(), String> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut tries = 0;
+    while let Err(why) = put_away(file) {
+        // the preview of it may only just have stopped
+        tries += 1;
+        if tries == 6 {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let Some((folder, name)) = file.parent().zip(file.file_stem().map(|name| name.to_string_lossy().into_owned())) else { return Ok(()) };
+    for beside in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        if belongs(&beside, &name) {
+            let _ = put_away(&beside);
+        }
+    }
+    // only ever works for an empty one: a season's folder, then its show's
+    for folder in [Some(folder), Some(crate::scan::title_folder(file))].into_iter().flatten() {
+        if std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none()) && folder.parent().is_some_and(|above| above.parent().is_some()) {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+    Ok(())
+}
+
+/// "up.en.srt" goes with "up.mkv"
+fn belongs(file: &Path, video: &str) -> bool {
+    const KINDS: [&str; 8] = ["srt", "ass", "ssa", "sub", "idx", "vtt", "sup", "nfo"];
+    let kind = file.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    KINDS.contains(&kind.as_str()) && name.strip_prefix(video).is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn put_away(file: &Path) -> Result<(), String> {
+    if weigh(file).1 { recycle(file).map_err(|why| why.message()) } else { std::fs::remove_file(file).map_err(|why| why.to_string()) }?;
+    if file.exists() { Err("it is still there".into()) } else { Ok(()) }
+}
+
 fn recycle(path: &Path) -> windows::core::Result<()> {
     unsafe {
         let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -601,6 +652,35 @@ mod tests {
     fn reads_how_alike_two_pieces_are() {
         assert_eq!(alike("[Parsed_ssim_2 @ 0] SSIM Y:0.98 (18) U:0.99 (21) V:0.99 (22) All:0.985123 (18.27)\n"), Some(0.985123));
         assert_eq!(alike("nothing"), None);
+    }
+
+    #[test]
+    fn only_deletes_what_was_finished_a_day_ago() {
+        let seen = crate::library::Watched { played: true, position: 0.0, last_played: 1_000_000.0, play_count: 1 };
+        let done = |seen, since| is_done(seen, since, 1_000_000.0 + REST + 1.0);
+        assert!(done(seen, 999_999.0) && !is_done(seen, 999_999.0, 1_000_000.0 + REST / 2.0));
+        // watched before it was turned on, never finished, or begun again
+        assert!(!done(seen, 1_000_001.0));
+        assert!(!done(crate::library::Watched { played: false, ..seen }, 999_999.0) && !done(crate::library::Watched { position: 60.0, ..seen }, 999_999.0));
+    }
+
+    #[test]
+    fn only_its_own_subtitles_go_with_a_film() {
+        let with = |name: &str| belongs(&Path::new(r"D:\a").join(name), "Up");
+        assert!(with("Up.srt") && with("Up.en.forced.ass") && !with("Up 2.srt") && !with("Up.mkv") && !with("Other.srt"));
+    }
+
+    #[test]
+    fn deletes_a_film_and_leaves_its_neighbours() {
+        let base = std::env::temp_dir().join(format!("atlas delete {}", std::process::id()));
+        let (gone, stays) = (base.join("Up (2009)"), base.join("Down (2010)"));
+        std::fs::create_dir_all(&gone).and_then(|()| std::fs::create_dir_all(&stays)).unwrap();
+        for file in [gone.join("Up.mkv"), gone.join("Up.en.srt"), stays.join("Down.mkv")] {
+            std::fs::write(file, "test").unwrap();
+        }
+        delete(&gone.join("Up.mkv")).unwrap();
+        assert!(!gone.exists() && stays.join("Down.mkv").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

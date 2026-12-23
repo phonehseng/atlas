@@ -4,6 +4,7 @@ use crate::asks::Asks;
 use crate::discover;
 use crate::follow;
 use crate::get::{self, Order, Stage, Wanted};
+use crate::gone::{self, Gone};
 use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::library::{Item, Kind};
@@ -37,11 +38,13 @@ struct Desk {
     post: Post,
     orders: Mutex<Sender<Order>>,
     asks: Asks,
+    /// since when watched films are deleted. not there: they aren't
+    tidy: std::path::PathBuf,
     /// where a browser finds jellyfin: a port on the same machine, or a whole address
     jellyfin: String,
 }
 
-pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks) {
+pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy: std::path::PathBuf) {
     let server = match tiny_http::Server::http(address) {
         Ok(server) => Arc::new(server),
         Err(why) => {
@@ -50,7 +53,7 @@ pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks) {
         }
     };
     let people = People::new(crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"), &crate::setting("ATLAS_DECIDES", ""));
-    let desk = Arc::new(Desk { people, post, orders: Mutex::new(orders), asks, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096") });
+    let desk = Arc::new(Desk { people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096") });
     let hands: Vec<_> = (0..HANDS)
         .map(|_| {
             let (server, desk) = (server.clone(), desk.clone());
@@ -136,7 +139,8 @@ impl Desk {
             },
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, word("tvdb").parse().unwrap_or(0))),
-            (Method::Post, "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
+            (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),
+            (Method::Post, "/api/tidy" | "/api/delete" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
                 let mut text = String::new();
                 let read = request.as_reader().take(LONGEST).read_to_string(&mut text);
                 let Some(wish) = read.ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()) else { return (400, Value::Null) };
@@ -148,6 +152,14 @@ impl Desk {
                 }
                 if path != "/api/get" && !person.decides {
                     return (403, Value::Null);
+                }
+                if path == "/api/tidy" {
+                    // what was watched before this moment stays
+                    let done = if wish["on"] == true { std::fs::write(&self.tidy, crate::library::now().to_string()) } else { std::fs::remove_file(&self.tidy) };
+                    return if done.is_ok() || !self.tidy.exists() { (200, Value::Bool(true)) } else { (500, Value::Null) };
+                }
+                if path == "/api/delete" {
+                    return delete(&wish, person);
                 }
                 if path == "/api/follow" {
                     let (show, on) = (wish["tvdb"].as_i64().unwrap_or(0), wish["on"] == true);
@@ -208,6 +220,31 @@ impl Desk {
             words += &format!("  {} would like {} ({})\n", one["who"].as_str().unwrap_or_default(), one["name"].as_str().unwrap_or_default(), one["year"]);
         }
         words
+    }
+}
+
+/// true: radarr or sonarr has it, and deleted it unless this was only a question. false: they don't know it
+fn delete(wish: &Value, person: &Person) -> (u16, Value) {
+    let film = wish["type"] == "Movie";
+    let part = wish["season"].as_i64().zip(wish["episode"].as_i64());
+    if !film && part.is_none() && wish["type"] != "Series" {
+        return (400, Value::Null);
+    }
+    let gone = Gone { film, imdb: wish["imdb"].as_str().unwrap_or_default().into(), number: wish["number"].as_i64().unwrap_or(0), part, ..Gone::default() };
+    let helpers = Helpers::find(std::path::Path::new(""), true);
+    let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else { return (200, Value::Bool(false)) };
+    let answer = if wish["ask"] == true {
+        gone::known(server, &gone).map(|title| title.is_some())
+    } else {
+        crate::log::write(&format!("{} deletes {}", person.name, wish["name"].as_str().unwrap_or("something").chars().take(120).collect::<String>().replace(char::is_control, " ")));
+        gone::remove(server, helpers.server("qbittorrent"), &gone, true)
+    };
+    match answer {
+        Ok(known) => (200, Value::Bool(known)),
+        Err(why) => {
+            crate::log::write(&format!("could not delete: {why}"));
+            (502, Value::Null)
+        }
     }
 }
 

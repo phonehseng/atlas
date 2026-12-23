@@ -55,6 +55,7 @@ const GET: &str = "\u{e896}";
 const ADD: &str = "\u{e710}";
 const FOLDER: &str = "\u{e8b7}";
 const DONE: &str = "\u{e73e}";
+const BIN: &str = "\u{e74d}";
 const MINI: &str = "\u{ee49}";
 const LARGER: &str = "\u{ee47}";
 const CLOSE: &str = "\u{e711}";
@@ -343,7 +344,7 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
         ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
         ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
-        ("Save space", "Makes what you have watched smaller.", View::Space),
+        ("Save space", "Makes what you have watched smaller, or deletes it.", View::Space),
     ]
     .into_iter()
     .enumerate()
@@ -461,7 +462,7 @@ fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
 fn space(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let (left, usable) = column(area.0);
     let on = app.settings.flag("save_space", false);
-    let mut y = TOP + 8.0;
+    let mut y = TOP + 8.0 - app.scroll;
     canvas.text("Save space", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
     y += 42.0;
     let wide = usable.min(640.0);
@@ -493,12 +494,30 @@ fn space(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         y += 22.0;
     }
     if state.done > 0 {
-        let gigabytes = state.saved as f64 / (1u64 << 30) as f64;
-        let much = if gigabytes >= 10.0 { format!("{gigabytes:.0} GB") } else if gigabytes >= 0.1 { format!("{gigabytes:.1} GB") } else { format!("{} MB", state.saved >> 20) };
+        let much = amount(state.saved);
         let videos = if state.done == 1 { "1 video".to_string() } else { format!("{} videos", state.done) };
         canvas.text(&format!("{much} saved so far, from {videos}"), Rect::new(left, y, usable, 22.0), font(15), SOFT);
+        y += 32.0;
     }
-    0.0
+    y += 12.0;
+    canvas.text("Delete after watching", Rect::new(left, y, usable, 28.0), font(20).bold(), TEXT);
+    y += 34.0;
+    let words = "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on \
+                 stays. Deleted videos go to the Recycle Bin, except ones too large for it, which are gone for good.";
+    canvas.text(words, Rect::new(left, y, wide, 200.0), font(15).wrap(), 0xdcdce2);
+    y += canvas.measure(words, font(15).wrap(), wide).1 + 18.0;
+    if app.settings.flag("delete_watched", false) {
+        quiet_button(app, canvas, left - 16.0, y, "Turn off", Do::DeleteWatched(false));
+    } else {
+        button(app, canvas, left, y, DONE, "Turn on", Do::DeleteWatched(true));
+    }
+    y + 60.0 + app.scroll + EDGE
+}
+
+/// "82 GB", with less detail the larger it is
+fn amount(bytes: u64) -> String {
+    let gigabytes = bytes as f64 / (1u64 << 30) as f64;
+    if gigabytes >= 10.0 { format!("{gigabytes:.0} GB") } else if gigabytes >= 0.1 { format!("{gigabytes:.1} GB") } else { format!("{} MB", bytes >> 20) }
 }
 
 /// the sites downloads come from: a tick for the ones that are on, a click to change that
@@ -719,13 +738,24 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         y += 60.0;
     } else if item.missing {
         y = get(app, canvas, (left, y, video.w), title);
+    } else if let Some((bytes, bin)) = app.sure.as_ref().filter(|sure| sure.title == title).map(|sure| (sure.bytes, sure.bin)) {
+        let words = if bin { format!("Move {} to the Recycle Bin?", item.name) } else { format!("Delete {} for good? It doesn't fit in the Recycle Bin.", item.name) };
+        let all = if item.kind == Kind::Series { "This is every episode you have of it. " } else { "" };
+        let more = format!("{all}It takes {}. Atlas won't download it again unless you ask for it.", amount(bytes));
+        canvas.text(&words, Rect::new(left, y, video.w, 22.0), font(15).bold(), TEXT);
+        canvas.text(&more, Rect::new(left, y + 24.0, video.w, 20.0), font(14), SOFT);
+        let width = button(app, canvas, left, y + 56.0, BIN, "Delete", Do::ReallyDelete);
+        quiet_button(app, canvas, left + width + 8.0, y + 56.0, "Keep it", Do::Keep);
+        y += 116.0;
     } else if !film {
         let at = app.library.watched(current).position;
         let text = if at > 0.0 { format!("Resume from {}", clock(at)) } else { "Play".to_string() };
-        let width = button(app, canvas, left, y, PLAY, &text, Do::Play(current, false));
+        let mut x = left + button(app, canvas, left, y, PLAY, &text, Do::Play(current, false)) + 8.0;
         if at > 0.0 {
-            quiet_button(app, canvas, left + width + 8.0, y, "Start over", Do::Play(current, true));
+            quiet_button(app, canvas, x, y, "Start over", Do::Play(current, true));
+            x += canvas.measure("Start over", font(15).bold(), 300.0).0 + 32.0;
         }
+        quiet_button(app, canvas, x, y, "Delete", Do::Delete(title));
         y += 60.0;
     }
     // what the show is about, then what this episode is about

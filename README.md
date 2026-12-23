@@ -59,6 +59,10 @@ git clone https://github.com/phonehseng/atlas && cd atlas/nas
 Then open `http://the-nas:8700`. `docker exec atlas /atlas-server status` says in a terminal what is going on. TVs use
 the Jellyfin app. The download programs only answer on the NAS itself, and qBittorrent has no network but the VPN's.
 
+Everybody signs in with their Jellyfin account. Its administrators get things right away and approve what others ask for;
+`DECIDES=name` in `.env` lets more people do that. A show can be got whole, by season or by episode, and "Follow new
+episodes" fetches the ones still to come. What is deleted in Atlas stays in `.atlas-bin` beside the library for 14 days.
+
 ### VPN
 
 Open **Settings**, then **VPN**, and choose yours. NordVPN only needs the service credentials from your Nord Account. For

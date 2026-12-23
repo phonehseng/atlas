@@ -178,7 +178,13 @@ impl Worker {
         let mut complete = true;
         if self.has_server() {
             match jellyfin::pull(&self.db, &self.server, &self.user) {
-                Ok(true) => self.reload(),
+                Ok(true) => {
+                    // the server notices a minute later than atlas what was added or deleted, and the folders are right
+                    if let Err(error) = self.scan(folders) {
+                        failed("the folders weren't read again", error.to_string());
+                    }
+                    self.reload();
+                }
                 Ok(false) => {}
                 Err(_) => complete = false, // usually just not running, which is fine
             }

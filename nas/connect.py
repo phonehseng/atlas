@@ -80,6 +80,9 @@ def library(program, folder):
     media = program.call("config/mediamanagement")
     # linking keeps one copy on the disk while the download is still being shared
     media["copyUsingHardlinks"] = True
+    # what is deleted can be brought back for two weeks. beside the library's folders, so it isn't shown as a film
+    if not media["recycleBin"]:
+        media |= {"recycleBin": f"{MEDIA}/.atlas-bin", "recycleBinCleanupDays": 14}
     program.call(f"config/mediamanagement/{media['id']}", media, "PUT")
     names = program.call("config/naming")
     program.call(f"config/naming/{names['id']}", names | NAMES[program.name], "PUT")

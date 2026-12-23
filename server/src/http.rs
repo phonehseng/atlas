@@ -36,6 +36,16 @@ impl Server {
     }
 
     pub fn call(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
+        self.send(method, path, json.map(|json| ("application/json", json)))
+    }
+
+    /// the way qbittorrent wants its questions
+    pub fn form(&self, path: &str, fields: &str) -> Result<Vec<u8>, String> {
+        self.send("POST", path, Some(("application/x-www-form-urlencoded", fields)))
+    }
+
+    /// body: what kind it is, and the body itself
+    fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
         let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.address.trim_end_matches('/')));
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("MediaBrowser Token=\"{}\"", self.token));
@@ -43,12 +53,12 @@ impl Server {
         if !self.key.is_empty() {
             request = request.header("X-Api-Key", &self.key);
         }
-        if json.is_some() {
-            request = request.header("Content-Type", "application/json");
+        if let Some((kind, _)) = body {
+            request = request.header("Content-Type", kind);
         }
         let failed = |why: ureq::Error| why.to_string();
-        let answer = match json {
-            Some(json) => AGENT.run(request.body(json.to_string()).map_err(|why| why.to_string())?),
+        let answer = match body {
+            Some((_, body)) => AGENT.run(request.body(body.to_string()).map_err(|why| why.to_string())?),
             None => AGENT.run(request.body(()).map_err(|why| why.to_string())?),
         };
         let mut answer = answer.map_err(failed)?;

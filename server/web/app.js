@@ -174,6 +174,74 @@ function follow(item) {
   return button;
 }
 
+/** what the download programs need to know to find something again */
+async function about(item) {
+  const show = item.Type === "Episode" ? await jelly(`/Items/${item.SeriesId}?userId=${user()}`) : item;
+  const ids = show.ProviderIds || {};
+  return { name: item.Type === "Episode" ? `${item.SeriesName} S${item.ParentIndexNumber} E${item.IndexNumber}` : item.Name, type: item.Type, imdb: ids.Imdb || "",
+    number: Number(item.Type === "Movie" ? ids.Tmdb : ids.Tvdb) || 0, ...(item.Type === "Episode" && { season: item.ParentIndexNumber, episode: item.IndexNumber }) };
+}
+
+/** a button that asks before it deletes, only for who decides */
+function remove(item) {
+  const box = el("span", { class: "buttons", hidden: true });
+  const say = (text) => box.replaceChildren(el("span", { class: "soft" }, text));
+  const start = () => box.replaceChildren(el("button", { onclick: ask }, "Delete"));
+  const ask = async () => {
+    say("One moment…");
+    try {
+      const what = await about(item);
+      const known = await atlas("delete", { ...what, ask: true });
+      const all = item.Type === "Series" ? " and every episode of it" : "";
+      box.replaceChildren(el("b", {}, known ? `Delete ${item.Name}${all}?` : `Delete ${item.Name}${all} for good? This can't be undone.`),
+        el("button", { class: "main", onclick: async () => {
+          say("Deleting…");
+          try {
+            // one the download programs never had is deleted by jellyfin itself
+            if (!(await atlas("delete", what))) await jelly(`/Items/${item.Id}`, undefined, "DELETE");
+            here = null;
+            say("Deleted. It leaves the list in a minute.");
+          } catch { say("That didn't work. It is still here."); }
+        } }, "Delete"), el("button", { onclick: start }, "Keep it"));
+    } catch { say("That didn't work. Try again in a moment."); }
+  };
+  start();
+  atlas("getting").then(({ decides }) => { box.hidden = !decides; }).catch(() => {});
+  return box;
+}
+
+/** deletes what was finished more than a day ago, when that is wanted. runs once each time the page is opened */
+let tidied = false;
+async function tidy() {
+  if (tidied) return;
+  tidied = true;
+  const { since } = await atlas("tidy");
+  if (!since) return;
+  const seen = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Episode&filters=IsPlayed&sortBy=DatePlayed&sortOrder=Descending&limit=100&fields=ProviderIds`);
+  for (const item of seen) {
+    const at = new Date(item.UserData?.LastPlayedDate || 0).getTime();
+    if (at / 1000 < since || Date.now() - at < 86400000 || item.UserData?.PlaybackPositionTicks > 0) continue;
+    await atlas("delete", await about(item)); // one the programs don't know has no bin to come back from, so it stays
+  }
+}
+
+async function settings(number) {
+  let { since } = await atlas("tidy");
+  const button = el("button", { onclick: async () => {
+    button.disabled = true;
+    try { await atlas("tidy", { on: !since }); since = !since; } catch { words.textContent = "That didn't work. Try again in a moment."; }
+    button.disabled = false;
+    paint();
+  } });
+  const words = el("p", { class: "soft" });
+  const paint = () => { button.textContent = since ? "Turn off" : "Turn on"; button.className = since ? "" : "main"; };
+  paint();
+  show(number, el("div", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
+    el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
+    el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
+    el("div", { class: "buttons" }, button), words));
+}
+
 async function home(number) {
   const coming = atlas("coming").catch(() => []);
   const [carry, next, latest, have] = await Promise.all([
@@ -246,7 +314,7 @@ async function title(number, id) {
   show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
     el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
       el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow(item),
-        item.Type === "Series" && item.ProviderIds?.Imdb && el("a", { class: "button", href: `#/get/series/${item.ProviderIds.Imdb}` }, "Get more episodes")),
+        item.Type === "Series" && item.ProviderIds?.Imdb && el("a", { class: "button", href: `#/get/series/${item.ProviderIds.Imdb}` }, "Get more episodes"), remove(item)),
       el("p", {}, item.Overview || ""))), under, rows);
 }
 
@@ -368,6 +436,10 @@ async function go() {
   if (!kept.get("token")) return door();
   top_.hidden = false;
   const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
+  atlas("getting").then(({ decides }) => {
+    document.querySelector("#more").hidden = !decides;
+    if (decides) return tidy();
+  }).catch(() => {});
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);
   if (where !== "search") search.value = "";
   if (where !== "search") scrollTo(0, 0);
@@ -378,6 +450,7 @@ async function go() {
     else if (where === "title") await title(number, one);
     else if (where === "get") await wanted(number, one, two);
     else if (where === "watch") await openPlayer(one);
+    else if (where === "settings") await settings(number);
     else await home(number);
   } catch (why) {
     console.error(why);

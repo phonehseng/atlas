@@ -9,6 +9,7 @@ mod fill;
 mod frames;
 mod get;
 mod gfx;
+mod gone;
 mod helpers;
 mod http;
 mod jellyfin;

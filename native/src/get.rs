@@ -2,6 +2,7 @@
 //! and closes the programs again once nothing is left to do
 use crate::app::{Note, Post};
 use crate::discover;
+use crate::gone::{self, Gone};
 use crate::helpers::{Helpers, Trouble};
 use crate::http::Server;
 use crate::library::{Item, Kind, now};
@@ -49,6 +50,9 @@ pub enum Order {
     Get(Item, bool, i64),
     /// only these parts of a show, and the lines the picture should have
     Pick(Item, Vec<Part>, i64),
+    /// deleted here, so the programs shouldn't fetch it again
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Gone(Gone),
     /// changed their mind
     Cancel(String),
     /// this person downloads without a vpn
@@ -175,6 +179,8 @@ struct Getter {
     use_vpn: bool,
     helpers: Option<Helpers>,
     wanted: Vec<Wanted>,
+    /// deleted while the programs were closed, so they hear of it when they run
+    gone: Vec<Gone>,
     post: Post,
     last_busy: Instant,
     /// nothing was downloaded, so there is nothing left to tidy up and the programs can close at once
@@ -187,7 +193,9 @@ impl Getter {
         let file = home.join("wanted.json");
         let kept: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
-        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, post, last_busy: Instant::now(), in_vain: false, closing: false }
+        let gone: Value = std::fs::read(home.join("gone.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let gone = gone.as_array().into_iter().flatten().map(Gone::from_file).collect();
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), in_vain: false, closing: false }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
@@ -273,6 +281,10 @@ impl Getter {
                 self.wanted.push(Wanted { item, stage: Stage::Starting, all: false, parts, size, number, since: now(), moved: now(), tries: 0, again: true });
                 self.tell();
                 self.switch_on();
+            }
+            Order::Gone(gone) => {
+                self.gone.push(gone);
+                self.tell_gone();
             }
             Order::Cancel(id) => {
                 if let Some(at) = self.wanted.iter().position(|one| one.item.id == id) {
@@ -382,7 +394,27 @@ impl Getter {
         {
             crate::log::write(&format!("sources: {why}"));
         }
+        self.tell_gone();
         self.last_busy = Instant::now();
+    }
+
+    /// what can't be told now, because the programs are closed, is kept for the next time
+    fn tell_gone(&mut self) {
+        if self.gone.is_empty() {
+            return;
+        }
+        let torrents = self.helpers().server("qbittorrent").cloned();
+        let mut left = Vec::new();
+        for gone in std::mem::take(&mut self.gone) {
+            let Some(server) = self.server(gone.film) else { continue }; // nothing here downloads, so nothing comes back
+            if let Err(why) = gone::remove(&server, torrents.as_ref(), &gone, false) {
+                crate::log::write(&format!("a deleted title isn't known to be gone yet: {why}"));
+                left.push(gone);
+            }
+        }
+        self.gone = left;
+        let list: Vec<Value> = self.gone.iter().map(Gone::to_file).collect();
+        let _ = std::fs::write(self.home.join("gone.json"), Value::from(list).to_string());
     }
 
     /// a vpn that dropped is connected again, or waited for, before anything goes on
@@ -492,7 +524,7 @@ fn owner(film: bool) -> &'static str {
     if film { "movieId" } else { "seriesId" }
 }
 
-fn read(server: &Server, path: &str) -> Result<Value, String> {
+pub fn read(server: &Server, path: &str) -> Result<Value, String> {
     serde_json::from_slice(&server.get(path)?).map_err(|e| e.to_string())
 }
 
@@ -578,7 +610,7 @@ fn picked(server: &Server, number: i64, parts: &[Part]) -> Result<Vec<Value>, St
     Ok(episodes.as_array().into_iter().flatten().filter(|episode| holds(parts, episode)).cloned().collect())
 }
 
-fn holds(parts: &[Part], episode: &Value) -> bool {
+pub fn holds(parts: &[Part], episode: &Value) -> bool {
     let place = |key: &str| episode[key].as_i64().unwrap_or(-1);
     parts.iter().any(|(season, number)| *season == place("seasonNumber") && (*number == 0 || *number == place("episodeNumber")))
 }

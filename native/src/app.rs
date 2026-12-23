@@ -5,6 +5,7 @@ use crate::discover::{Ask, Guide};
 use crate::fill::Keeper;
 use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Stage, Wanted};
+use crate::gone::Gone;
 use crate::gfx::{Canvas, Factories, Rect};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::menu::{Entry, Pick};
@@ -21,6 +22,7 @@ use crate::vpn;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -117,6 +119,11 @@ pub enum Do {
     /// the lines the picture of the next download should have, 0 for the usual
     Size(i64),
     SaveSpace(bool),
+    /// asks first
+    Delete(usize),
+    ReallyDelete,
+    Keep,
+    DeleteWatched(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
     /// one of the vpns there are, to begin with
@@ -146,6 +153,8 @@ pub enum Note {
     Guide(Box<Guide>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
+    /// files were deleted, or this one somebody chose couldn't be
+    Deleted(Option<PathBuf>),
     Closed,
     Space(space::State),
     Autostart(autostart::State),
@@ -264,6 +273,8 @@ pub struct App {
     /// the film or episode a watch page is about
     pub current: usize,
     pub season: i64,
+    /// the title somebody may want to delete, once they said so
+    pub sure: Option<Sure>,
     /// every episode there is of the show that was opened last
     guide: Option<Box<Guide>>,
     pub query: String,
@@ -305,6 +316,17 @@ pub struct App {
     last_mouse: (i32, i32),
     last_tick: Instant,
 }
+
+/// what goes when somebody says yes
+pub struct Sure {
+    pub title: usize,
+    pub bytes: u64,
+    /// every file fits in the recycle bin
+    pub bin: bool,
+}
+
+/// a file, and what to tell the download programs once it is gone
+type Going = (PathBuf, Gone);
 
 impl App {
     #[allow(clippy::too_many_arguments)]
@@ -357,6 +379,7 @@ impl App {
             back: Vec::new(),
             current: 0,
             season: 1,
+            sure: None,
             guide: None,
             query: String::new(),
             notice: String::new(),
@@ -443,6 +466,28 @@ impl App {
                     let _ = self.orders.send(Order::Cancel(id));
                 }
             }
+            Do::Delete(title) => {
+                let sizes: Vec<(u64, bool)> = self.files(title).iter().map(|file| space::weigh(file)).collect();
+                self.sure = Some(Sure { title, bytes: sizes.iter().map(|one| one.0).sum(), bin: sizes.iter().all(|one| one.1) });
+            }
+            Do::Keep => self.sure = None,
+            Do::ReallyDelete => {
+                let Some(sure) = self.sure.take() else { return };
+                let film = self.library.items[sure.title].kind == Kind::Movie;
+                let going = self.files(sure.title).into_iter().map(|file| {
+                    let gone = Gone { film, path: file.display().to_string(), ..Gone::default() };
+                    (file, gone)
+                });
+                let going = going.collect();
+                self.stop();
+                self.delete(going, true);
+                self.go(View::Home);
+            }
+            Do::DeleteWatched(on) => {
+                self.settings.set("delete_watched", on.into());
+                // what was watched before this was turned on stays
+                self.settings.set("delete_watched_since", crate::library::now().into());
+            }
             Do::OnlyWhenNeeded(on) => {
                 self.asking = true;
                 let _ = self.orders.send(Order::OnlyWhenNeeded(Some(on)));
@@ -513,6 +558,67 @@ impl App {
             seen.played.then(|| Candidate { path: item.path.clone().into(), name, last_played: seen.last_played })
         });
         self.saver.set(on.then(|| watched.collect()));
+    }
+
+    /// the videos of a film or a whole show
+    fn files(&self, title: usize) -> Vec<PathBuf> {
+        let item = &self.library.items[title];
+        let paths = if item.kind == Kind::Series { self.library.episodes(title).iter().map(|one| &self.library.items[*one].path).collect() } else { vec![&item.path] };
+        paths.into_iter().filter(|path| !path.is_empty()).map(PathBuf::from).collect()
+    }
+
+    /// on a thread of its own, because a large file on a slow disk takes a while. `asked`: somebody waits for it
+    fn delete(&self, going: Vec<Going>, asked: bool) {
+        let (post, orders) = (self.post.clone(), self.orders.clone());
+        std::thread::spawn(move || {
+            let mut trouble = None;
+            let mut told: Vec<Gone> = Vec::new();
+            for (file, gone) in going {
+                match space::delete(&file) {
+                    Ok(()) => {
+                        crate::log::write(&format!("deleted {}", file.display()));
+                        // a show is told about once, not for every episode
+                        let folder = |gone: &Gone| crate::scan::title_folder(std::path::Path::new(&gone.path)).to_path_buf();
+                        if !told.iter().any(|one| !gone.film && gone.part.is_none() && folder(one) == folder(&gone)) {
+                            let _ = orders.send(Order::Gone(gone.clone()));
+                            told.push(gone);
+                        }
+                    }
+                    Err(why) => {
+                        crate::log::write(&format!("{} wasn't deleted: {why}", file.display()));
+                        trouble = Some(file).filter(|_| asked);
+                    }
+                }
+            }
+            post.send(Note::Deleted(trouble));
+        });
+    }
+
+    /// takes away what was watched to its end more than a day ago, when that is wanted
+    fn tidy(&self) {
+        if !self.settings.flag("delete_watched", false) {
+            return;
+        }
+        let since = self.settings.number("delete_watched_since", f64::MAX);
+        let going: Vec<Going> = self
+            .library
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| {
+                let seen = self.library.watched(*index);
+                let playing = self.player.as_ref().is_some_and(|player| player.item == *index);
+                let here = !item.missing && item.kind != Kind::Series && std::path::Path::new(&item.path).is_file();
+                here && !playing && space::is_done(seen, since, crate::library::now())
+            })
+            .map(|(_, item)| {
+                let part = (item.kind == Kind::Episode).then_some((item.season, item.episode));
+                (PathBuf::from(&item.path), Gone { film: part.is_none(), path: item.path.clone(), part, ..Gone::default() })
+            })
+            .collect();
+        if !going.is_empty() {
+            self.delete(going, false);
+        }
     }
 
     /// how far a title is on its way here
@@ -600,6 +706,7 @@ impl App {
             self.season = self.library.items[self.current].season;
         }
         self.view = view;
+        self.sure = None;
         self.read_guide();
         self.scroll = scroll;
         self.scroll_to = scroll;
@@ -813,6 +920,10 @@ impl App {
                 }
                 Note::Looked => {
                     self.looked = true;
+                    // a newer list that waits to be shown brings this along
+                    if self.next_library.is_none() {
+                        self.tidy();
+                    }
                     self.dirty = true;
                 }
                 Note::Frame(frame) => {
@@ -849,6 +960,15 @@ impl App {
                     }
                     self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
                     self.getting = list;
+                    self.dirty = true;
+                }
+                Note::Deleted(trouble) => {
+                    let left = trouble.and_then(|file| self.library.items.iter().position(|item| std::path::Path::new(&item.path) == file));
+                    if let Some(item) = left {
+                        self.open(item);
+                        self.notice = "This couldn't be deleted. Another program may be using it.".into();
+                    }
+                    self.keeper.look();
                     self.dirty = true;
                 }
                 Note::Space(state) => {
@@ -958,6 +1078,9 @@ impl App {
         self.taste = Taste::of(&self.library);
         self.loaded = true;
         self.save_space(false);
+        if self.looked {
+            self.tidy();
+        }
         if !self.asked {
             self.asked = true;
             let _ = self.asks.send(Ask::Suggest(self.taste.favourites(3)));
