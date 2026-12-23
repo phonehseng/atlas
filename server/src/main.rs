@@ -23,7 +23,8 @@ mod words;
 mod credits;
 #[path = "../../native/src/discover.rs"]
 mod discover;
-#[path = "../../native/src/get.rs"]
+// its parts are in its own folder, where both versions find them
+#[path = "../../native/src/get/mod.rs"]
 mod get;
 #[path = "../../native/src/gone.rs"]
 mod gone;

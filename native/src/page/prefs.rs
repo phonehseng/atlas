@@ -1,10 +1,20 @@
 //! the pages behind the settings: each choice there is, in words a person uses, and one page that finds out what is
 //! wrong
-use super::*;
+use super::bar::CLOSE;
+use super::connecting::where_to;
+use super::title::SIZES;
+use super::{
+    ACCENT, ADD, ALERT, BACK, DONE, EDGE, FAINT, FOLDER, GLOW_SETTING, PANEL, RAISED, ROUND, SEARCH, SOFT, TEXT, TOP,
+    WARNING, button, column, mix, quiet_button,
+};
+use crate::app::{App, Do, View};
+use crate::gfx::{Canvas, Rect, font, icon};
 use crate::health::Fix;
 use crate::languages::LANGUAGES;
+use crate::nas;
 use crate::player::{AS_MADE, SUBTITLE_SIZES};
 use crate::upscale::{Method, Wish};
+use serde_json::Value;
 
 const WORDS: u32 = 0xdcdce2;
 /// the choices on these pages light up on their own

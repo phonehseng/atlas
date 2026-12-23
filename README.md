@@ -103,6 +103,17 @@ powershell -ExecutionPolicy Bypass -File native\package\build.ps1
 The app is in [native](native), the guided setup in [internal](internal). The older version is described in
 [docs/atlas-1.md](docs/atlas-1.md).
 
+Every file says at its top what it is for. These are good places to start reading:
+
+| | |
+|---|---|
+| [native/src/app.rs](native/src/app.rs) | the window's state. What it does is in [app](native/src/app): playing, moving between pages, the mouse and keys |
+| [native/src/page.rs](native/src/page.rs) | how the pages look, each in its own file in [page](native/src/page) |
+| [native/src/get](native/src/get/mod.rs) | getting a title, shared with the NAS: asking for it, following it, cancelling it |
+| [server](server/src/main.rs) | the version for a NAS, and its web page |
+
+`cargo fmt` lays out the code, at most 120 wide. `cargo test` in `native` and in `server` tests both versions.
+
 ## Credits
 
 [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) play the videos. Descriptions come from
