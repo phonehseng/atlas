@@ -1,7 +1,8 @@
 //! the pages behind the settings: each choice there is, in words a person uses, and one page that finds out what is wrong
 use super::*;
 use crate::health::Fix;
-use crate::player::{LANGUAGES, SUBTITLE_SIZES};
+use crate::languages::LANGUAGES;
+use crate::player::{AS_MADE, SUBTITLE_SIZES};
 use crate::upscale::{Method, Wish};
 
 const WORDS: u32 = 0xdcdce2;
@@ -171,24 +172,26 @@ pub fn watching(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         pen.switch(app, canvas, (name, about), key, usual);
     }
 
+    pen.heading(canvas, "Your language");
+    pen.words(canvas, "For subtitles, what is spoken and trailers. New downloads get subtitles in it too, when they aren't spoken in it.", SOFT);
+    let mine = crate::player::language(&app.settings);
+    pen.choices(app, canvas, LANGUAGES.iter().map(|(_, name)| (*name, mine == *name, Do::Choose("language", (*name).into()))).collect());
+
     pen.heading(canvas, "Subtitles");
     let subtitles = app.settings.map("subtitles");
     let on = subtitles.get("on").and_then(Value::as_bool);
-    let name = subtitles.get("name").and_then(Value::as_str).unwrap_or_default();
-    let now = if on == Some(true) { crate::player::language_in(name).to_string() } else { String::new() };
-    let mut list = vec![
-        ("Automatic", on.is_none() || on == Some(true) && now.is_empty(), Do::Subtitles(None)),
+    pen.choices(app, canvas, vec![
+        ("When I need them", on.is_none(), Do::Subtitles(None)),
+        ("Always", on == Some(true), Do::Subtitles(Some(mine))),
         ("Off", on == Some(false), Do::Subtitles(Some(String::new()))),
-    ];
-    list.extend(languages(&now).into_iter().map(|language| (language, language == now, Do::Subtitles(Some(language.into())))));
-    pen.choices(app, canvas, list);
+    ]);
     let size = app.settings.number("sub_size", 1.0);
     pen.choices(app, canvas, SUBTITLE_SIZES.iter().map(|(name, one)| (*name, size == *one, Do::Choose("sub_size", (*one).into()))).collect());
 
     pen.heading(canvas, "Spoken language");
     pen.words(canvas, "For videos with more than one. What you choose in the player for a show still counts for that show.", SOFT);
     let now = app.settings.text("sound_language");
-    let mut list = vec![("Automatic", now.is_empty(), Do::Choose("sound_language", "".into()))];
+    let mut list = vec![("Yours", now.is_empty(), Do::Choose("sound_language", "".into())), ("As it was made", now == AS_MADE, Do::Choose("sound_language", AS_MADE.into()))];
     list.extend(languages(&now).into_iter().map(|language| (language, language == now, Do::Choose("sound_language", language.into()))));
     pen.choices(app, canvas, list);
 

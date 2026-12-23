@@ -1,6 +1,7 @@
 //! one video at a time: a silent clip on a title's page, or the real thing. decides nothing on its own except when
 //! the picture shrinks for the credits, when it comes back, and that a title is over only when its file is
 use crate::credits;
+use crate::languages::{self, LANGUAGES};
 use crate::library::Library;
 use crate::mpv::{Event, Mpv};
 use crate::nas;
@@ -85,7 +86,7 @@ pub struct Player {
 
 impl Player {
     pub fn start(host: isize, settings: &Settings, on_event: impl Fn(Event) + Send + 'static) -> Result<Self, String> {
-        let language = settings.text("sub_lang");
+        let language = language(settings);
         let volume = settings.number("base_volume", 80.0);
         let size = settings.number("sub_size", 1.0);
         let options: Vec<(&str, String)> = [
@@ -110,8 +111,8 @@ impl Player {
             // other programs working hard shouldn't make the picture stutter
             ("priority", "abovenormal".into()),
             ("sub-auto", "fuzzy".into()),
-            ("slang", if language.is_empty() { "eng,en".to_string() } else { format!("{language},eng,en") }),
-            ("alang", language_codes(&settings.text("sound_language"))),
+            ("slang", format!("{},eng,en", languages::codes(&language))),
+            ("alang", spoken(settings)),
             ("subs-with-matching-audio", "forced".into()),
             ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "42".into()),
@@ -439,8 +440,10 @@ impl Player {
     }
 
     /// from the next video on
-    pub fn prefer_sound(&self, language: &str) {
-        self.mpv.set("alang", &language_codes(language));
+    pub fn prefer_languages(&mut self, settings: &Settings) {
+        self.language = language(settings);
+        self.mpv.set("slang", &format!("{},eng,en", languages::codes(&self.language)));
+        self.mpv.set("alang", &spoken(settings));
     }
 
     pub fn use_graphics_card(&self, on: bool) {
@@ -481,7 +484,7 @@ impl Player {
         if self.mode == Mode::Clip && self.chosen.subtitles.as_ref().is_none_or(|name| name.is_empty()) {
             // a trailer comes with the right ones or none
             let only = || list.iter().find(|track| track.0 == "sub").map(|track| track.1.clone());
-            let words = if self.trailer { only() } else { spoken_words(&list, language_name(&self.language)) }.unwrap_or("no".into());
+            let words = if self.trailer { only() } else { spoken_words(&list, self.language.clone()) }.unwrap_or("no".into());
             self.choose_track("sub", &words);
         }
     }
@@ -567,28 +570,20 @@ fn picture(credits: Option<credits::Window>, before: f64, now: f64, small: bool,
 /// how large subtitles can be, and what each size is called
 pub const SUBTITLE_SIZES: [(&str, f64); 4] = [("Small", 0.75), ("Normal", 1.0), ("Large", 1.35), ("Very large", 1.75)];
 
-/// the codes files use for a language, and its name
-pub const LANGUAGES: [(&[&str], &str); 15] = [
-    (&["en", "eng"], "English"),
-    (&["ja", "jpn"], "Japanese"),
-    (&["es", "spa"], "Spanish"),
-    (&["fr", "fre", "fra"], "French"),
-    (&["de", "ger", "deu"], "German"),
-    (&["it", "ita"], "Italian"),
-    (&["pt", "por"], "Portuguese"),
-    (&["ko", "kor"], "Korean"),
-    (&["zh", "chi", "zho"], "Chinese"),
-    (&["ru", "rus"], "Russian"),
-    (&["ar", "ara"], "Arabic"),
-    (&["hi", "hin"], "Hindi"),
-    (&["vi", "vie"], "Vietnamese"),
-    (&["th", "tha"], "Thai"),
-    (&["my", "bur", "mya"], "Burmese"),
-];
+/// the one this person wants, in words
+pub fn language(settings: &Settings) -> String {
+    Some(settings.text("language")).filter(|name| !languages::codes(name).is_empty()).unwrap_or(languages::USUAL.into())
+}
 
-/// every code of a language, the way the player wants them; none for a name nobody knows
-fn language_codes(name: &str) -> String {
-    LANGUAGES.iter().find(|(_, known)| *known == name).map(|(codes, _)| codes.join(",")).unwrap_or_default()
+/// what stands for the sound a film was made with
+pub const AS_MADE: &str = "original";
+
+/// the codes of the language it should be spoken in; none leaves it as the film was made
+fn spoken(settings: &Settings) -> String {
+    match settings.text("sound_language").as_str() {
+        "" => languages::codes(&language(settings)),
+        name => languages::codes(name),
+    }
 }
 
 fn language_name(code: &str) -> String {

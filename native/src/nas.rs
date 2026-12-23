@@ -266,7 +266,11 @@ impl Worker {
             Ask::Order(order) => {
                 if let Err(why) = self.order(&order) {
                     crate::log::write(&format!("the nas didn't take that: {why}"));
-                    self.post.send(Note::NasSays(String::new(), "Your NAS didn't answer, so nothing was asked for. Try again in a moment.".into()));
+                    let words = match order {
+                        Order::Language(_) => "Your NAS didn't answer, so new downloads there keep the subtitles they had. Choose your language again in a moment.",
+                        _ => "Your NAS didn't answer, so nothing was asked for. Try again in a moment.",
+                    };
+                    self.post.send(Note::NasSays(String::new(), words.into()));
                 }
             }
             Ask::Delete(id) => {
@@ -449,6 +453,8 @@ impl Worker {
             Order::Get(item, all, size) => ("/api/get", json!({"id": item.id, "kind": kind(item.kind), "all": all, "size": size})),
             Order::Pick(item, parts, size) => ("/api/get", json!({"id": item.id, "kind": kind(item.kind), "parts": parts, "size": size})),
             Order::Cancel(id) => (if self.state.decides { "/api/cancel" } else { "/api/refuse" }, json!({"id": id})),
+            // everybody there gets these subtitles, so it takes somebody who may decide
+            Order::Language(code) if self.state.decides => ("/api/language", json!({"code": code})),
             _ => return Ok(()),
         };
         link.atlas.atlas(&self.token, "POST", path, Some(&wish.to_string())).map(|_| ())

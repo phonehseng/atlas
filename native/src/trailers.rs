@@ -41,6 +41,8 @@ pub struct Trailer {
 pub struct Wish {
     pub id: String,
     pub kind: Kind,
+    /// the short code of the language its subtitles should have
+    pub language: &'static str,
     /// what was found last time didn't play
     pub again: bool,
 }
@@ -52,22 +54,22 @@ pub fn start(home: PathBuf, post: Post) -> Sender<Wish> {
 }
 
 fn work(home: &Path, wishes: &Receiver<Wish>, post: &Post) {
-    let mut known: HashMap<String, (Instant, Option<Trailer>)> = HashMap::new();
+    let mut known: HashMap<(String, &str), (Instant, Option<Trailer>)> = HashMap::new();
     let folder = home.join("trailers");
     // the subtitles of last time belong to nothing any more
     let _ = std::fs::remove_dir_all(&folder);
     while let Ok(wish) = wishes.recv() {
         // the mouse went on meanwhile, so only the last title matters
-        let Wish { id, kind, again } = wishes.try_iter().last().unwrap_or(wish);
-        let kept = known.get(&id).filter(|(at, trailer)| !again && at.elapsed() < if trailer.is_some() { GOOD_FOR } else { AGAIN });
+        let Wish { id, kind, language, again } = wishes.try_iter().last().unwrap_or(wish);
+        let kept = known.get(&(id.clone(), language)).filter(|(at, trailer)| !again && at.elapsed() < if trailer.is_some() { GOOD_FOR } else { AGAIN });
         let trailer = match kept {
             Some((_, trailer)) => trailer.clone(),
             None => {
-                let found = find(home, &folder, &id, kind);
+                let found = find(home, &folder, &id, kind, language);
                 if let Err(why) = &found {
                     crate::log::write(&format!("no trailer for {id}: {why}"));
                 }
-                known.insert(id.clone(), (Instant::now(), found.clone().ok()));
+                known.insert((id.clone(), language), (Instant::now(), found.clone().ok()));
                 found.ok()
             }
         };
@@ -75,7 +77,7 @@ fn work(home: &Path, wishes: &Receiver<Wish>, post: &Post) {
     }
 }
 
-fn find(home: &Path, folder: &Path, id: &str, kind: Kind) -> Result<Trailer, String> {
+fn find(home: &Path, folder: &Path, id: &str, kind: Kind, language: &str) -> Result<Trailer, String> {
     let names = discover::trailers(id, kind)?;
     if names.is_empty() {
         return Err("the catalogue has none".into());
@@ -86,9 +88,9 @@ fn find(home: &Path, folder: &Path, id: &str, kind: Kind) -> Result<Trailer, Str
         match look_well(&program, name) {
             Ok(answer) => {
                 let mut trailer = streams(&answer).ok_or("nothing in it can be played")?;
-                trailer.subtitles = subtitles(&answer).and_then(|text| {
+                trailer.subtitles = subtitles(&answer, language).and_then(|text| {
                     std::fs::create_dir_all(folder).ok()?;
-                    let file = folder.join(format!("{name}.en.srt"));
+                    let file = folder.join(format!("{name}.{language}.srt"));
                     std::fs::write(&file, text).ok()?;
                     Some(file)
                 });
@@ -144,16 +146,27 @@ fn streams(answer: &Value) -> Option<Trailer> {
     }
 }
 
-/// english words for it: written by somebody, or else what the site heard
-fn subtitles(answer: &Value) -> Option<String> {
+/// words for it in this language: written by somebody, or else what the site heard. none when it has neither, because what
+/// the site translates by itself is hard to follow
+fn subtitles(answer: &Value, language: &str) -> Option<String> {
+    let words: Value = serde_json::from_slice(&http::fetch(&words_at(answer, language)?).ok()?).ok()?;
+    Some(as_srt(&words)).filter(|text| !text.is_empty())
+}
+
+fn words_at(answer: &Value, language: &str) -> Option<String> {
     let list = |kind: &str, name: &str| {
         let kinds = answer[kind][name].as_array()?;
         kinds.iter().find(|one| one["ext"] == "json3")?["url"].as_str().map(str::to_string)
     };
-    let written = ["en", "en-US", "en-GB"].iter().find_map(|name| list("subtitles", name));
-    let address = written.or_else(|| ["en", "en-orig"].iter().find_map(|name| list("automatic_captions", name)))?;
-    let words: Value = serde_json::from_slice(&http::fetch(&address).ok()?).ok()?;
-    Some(as_srt(&words)).filter(|text| !text.is_empty())
+    // "en" and "en-GB" are the same to a reader
+    let is_it = |name: &str| name == language || name.strip_prefix(language).is_some_and(|rest| rest.starts_with('-'));
+    let names = answer["subtitles"].as_object().into_iter().flatten().map(|(name, _)| name.as_str()).filter(|name| is_it(name));
+    let written = names.min_by_key(|name| name.len()).and_then(|name| list("subtitles", name));
+    let heard = || {
+        let spoken = answer["language"].as_str().is_some_and(is_it);
+        list("automatic_captions", &format!("{language}-orig")).or_else(|| if spoken { list("automatic_captions", language) } else { None })
+    };
+    written.or_else(heard)
 }
 
 /// what the site heard comes in lines that overlap, and only one at a time should show
@@ -220,6 +233,15 @@ fn hash_of<'a>(list: &'a str, name: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn words_come_in_the_right_language_or_not_at_all() {
+        let file = |name: &str| json!([{"ext": "vtt", "url": "no"}, {"ext": "json3", "url": name}]);
+        let answer = json!({"language": "ja", "subtitles": {"en-GB": file("written")}, "automatic_captions": {"ja": file("heard"), "ja-orig": file("orig"), "fr": file("translated")}});
+        assert_eq!(words_at(&answer, "en").as_deref(), Some("written"));
+        assert_eq!(words_at(&answer, "ja").as_deref(), Some("orig"));
+        assert_eq!(words_at(&answer, "fr"), None);
+    }
 
     #[test]
     fn only_one_line_shows_at_a_time() {

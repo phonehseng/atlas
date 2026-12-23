@@ -17,6 +17,7 @@ mod http;
 mod jellyfin;
 mod library;
 mod keep;
+mod languages;
 mod log;
 mod lookup;
 mod menu;
@@ -143,6 +144,10 @@ fn main() -> Result<()> {
     let trailers = trailers::start(settings.folder.clone(), post.clone());
     vpn::WHOLE.store(settings.flag("vpn_whole_pc", false), std::sync::atomic::Ordering::Relaxed);
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
+    if !settings.text("language").is_empty() {
+        // it was chosen, so the programs may be told. until then they keep what somebody set there
+        let _ = orders.send(get::Order::Language(languages::short(&settings.text("language")).into()));
+    }
     let known = nas::Saved::from_file(&serde_json::Value::Object(settings.map("nas")));
     let nas = nas::start(known, settings.secret("nas_token"), post.clone());
     let chosen = Some(settings.text("keep_folder")).filter(|folder| !folder.is_empty()).map(Into::into);

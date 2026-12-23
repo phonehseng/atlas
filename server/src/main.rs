@@ -16,6 +16,7 @@ mod people;
 mod sweep;
 mod vpn;
 mod web;
+mod words;
 
 #[path = "../../native/src/credits.rs"]
 mod credits;
@@ -27,6 +28,8 @@ mod get;
 mod gone;
 #[path = "../../native/src/health.rs"]
 mod health;
+#[path = "../../native/src/languages.rs"]
+mod languages;
 #[path = "../../native/src/library.rs"]
 mod library;
 #[path = "../../native/src/lookup.rs"]

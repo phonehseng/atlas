@@ -8,6 +8,8 @@ use crate::gone::{self, Gone};
 use crate::health;
 use crate::helpers::Helpers;
 use crate::http::plain;
+use crate::languages;
+use crate::words;
 use crate::library::{Item, Kind};
 use crate::people::{People, Person};
 use crate::scores;
@@ -147,6 +149,11 @@ impl Desk {
                 Ok(names) => (200, names.into()),
                 Err(_) => (502, Value::Null),
             },
+            (Method::Get, "/api/words") => {
+                let (name, language) = (word("name"), word("language"));
+                let proper = name.len() == 11 && name.bytes().all(|one| one.is_ascii_alphanumeric() || b"-_".contains(&one)) && languages::is_known(&language);
+                (200, Value::Bool(proper && words::has(&name, &language)))
+            }
             // the page shows this under its settings, and atlas on a pc among its own checks
             (Method::Get, "/api/health") if person.decides => {
                 let list = health::programs(&Helpers::find(std::path::Path::new(""), true));
@@ -155,7 +162,7 @@ impl Desk {
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),
             (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),
-            (Method::Post, "/api/tidy" | "/api/delete" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
+            (Method::Post, "/api/tidy" | "/api/delete" | "/api/language" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
                 let mut text = String::new();
                 let read = request.as_reader().take(LONGEST).read_to_string(&mut text);
                 let Some(wish) = read.ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()) else { return (400, Value::Null) };
@@ -172,6 +179,11 @@ impl Desk {
                     // what was watched before this moment stays
                     let done = if wish["on"] == true { std::fs::write(&self.tidy, crate::library::now().to_string()) } else { std::fs::remove_file(&self.tidy) };
                     return if done.is_ok() || !self.tidy.exists() { (200, Value::Bool(true)) } else { (500, Value::Null) };
+                }
+                if path == "/api/language" {
+                    let code = wish["code"].as_str().unwrap_or_default();
+                    let known = languages::is_known(code) && self.orders.lock().unwrap().send(Order::Language(code.into())).is_ok();
+                    return (if known { 200 } else { 400 }, Value::Bool(known));
                 }
                 if path == "/api/delete" {
                     return delete(&wish);

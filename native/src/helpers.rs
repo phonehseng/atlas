@@ -29,7 +29,7 @@ const PARTS: [(&str, u16, u8); 10] = [
     ("trawl", 0, 2),
     ("sonarr", 8989, 1),
     ("radarr", 7878, 1),
-    ("bazarr", 0, 1),
+    ("bazarr", 6767, 1),
     ("unpackerr", 0, 1),
     ("cleanuparr", 0, 0),
 ];
@@ -644,6 +644,9 @@ fn address(id: &str, port: u16, arguments: &str) -> Server {
     if port == 0 {
         return Server::default();
     }
+    if id == "bazarr" {
+        return Server { address: format!("http://127.0.0.1:{port}"), key: bazarr_key(arguments).unwrap_or_default(), ..Server::default() };
+    }
     let usual = Server { address: format!("http://127.0.0.1:{port}"), ..Server::default() };
     let shared = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(id);
     let folders = data_folder(arguments).map(PathBuf::from).into_iter().chain([shared]);
@@ -660,6 +663,20 @@ fn address(id: &str, port: u16, arguments: &str) -> Server {
         key: value("ApiKey").unwrap_or_default(),
         ..Server::default()
     }
+}
+
+/// bazarr keeps its key in a file of another kind, in the folder it was told or beside its program
+fn bazarr_key(arguments: &str) -> Option<String> {
+    let after = |text: &str| Some(PathBuf::from(match text.trim_start().strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => text.split_whitespace().next()?,
+    }));
+    let folder = match arguments.split_once("--config") {
+        Some((_, rest)) => after(rest)?,
+        None => after(arguments)?.parent()?.join("data"),
+    };
+    let text = std::fs::read_to_string(folder.join("config").join("config.yaml")).ok()?;
+    crate::languages::key_in(&text)
 }
 
 /// `-nobrowser -data="D:\Some Folder"` -> the folder

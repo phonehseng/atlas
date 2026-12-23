@@ -6,6 +6,7 @@ use crate::gone::{self, Gone};
 use crate::health::{self, Check, Fix};
 use crate::helpers::{Helpers, Trouble};
 use crate::http::Server;
+use crate::languages;
 use crate::library::{Item, Kind, now};
 use crate::packs;
 use crate::sources::{self, Source};
@@ -104,6 +105,8 @@ pub enum Order {
     /// closes the programs and opens them again
     #[cfg_attr(not(windows), allow(dead_code))]
     Restart,
+    /// the short code of the language subtitles are looked for in
+    Language(String),
     /// the sites downloads come from
     Sources(Change),
     /// the vpn was set up anew, so it is looked for again
@@ -293,6 +296,8 @@ struct Getter {
     /// nothing was downloaded, so there is nothing left to tidy up and the programs can close at once
     in_vain: bool,
     closing: bool,
+    /// what bazarr should look for. empty: whatever it is set to
+    language: String,
 }
 
 impl Getter {
@@ -302,7 +307,7 @@ impl Getter {
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
         let gone: Value = std::fs::read(home.join("gone.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let gone = gone.as_array().into_iter().flatten().map(Gone::from_file).collect();
-        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), looking: None, in_vain: false, closing: false }
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), looking: None, in_vain: false, closing: false, language: String::new() }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
@@ -501,6 +506,13 @@ impl Getter {
                 self.last_busy = Instant::now();
                 self.post.send(Note::Checkup(list));
             }
+            Order::Language(code) => {
+                self.language = code;
+                // closed programs hear of it when they are opened
+                if self.helpers.as_ref().is_some_and(Helpers::awake) {
+                    self.tell_language();
+                }
+            }
             Order::Sources(change) => {
                 let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
                 self.post.send(Note::Sources(list, words));
@@ -613,7 +625,15 @@ impl Getter {
             crate::log::write(&format!("sources: {why}"));
         }
         self.tell_gone();
+        self.tell_language();
         self.last_busy = Instant::now();
+    }
+
+    fn tell_language(&mut self) {
+        let Some(bazarr) = self.helpers().server("bazarr").filter(|server| !server.key.is_empty()).cloned() else { return };
+        if !self.language.is_empty() && let Err(why) = languages::fetch(&bazarr, &self.language) {
+            crate::log::write(&format!("bazarr looks for subtitles as before: {why}"));
+        }
     }
 
     /// what can't be told now, because the programs are closed, is kept for the next time

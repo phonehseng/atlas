@@ -77,8 +77,8 @@ const INTRO_STAY: Duration = Duration::from_secs(6);
 /// the click that closes a menu also reaches the picture behind it, where it would pause
 const AFTER_MENU: Duration = Duration::from_millis(250);
 /// the choices about playing, by their names in the settings
-const WATCHING: [&str; 10] =
-    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "sound_language", "upscaling", "hwdec"];
+const WATCHING: [&str; 11] =
+    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "language", "sound_language", "upscaling", "hwdec"];
 /// the others that say something to a person who helps
 const ELSEWHERE: [&str; 6] = ["download_size", "get_here", "use_vpn", "vpn_whole_pc", "save_space", "delete_watched"];
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -565,7 +565,7 @@ impl App {
             }
             Do::UsualWatching => {
                 self.settings.forget(&WATCHING);
-                for (key, usual) in [("sub_size", 1.0.into()), ("sound_language", "".into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
+                for (key, usual) in [("sub_size", 1.0.into()), ("language", "".into()), ("sound_language", "".into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
                     self.choose(key, usual);
                 }
             }
@@ -745,10 +745,24 @@ impl App {
     /// keeps it, and tells a video that is open
     fn choose(&mut self, key: &'static str, value: Value) {
         self.settings.set(key, value.clone());
+        if key == "language" {
+            // subtitles that are always on follow it, and so does what bazarr looks for
+            let name = crate::player::language(&self.settings);
+            let mut subtitles = self.settings.map("subtitles");
+            if subtitles.contains_key("name") {
+                subtitles.insert("name".into(), name.as_str().into());
+                self.settings.set("subtitles", subtitles.into());
+            }
+            let code = crate::languages::short(&name);
+            let _ = self.orders.send(Order::Language(code.into()));
+            if nas::known() {
+                let _ = self.nas.send(nas::Ask::Order(Order::Language(code.into())));
+            }
+        }
         let Some(player) = &mut self.player else { return };
         match key {
             "sub_size" => player.set_subtitle_size(value.as_f64().unwrap_or(1.0)),
-            "sound_language" => player.prefer_sound(value.as_str().unwrap_or_default()),
+            "language" | "sound_language" => player.prefer_languages(&self.settings),
             "upscaling" => player.choose_upscaling(upscale::Wish::from_word(value.as_str().unwrap_or_default())),
             "hwdec" => player.use_graphics_card(value != false),
             _ => {}
@@ -1204,7 +1218,8 @@ impl App {
             self.seeking = Some((item.id.clone(), Instant::now(), false));
         }
         self.dirty = true;
-        let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: false });
+        let language = crate::languages::short(&crate::player::language(&self.settings));
+        let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, language, again: false });
     }
 
     /// what the picture of this title says while its preview isn't there yet, and whether it is still coming
@@ -1661,7 +1676,8 @@ impl App {
                 self.seeking = player.trailer.then(|| (item.id.clone(), Instant::now(), self.found_again == item.id));
                 if player.trailer && self.found_again != item.id {
                     self.found_again = item.id.clone();
-                    let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: true });
+                    let language = crate::languages::short(&crate::player::language(&self.settings));
+                    let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, language, again: true });
                 }
                 self.stop();
             }

@@ -118,6 +118,11 @@ class Player {
       this.session = answer.PlaySessionId;
       this.length = source.RunTimeTicks / 1e7;
       this.line.max = this.length;
+      const other = this.spoken();
+      if (other !== null) {
+        this.sound = other;
+        return this.start(at);
+      }
       this.offer();
       this.hls?.destroy();
       this.hls = null;
@@ -163,6 +168,16 @@ class Player {
     return this.source.MediaStreams.filter((one) => one.Type === kind);
   }
 
+  /** the sound in the person's own language, when the video would begin with another one. null: it is fine as it is */
+  spoken() {
+    if (this.sound !== null || kept.get("spoken") === "made") return null;
+    const sounds = this.streams("Audio");
+    const usual = sounds.find((one) => one.Index === this.source.DefaultAudioStreamIndex) || sounds[0];
+    if (!usual || speaks(usual.Language, myLanguage())) return null;
+    const mine = sounds.find((one) => speaks(one.Language, myLanguage()) && !/comment|descri/i.test(one.DisplayTitle + one.Title));
+    return mine ? mine.Index : null;
+  }
+
   /** the sounds and subtitles there are. a language chosen once is chosen for every film */
   offer() {
     const name = (one) => one.DisplayTitle || one.Language || "Unknown";
@@ -172,8 +187,11 @@ class Player {
     this.sounds.hidden = sounds.length < 2;
     const subs = this.streams("Subtitle");
     if (this.words === null) {
-      const language = kept.get("subs");
-      const fit = language && (subs.find((one) => one.Language === language && one.IsTextSubtitleStream && !one.IsForced) || subs.find((one) => one.Language === language && one.IsTextSubtitleStream));
+      // without a choice they come when something else is spoken
+      const heard = sounds.find((one) => one.Index === now)?.Language;
+      const wish = kept.get("subs") || (heard && heard !== "und" && !speaks(heard, myLanguage()) ? myLanguage() : "off");
+      const right = (one) => one.IsTextSubtitleStream && (one.Language === wish || Boolean(LANGUAGES[wish]) && speaks(one.Language, wish));
+      const fit = subs.find((one) => right(one) && !one.IsForced) || subs.find(right);
       this.words = fit ? fit.Index : -1;
     }
     this.subs.replaceChildren(el("option", { value: -1 }, "No subtitles"), ...subs.map((one) => el("option", { value: one.Index, selected: one.Index === this.words }, name(one))));
@@ -183,7 +201,7 @@ class Player {
   chooseWords(value) {
     this.words = Number(value);
     const one = this.streams("Subtitle").find((sub) => sub.Index === this.words);
-    kept.set("subs", one?.Language || "");
+    kept.set("subs", one?.Language || "off");
     const drawn = one && !one.IsTextSubtitleStream ? one.Index : undefined;
     if (drawn !== this.drawn) {
       this.drawn = drawn;

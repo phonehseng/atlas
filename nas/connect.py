@@ -194,7 +194,10 @@ def subtitles(radarr, sonarr):
     english = [{"profileId": 1, "name": "English", "cutoff": None, "mustContain": [], "mustNotContain": [],
                 "originalFormat": False, "tag": None, "items": [{
                     "id": 1, "language": "en", "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}]}]
-    form = [("languages-enabled", "en"), ("languages-profiles", json.dumps(english))]
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:6767/api/system/languages/profiles", headers={"X-API-KEY": key}), timeout=60) as answer:
+        chosen = json.load(answer)
+    # a language that was chosen in atlas since stays
+    form = [] if chosen else [("languages-enabled", "en"), ("languages-profiles", json.dumps(english))]
     for program, port in (radarr, 7878), (sonarr, 8989):
         form += [(f"settings-general-use_{program.name}", "true"), (f"settings-{program.name}-ip", program.name),
                  (f"settings-{program.name}-port", port), (f"settings-{program.name}-apikey", program.key)]
@@ -211,7 +214,7 @@ def subtitles(radarr, sonarr):
     for attempt in range(10):
         try:
             with urllib.request.urlopen(request, timeout=60):
-                print("bazarr: english subtitles for what isn't in english")
+                print("bazarr: looks for subtitles")
                 return
         except OSError as error:
             why = error

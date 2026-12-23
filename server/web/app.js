@@ -15,6 +15,16 @@ const kept = {
 };
 if (!kept.get("device")) kept.set("device", Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, "0")).join(""));
 
+/** the languages a person can choose, and the codes files use for them */
+const LANGUAGES = {
+  en: ["English", "eng"], ja: ["Japanese", "jpn"], es: ["Spanish", "spa"], fr: ["French", "fre", "fra"], de: ["German", "ger", "deu"],
+  it: ["Italian", "ita"], pt: ["Portuguese", "por"], ko: ["Korean", "kor"], zh: ["Chinese", "chi", "zho"], ru: ["Russian", "rus"],
+  ar: ["Arabic", "ara"], hi: ["Hindi", "hin"], vi: ["Vietnamese", "vie"], th: ["Thai", "tha"], my: ["Burmese", "bur", "mya"],
+};
+const myLanguage = () => (LANGUAGES[kept.get("language")] ? kept.get("language") : "en");
+/** is this code, of either kind, the language with this short one? */
+const speaks = (code, language) => Boolean(code) && (code === language || LANGUAGES[language].includes(code));
+
 let jellyfin = "";
 /** counts pages, so an answer that comes late doesn't end up on another one */
 let page = 0;
@@ -331,6 +341,23 @@ function goingOn(half, history, next) {
   return [...films, ...shows].filter((one) => one.item).sort((a, b) => b.at.localeCompare(a.at)).map((one) => one.item);
 }
 
+/** one language for subtitles, what is spoken and trailers. somebody who decides also chooses what new downloads get */
+function languages(decides) {
+  const words = el("p", { class: "soft" });
+  const choice = el("select", { "aria-label": "Your language", onchange: async () => {
+    kept.set("language", choice.value);
+    // subtitles that are on stay on, in the new language
+    if (kept.get("subs") && kept.get("subs") !== "off") kept.set("subs", choice.value);
+    words.textContent = "Saved.";
+    if (decides) await atlas("language", { code: choice.value }).catch(() => { words.textContent = "Saved here, but new downloads keep the subtitles they had. Try again in a moment."; });
+  } }, ...Object.entries(LANGUAGES).map(([code, [name]]) => el("option", { value: code, selected: code === myLanguage() }, name)));
+  const spoken = el("select", { "aria-label": "Spoken language", onchange: () => kept.set("spoken", spoken.value) },
+    el("option", { value: "" }, "Spoken in my language if it can be"), el("option", { value: "made", selected: kept.get("spoken") === "made" }, "Spoken as it was made"));
+  return el("section", { style: "max-width:640px" }, el("h1", {}, "Your language"),
+    el("p", {}, `For subtitles, what is spoken and trailers, in this browser.${decides ? " New downloads get subtitles in it too, for everybody." : ""}`),
+    el("div", { class: "buttons" }, choice, spoken), words);
+}
+
 async function settings(number) {
   const code = el("input", { inputmode: "numeric", maxlength: "7", placeholder: "Code", "aria-label": "Code", autocomplete: "off" });
   const pc = el("section", { style: "max-width:640px" }, el("h1", {}, "Connect a PC"),
@@ -342,7 +369,7 @@ async function settings(number) {
     } }, code, el("button", { class: "main" }, "Next")));
   const { decides } = await atlas("getting");
   // checking and deleting is for those who may decide about the library
-  if (!decides) return show(number, pc);
+  if (!decides) return show(number, languages(false), pc);
   let { since } = await atlas("tidy");
   const button = el("button", { onclick: async () => {
     button.disabled = true;
@@ -353,7 +380,7 @@ async function settings(number) {
   const words = el("p", { class: "soft" });
   const paint = () => { button.textContent = since ? "Turn off" : "Turn on"; button.className = since ? "" : "main"; };
   paint();
-  show(number, pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
+  show(number, languages(true), pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
     el("div", { class: "buttons" }, button), words));
@@ -456,9 +483,15 @@ function preview(item) {
   const box = el("div", { class: "preview loading" }, image(item.art), el("span", { role: "status" }, "Loading trailer…"));
   const words = box.querySelector("span");
   const ready = () => { box.classList.remove("loading"); words.remove(); };
-  atlas(`trailers?kind=${item.kind}&id=${encodeURIComponent(item.id)}`).then(([first]) => (first ? box.append(el("iframe", {
+  const language = myLanguage();
+  const find = async () => {
+    const [first] = await atlas(`trailers?kind=${item.kind}&id=${encodeURIComponent(item.id)}`);
+    // without the right words there are none: youtube would show any it has
+    return [first, first && await atlas(`words?name=${first}&language=${language}`).catch(() => false)];
+  };
+  find().then(([first, readable]) => (first ? box.append(el("iframe", {
     onload: ready,
-    src: `https://www.youtube-nocookie.com/embed/${first}?autoplay=1&mute=1&cc_load_policy=1&cc_lang_pref=en&playsinline=1&rel=0`, title: `Trailer of ${item.name}`,
+    src: `https://www.youtube-nocookie.com/embed/${first}?autoplay=1&mute=1${readable ? `&cc_load_policy=1&cc_lang_pref=${language}` : ""}&playsinline=1&rel=0`, title: `Trailer of ${item.name}`,
     // youtube only plays for a page that says where it is
     referrerpolicy: "strict-origin-when-cross-origin", allow: "autoplay; encrypted-media; fullscreen; picture-in-picture" })) : ready())).catch(ready);
   return box;
