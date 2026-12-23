@@ -2,7 +2,8 @@ app/vendor/rnnoise/*.rnnn binary
 *.png binary
 *.ico binary
 # linux refuses scripts with windows line endings
-nas/*.sh text eol=lf
-nas/*.yaml text eol=lf
+*.sh text eol=lf
+nas/* text eol=lf
+server/Dockerfile text eol=lf
 # somebody else's file, kept exactly as it came
 server/web/hls.light.min.js -text linguist-vendored
