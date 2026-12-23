@@ -2,6 +2,7 @@
 //! people sign in with their jellyfin account, and jellyfin sends them the films
 // what both versions of atlas do the same way is only written once, over there. each uses a part of it
 #![allow(dead_code)]
+mod adopt;
 mod app;
 mod asks;
 mod autostart;
@@ -55,6 +56,7 @@ fn main() {
     let post = app::Post::default();
     let asks = asks::Asks::open(home.join("asks.json"));
     let orders = get::start(home.clone(), true, post.clone());
+    adopt::start();
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
     web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, home.join("tidy"));
 }

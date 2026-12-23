@@ -151,6 +151,8 @@ struct Before {
     monitored: bool,
     /// new seasons were wanted by themselves
     news: bool,
+    /// how good its episodes should be; 0 when that isn't known
+    profile: i64,
     seasons: Vec<i64>,
     episodes: Vec<i64>,
 }
@@ -560,6 +562,7 @@ fn as_it_is(server: &Server, number: i64) -> Result<Before, String> {
         new: false,
         monitored: show["monitored"] == true,
         news: show["monitorNewItems"] == "all",
+        profile: show["qualityProfileId"].as_i64().unwrap_or(0),
         seasons: on(&show["seasons"], "seasonNumber"),
         episodes: on(&episodes, "id"),
     })
@@ -585,6 +588,9 @@ fn forget_show(server: &Server, one: &Wanted) -> Result<(), String> {
         show["monitorNewItems"] = if before.news { "all" } else { "none" }.into();
     }
     show["monitored"] = (before.monitored || !keep.is_empty()).into();
+    if before.profile > 0 {
+        show["qualityProfileId"] = before.profile.into();
+    }
     for season in show["seasons"].as_array_mut().into_iter().flatten() {
         let place = season["seasonNumber"].as_i64().unwrap_or(0);
         season["monitored"] = (before.seasons.contains(&place) || seasons.contains(&place)).into();
@@ -1028,13 +1034,13 @@ fn to_file(one: &Wanted) -> Value {
     json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
            "art": one.item.art, "overview": one.item.overview, "all": one.all, "parts": one.parts, "size": one.size, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
            "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None },
-           "before": one.before.as_ref().map(|before| json!({"new": before.new, "monitored": before.monitored, "news": before.news, "seasons": before.seasons, "episodes": before.episodes})),
+           "before": one.before.as_ref().map(|before| json!({"new": before.new, "monitored": before.monitored, "news": before.news, "profile": before.profile, "seasons": before.seasons, "episodes": before.episodes})),
            "earlier": one.earlier.as_deref().map(to_file)})
 }
 
 fn before_from_file(kept: &Value) -> Option<Before> {
     let list = |key: &str| kept[key].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-    kept.is_object().then(|| Before { new: kept["new"] == true, monitored: kept["monitored"] == true, news: kept["news"] == true, seasons: list("seasons"), episodes: list("episodes") })
+    kept.is_object().then(|| Before { new: kept["new"] == true, monitored: kept["monitored"] == true, news: kept["news"] == true, profile: kept["profile"].as_i64().unwrap_or(0), seasons: list("seasons"), episodes: list("episodes") })
 }
 
 /// [[season, episode], ...]
@@ -1115,7 +1121,7 @@ mod tests {
     fn a_restart_does_not_forget_what_cancelling_goes_back_to() {
         let mut one = from_file(&json!({"id": "tt1", "name": "Show", "busy": true, "all": true})).unwrap();
         assert!(one.before.is_none() && one.earlier.is_none());
-        one.before = Some(Before { monitored: true, seasons: vec![23], episodes: vec![7, 8], ..Before::default() });
+        one.before = Some(Before { monitored: true, profile: 4, seasons: vec![23], episodes: vec![7, 8], ..Before::default() });
         one.earlier = from_file(&json!({"id": "tt1", "name": "Show", "busy": true, "parts": [[23, 0]], "number": 6})).map(Box::new);
         let again = from_file(&to_file(&one)).unwrap();
         assert_eq!(again.before, one.before);
@@ -1139,13 +1145,13 @@ mod tests {
         let number = known().unwrap()["id"].as_i64().unwrap();
         let picked = as_it_is(&server, number).unwrap();
         assert_eq!(picked.episodes.len(), 1);
-        getter.obey(Order::Get(item.clone(), true, 0));
+        getter.obey(Order::Get(item.clone(), true, 2160));
         getter.look();
         assert!(as_it_is(&server, number).unwrap().episodes.len() > 1);
         getter.obey(Order::Cancel(item.id.clone()));
         let after = as_it_is(&server, number).unwrap();
         println!("before {picked:?}, after {after:?}");
-        assert_eq!((after.episodes, after.news), (picked.episodes, picked.news));
+        assert_eq!((after.episodes, after.news, after.profile), (picked.episodes, picked.news, picked.profile));
         assert_eq!(getter.wanted[0].parts, [(1, 1)]);
         getter.obey(Order::Cancel(item.id.clone()));
         assert!(known().is_none() && getter.wanted.is_empty());
