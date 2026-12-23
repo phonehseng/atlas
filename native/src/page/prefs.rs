@@ -195,6 +195,9 @@ pub fn watching(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     list.extend(languages(&now).into_iter().map(|language| (language, language == now, Do::Choose("sound_language", language.into()))));
     pen.choices(app, canvas, list);
 
+    pen.heading(canvas, "Receiver or soundbar");
+    pen.switch(app, canvas, ("Send it Dolby and DTS as they are", "For surround sound and Atmos. It then sets the volume, not Atlas."), "passthrough", false);
+
     pen.heading(canvas, "Sharper picture");
     pen.words(canvas, "Makes videos look better on a screen that is sharper than they are. Automatic picks what your PC keeps up with.", SOFT);
     let wish = Wish::from_word(&app.settings.text("upscaling"));

@@ -1458,7 +1458,7 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
         (places.back, "Back 10 seconds"),
         (places.forward, "Forward 10 seconds"),
         (places.speaker, if player.muted { "Sound on" } else { "Sound off" }),
-        (places.volume, "Volume"),
+        (places.volume, if over(places.volume) && player.at_receiver() { "Your receiver sets this" } else { "Volume" }),
         (places.tracks, "Subtitles and sound"),
         (places.options, "Speed and sharpness"),
         (places.mini, "Small window"),

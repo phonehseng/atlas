@@ -16,6 +16,8 @@ const CLIP_LENGTH: f64 = 75.0;
 /// a clip is small, so its words are a little larger to be readable
 const CLIP_WORDS: f64 = 1.3;
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+/// the kinds of sound a receiver or soundbar can unpack itself
+const FOR_RECEIVERS: &str = "ac3,eac3,dts,dts-hd,truehd";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -51,6 +53,10 @@ pub struct Player {
     pub showing: bool,
     pub volume: f64,
     pub muted: bool,
+    /// the person has a receiver that should get the sound as it is in the file
+    to_receiver: bool,
+    /// mpv leaves the sound as it is now
+    untouched: bool,
     /// clips are silent, with words instead, until somebody turns their sound on
     pub clip_sound: bool,
     /// this clip is a trailer: all of it, from the internet
@@ -143,6 +149,8 @@ impl Player {
             showing: false,
             volume,
             muted: false,
+            to_receiver: settings.flag("passthrough", false),
+            untouched: false,
             clip_sound: false,
             trailer: false,
             usual: None,
@@ -266,7 +274,8 @@ impl Player {
     }
 
     /// a clip that can't be heard shows what is said
-    fn sound_or_words(&self) {
+    fn sound_or_words(&mut self) {
+        self.pass_sound_on();
         let clip = self.mode == Mode::Clip;
         let silent = if clip { !self.clip_sound } else { self.muted };
         let wanted = self.chosen.subtitles.as_ref().is_some_and(|name| !name.is_empty());
@@ -366,7 +375,8 @@ impl Player {
             if !std::mem::replace(&mut self.heard, true) {
                 let output = self.mpv.get("current-ao").unwrap_or_default();
                 let track = self.mpv.get("aid").unwrap_or_default();
-                crate::log::write(&format!("sound track {track} through {}", if output.is_empty() { "nothing" } else { &output }));
+                let how = if self.at_receiver() { ", untouched" } else { "" };
+                crate::log::write(&format!("sound track {track} through {}{how}", if output.is_empty() { "nothing" } else { &output }));
             }
         }
         let then = picture(self.credits.filter(|_| self.small_credits), before, position, self.in_credits, self.leave_big);
@@ -413,11 +423,40 @@ impl Player {
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         self.mpv.set("mute", if self.muted { "yes" } else { "no" });
+        self.pass_sound_on();
+    }
+
+    pub fn use_receiver(&mut self, on: bool) {
+        self.to_receiver = on;
+        self.pass_sound_on();
+    }
+
+    /// sound for a receiver can't be changed on the way, so it is unpacked here while it is muted or at another speed.
+    /// a clip never is passed on: the receiver would switch over for every preview
+    fn pass_sound_on(&mut self) {
+        let untouched = self.to_receiver && self.mode == Mode::Film && !self.muted && self.speed == 1.0;
+        if untouched == self.untouched {
+            return;
+        }
+        self.untouched = untouched;
+        self.mpv.set("audio-spdif", if untouched { FOR_RECEIVERS } else { "" });
+        // mpv only looks at that when a track begins
+        if let Some(track) = self.mpv.get("aid").filter(|track| track.parse::<i64>().is_ok()) {
+            self.mpv.set("aid", "no");
+            self.mpv.set("aid", &track);
+        }
+    }
+
+    /// does a receiver get this sound as it is? then it also decides how loud it is. mpv unpacks the sound after all when
+    /// nothing there can
+    pub fn at_receiver(&self) -> bool {
+        self.untouched && self.mpv.get("audio-out-params/format").is_some_and(|format| format.starts_with("spdif-"))
     }
 
     pub fn set_speed(&mut self, speed: f64) {
         self.speed = speed;
         self.mpv.set("speed", &speed.to_string());
+        self.pass_sound_on();
     }
 
     pub fn set_subtitle_size(&mut self, size: f64) {
@@ -457,7 +496,7 @@ impl Player {
     /// what the player itself says, for tests
     #[cfg(debug_assertions)]
     pub fn facts(&self) -> String {
-        let names = ["time-pos", "duration", "height", "sub-visibility", "sub-text", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders", "current-ao", "audio-device"];
+        let names = ["time-pos", "duration", "height", "sub-visibility", "sub-text", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders", "current-ao", "audio-device", "audio-out-params/format"];
         let facts = names.map(|name| format!("{name}={}", self.mpv.get(name).unwrap_or_default().chars().take(60).collect::<String>()));
         format!("player {}", facts.join(" | "))
     }
@@ -608,6 +647,37 @@ mod tests {
         assert_eq!(picture(WINDOW, 1267.8, 1268.05, false, false), Then::Shrink);
         assert_eq!(picture(WINDOW, 1200.0, 1200.2, false, false), Then::Nothing);
         assert_eq!(picture(None, 1267.8, 1268.05, false, false), Then::Nothing);
+    }
+
+    /// run it with ATLAS_SILENT=1, MARQUEE_HOME set to an empty folder and ATLAS_SOUND to a file with only dolby or dts in it
+    #[test]
+    #[ignore = "needs mpv and a sound file"]
+    fn a_receiver_gets_the_sound_as_it_is() {
+        let mut player = Player::start(0, &Settings::load(), |_| {}).unwrap();
+        player.mode = Mode::Film;
+        player.mpv.command(&["loadfile", &std::env::var("ATLAS_SOUND").unwrap()]);
+        let becomes = |player: &Player, wanted: bool| {
+            let sound = || player.mpv.get("audio-out-params/format").unwrap_or_default();
+            let end = Instant::now() + Duration::from_secs(5);
+            while (sound().is_empty() || player.at_receiver() != wanted) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(player.at_receiver(), wanted, "it is {}", sound());
+        };
+        becomes(&player, false);
+        player.use_receiver(true);
+        becomes(&player, true);
+        player.toggle_mute();
+        becomes(&player, false);
+        player.toggle_mute();
+        becomes(&player, true);
+        player.set_speed(1.5);
+        becomes(&player, false);
+        player.set_speed(1.0);
+        becomes(&player, true);
+        player.mode = Mode::Clip;
+        player.sound_or_words();
+        becomes(&player, false);
     }
 
     #[test]

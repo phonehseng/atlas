@@ -77,8 +77,8 @@ const INTRO_STAY: Duration = Duration::from_secs(6);
 /// the click that closes a menu also reaches the picture behind it, where it would pause
 const AFTER_MENU: Duration = Duration::from_millis(250);
 /// the choices about playing, by their names in the settings
-const WATCHING: [&str; 11] =
-    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "language", "sound_language", "upscaling", "hwdec"];
+const WATCHING: [&str; 12] =
+    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "language", "sound_language", "passthrough", "upscaling", "hwdec"];
 /// the others that say something to a person who helps
 const ELSEWHERE: [&str; 6] = ["download_size", "get_here", "use_vpn", "vpn_whole_pc", "save_space", "delete_watched"];
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -574,7 +574,7 @@ impl App {
             }
             Do::UsualWatching => {
                 self.settings.forget(&WATCHING);
-                for (key, usual) in [("sub_size", 1.0.into()), ("language", "".into()), ("sound_language", "".into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
+                for (key, usual) in [("sub_size", 1.0.into()), ("language", "".into()), ("sound_language", "".into()), ("passthrough", false.into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
                     self.choose(key, usual);
                 }
             }
@@ -782,6 +782,7 @@ impl App {
         match key {
             "sub_size" => player.set_subtitle_size(value.as_f64().unwrap_or(1.0)),
             "language" | "sound_language" => player.prefer_languages(&self.settings),
+            "passthrough" => player.use_receiver(value == true),
             "upscaling" => player.choose_upscaling(upscale::Wish::from_word(value.as_str().unwrap_or_default())),
             "hwdec" => player.use_graphics_card(value != false),
             _ => {}
@@ -1819,7 +1820,7 @@ impl App {
         }
         let sound = of_kind("audio");
         if !sound.is_empty() {
-            menu.extend([Entry::Line, Entry::Words("Sound".into())]);
+            menu.extend([Entry::Line, Entry::Words(if player.at_receiver() { "Sound, straight to your receiver" } else { "Sound" }.into())]);
             menu.extend(sound);
         }
         menu
