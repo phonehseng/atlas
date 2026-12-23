@@ -282,6 +282,7 @@ impl Getter {
                     moved: now(),
                     tries: 0,
                     again: false,
+                    coming: Vec::new(),
                     before,
                     earlier,
                 });
@@ -312,6 +313,7 @@ impl Getter {
                     moved: now(),
                     tries: 0,
                     again: true,
+                    coming: Vec::new(),
                     before,
                     earlier,
                 });
@@ -431,7 +433,7 @@ impl Getter {
 
     fn look(&mut self) {
         let before: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
-        let mut queues: HashMap<bool, Vec<Value>> = HashMap::new();
+        let mut queues: HashMap<bool, Option<Vec<Value>>> = HashMap::new();
         for at in 0..self.wanted.len() {
             if !self.wanted[at].stage.busy() || matches!(self.wanted[at].stage, Stage::Vpn(..)) {
                 continue;
@@ -455,10 +457,14 @@ impl Getter {
                 continue;
             }
             let queue = queues.entry(film).or_insert_with(|| {
-                let answer = read(&server, "/api/v3/queue?pageSize=500").unwrap_or_default();
-                answer["records"].as_array().cloned().unwrap_or_default()
+                read(&server, "/api/v3/queue?pageSize=500").ok()?["records"]
+                    .as_array()
+                    .cloned()
             });
-            follow(&server, &mut self.wanted[at], queue);
+            // no answer isn't an empty list: the program may only be starting
+            if let Some(queue) = queue {
+                follow(&server, &mut self.wanted[at], queue);
+            }
         }
         let after: Vec<Stage> = self.wanted.iter().map(|one| one.stage.clone()).collect();
         if before != after {

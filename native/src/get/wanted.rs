@@ -118,6 +118,8 @@ pub struct Wanted {
     pub(super) tries: usize,
     /// it has a number already but is to be looked for once more
     pub(super) again: bool,
+    /// what was last seen downloading: numbers of episodes, or of the film. it isn't finished before these are here
+    pub(super) coming: Vec<i64>,
     /// only for shows, and only once sonarr was asked
     pub(super) before: Option<Before>,
     /// the picked parts that were on their way when all of the show was asked for
@@ -164,6 +166,7 @@ impl Wanted {
             moved: now(),
             tries: 0,
             again: false,
+            coming: Vec::new(),
             before: None,
             earlier: None,
         })
@@ -196,6 +199,7 @@ pub(super) fn to_file(one: &Wanted) -> Value {
         "busy": one.stage.busy(),
         "tries": one.tries,
         "next": next,
+        "coming": one.coming,
         "before": one.before.as_ref().map(before_to_file),
         "earlier": one.earlier.as_deref().map(to_file),
     })
@@ -212,22 +216,22 @@ fn before_to_file(before: &Before) -> Value {
     })
 }
 
+fn list(kept: &Value) -> Vec<i64> {
+    kept.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect()
+}
+
 fn before_from_file(kept: &Value) -> Option<Before> {
-    let list = |key: &str| {
-        kept[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_i64)
-            .collect()
-    };
     kept.is_object().then(|| Before {
         new: kept["new"] == true,
         monitored: kept["monitored"] == true,
         news: kept["news"] == true,
         profile: kept["profile"].as_i64().unwrap_or(0),
-        seasons: list("seasons"),
-        episodes: list("episodes"),
+        seasons: list(&kept["seasons"]),
+        episodes: list(&kept["episodes"]),
     })
 }
 
@@ -273,6 +277,7 @@ pub(super) fn from_file(kept: &Value) -> Option<Wanted> {
         moved: now(),
         tries: kept["tries"].as_u64().unwrap_or(0) as usize,
         again: false,
+        coming: list(&kept["coming"]),
         before: before_from_file(&kept["before"]),
         earlier: from_file(&kept["earlier"]).map(Box::new),
     })

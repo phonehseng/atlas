@@ -42,6 +42,7 @@ pub(super) fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
         }
         wanted.since = now();
         wanted.stage = stage;
+        wanted.coming = numbers(mine.iter().copied(), if film { "movieId" } else { "episodeId" });
         if now() - wanted.moved > STUCK {
             // out of the way, so the next search may take another copy
             for id in mine.iter().filter_map(|record| record["id"].as_i64()) {
@@ -56,6 +57,18 @@ pub(super) fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
             wanted.wait(Why::NotShared);
         }
         return;
+    }
+    // the list is empty for a minute after sonarr or the downloads were started anew. what was in it still comes
+    if !wanted.coming.is_empty() {
+        if came(server, film, wanted.number, &wanted.coming) {
+            wanted.coming.clear();
+        } else if now() - wanted.moved > STUCK {
+            wanted.coming.clear();
+            wanted.wait(Why::Nowhere); // somebody took the download away, so it is looked for again
+            return;
+        } else {
+            return;
+        }
     }
     if !wanted.parts.is_empty() {
         let Ok(episodes) = picked(server, wanted.number, &wanted.parts) else {
@@ -109,6 +122,20 @@ pub(super) fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
             Why::Nowhere
         });
     }
+}
+
+/// whether everything that was being downloaded is in the library. no answer means not yet
+fn came(server: &Server, film: bool, number: i64, coming: &[i64]) -> bool {
+    if film {
+        return read(server, &format!("/api/v3/movie/{number}")).is_ok_and(|film| film["hasFile"] == true);
+    }
+    read(server, &format!("/api/v3/episode?seriesId={number}")).is_ok_and(|episodes| {
+        !episodes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|one| one["hasFile"] != true && one["id"].as_i64().is_some_and(|id| coming.contains(&id)))
+    })
 }
 
 /// a long show takes hours, because its episodes are looked for one after the other. says how far that is
@@ -191,7 +218,69 @@ pub(super) fn seconds(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::get::wanted::{from_file, to_file};
     use serde_json::json;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// a sonarr whose list of downloads is empty, and that has one of two episodes until `both`
+    fn just_started(both: Arc<AtomicBool>) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut visitor in listener.incoming().flatten() {
+                let mut asked = [0; 2048];
+                let length = visitor.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..length]).to_string();
+                let answer = if asked.contains("/api/v3/episode") {
+                    json!([{"id": 1, "hasFile": true}, {"id": 2, "monitored": true,
+                        "hasFile": both.load(Ordering::Relaxed)}])
+                } else if asked.contains("/api/v3/series/7") {
+                    json!({"statistics": {"episodeFileCount": 1}})
+                } else {
+                    json!([])
+                }
+                .to_string();
+                let _ = visitor.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        Server::public(&place)
+    }
+
+    #[test]
+    fn a_restart_does_not_make_a_download_finished() {
+        let both = Arc::new(AtomicBool::new(false));
+        let server = just_started(both.clone());
+        let mut show =
+            from_file(&json!({"id": "tt1", "name": "Show", "busy": true, "all": true, "number": 7})).unwrap();
+        let line = json!({"seriesId": 7, "episodeId": 2, "size": 100, "sizeleft": 20});
+        follow(&server, &mut show, &[line]);
+        assert_eq!(show.coming, [2]);
+
+        // atlas and sonarr start anew, and sonarr hasn't asked for the downloads yet
+        let mut show = from_file(&to_file(&show)).unwrap();
+        show.since -= 60.0;
+        follow(&server, &mut show, &[]);
+        assert!(show.stage.busy(), "{:?}", show.stage);
+
+        both.store(true, Ordering::Relaxed);
+        follow(&server, &mut show, &[]);
+        assert_eq!(show.stage, Stage::Done);
+
+        // somebody took it away: looked for again, and not called finished
+        both.store(false, Ordering::Relaxed);
+        (show.stage, show.coming, show.moved) = (Stage::Starting, vec![2], now() - STUCK - 1.0);
+        follow(&server, &mut show, &[]);
+        assert!(matches!(show.stage, Stage::Waiting(..)));
+    }
 
     #[test]
     fn reads_the_time_left() {

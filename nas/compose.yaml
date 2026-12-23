@@ -63,6 +63,8 @@ services:
     <<: *logs
     init: true
     environment: { TZ: "${TZ:-America/New_York}", PROXY_SERVER: "http://vpn:8888" }
+    # its own check comes once in 15 minutes, so for that long nobody would know that it is ready
+    healthcheck: { interval: 30s, start_period: 60s, timeout: 10s, retries: 3 }
     restart: unless-stopped
     profiles: [downloads]
 

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 /// somebody may be copying a whole collection, so it looks again every now and then
 const EVERY: Duration = Duration::from_secs(1800);
+/// a program that doesn't answer is often only starting
+const SOON: Duration = Duration::from_secs(60);
 
 pub fn start() {
     std::thread::spawn(|| {
@@ -17,18 +19,20 @@ pub fn start() {
         let mut unknown = HashSet::new();
         loop {
             let helpers = Helpers::find(Path::new(""), true);
+            let mut next = EVERY;
             for film in [true, false] {
                 let Some(server) = helpers.server(if film { "radarr" } else { "sonarr" }) else {
                     continue;
                 };
                 if let Err(why) = look(server, film, &mut unknown) {
+                    next = SOON;
                     crate::log::write(&format!(
                         "the {} that are here weren't looked at: {why}",
                         if film { "films" } else { "shows" }
                     ));
                 }
             }
-            std::thread::sleep(EVERY);
+            std::thread::sleep(next);
         }
     });
 }
