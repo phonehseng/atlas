@@ -71,7 +71,7 @@ pub const PEEK_TIMER: usize = 4;
 /// the line in the search bar that shows where letters go
 pub const CARET_TIMER: usize = 5;
 /// the choices about playing, by their names in the settings
-const WATCHING: [&str; 12] = [
+const WATCHING: [&str; 13] = [
     "fullscreen_on_play",
     "autoplay_next",
     "skip_intros",
@@ -81,6 +81,7 @@ const WATCHING: [&str; 12] = [
     "sub_size",
     "language",
     "sound_language",
+    "anime_sound",
     "passthrough",
     "upscaling",
     "hwdec",
@@ -391,6 +392,7 @@ impl App {
                     ("sub_size", 1.0.into()),
                     ("language", "".into()),
                     ("sound_language", "".into()),
+                    ("anime_sound", "".into()),
                     ("passthrough", false.into()),
                     ("upscaling", "auto".into()),
                     ("hwdec", true.into()),

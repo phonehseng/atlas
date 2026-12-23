@@ -12,7 +12,7 @@ use crate::gfx::{Canvas, Rect, font, icon};
 use crate::health::Fix;
 use crate::languages::LANGUAGES;
 use crate::nas;
-use crate::player::{AS_MADE, SUBTITLE_SIZES};
+use crate::player::{AS_MADE, DUBBED, SUBBED, SUBTITLE_SIZES, is_subbed};
 use crate::upscale::{Method, Wish};
 use serde_json::Value;
 
@@ -370,8 +370,7 @@ pub fn watching(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     pen.heading(canvas, "Your language");
     pen.words(
         canvas,
-        "For subtitles, what is spoken and trailers. New downloads get subtitles in it too, when they \
-        aren't spoken in it.",
+        "For subtitles, what is spoken and trailers. New downloads get subtitles in it too.",
         SOFT,
     );
     let mine = crate::player::language(&app.settings);
@@ -427,6 +426,22 @@ pub fn watching(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             .map(|language| (language, language == now, Do::Choose("sound_language", language.into()))),
     );
     pen.choices(app, canvas, list);
+
+    pen.heading(canvas, "Anime");
+    pen.words(
+        canvas,
+        "Subbed is spoken in Japanese, with subtitles. Dubbed is spoken in your language, when the video has that.",
+        SOFT,
+    );
+    let subbed = is_subbed(&app.settings);
+    pen.choices(
+        app,
+        canvas,
+        vec![
+            ("Subbed", subbed, Do::Choose("anime_sound", SUBBED.into())),
+            ("Dubbed", !subbed, Do::Choose("anime_sound", DUBBED.into())),
+        ],
+    );
 
     pen.heading(canvas, "Receiver or soundbar");
     pen.switch(

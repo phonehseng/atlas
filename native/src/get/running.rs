@@ -158,9 +158,7 @@ impl Getter {
         else {
             return;
         };
-        if !self.language.is_empty()
-            && let Err(why) = languages::fetch(&bazarr, &self.language)
-        {
+        if let Err(why) = languages::fetch(&bazarr, &self.language) {
             crate::log::write(&format!("bazarr looks for subtitles as before: {why}"));
         }
     }

@@ -40,12 +40,14 @@ async function openPlayer(id) {
   const item = await jelly(`/Items/${id}?userId=${user()}`);
   const segments = await jelly(`/MediaSegments/${id}`).catch(() => null);
   let after = null;
+  let show = item;
   if (item.SeriesId) {
+    show = await jelly(`/Items/${item.SeriesId}?userId=${user()}`).catch(() => item);
     const near = await list(`/Shows/${item.SeriesId}/Episodes?userId=${user()}&adjacentTo=${id}`).catch(() => []);
     after = near[near.findIndex((one) => one.Id === id) + 1] || null;
   }
   if (number !== page) return;
-  playing = new Player(item, segments?.Items || [], after);
+  playing = new Player(item, segments?.Items || [], after, isAnime(show));
   await playing.start((item.UserData?.PlaybackPositionTicks || 0) / 1e7);
 }
 
@@ -63,8 +65,8 @@ const corners = (full) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="
   : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"}"/></svg>`;
 
 class Player {
-  constructor(item, segments, after) {
-    Object.assign(this, { item, segments, after, sound: null, words: null, hls: null, source: null, closed: false });
+  constructor(item, segments, after, anime) {
+    Object.assign(this, { item, segments, after, anime, sound: null, words: null, hls: null, source: null, closed: false });
     this.video = el("video", { playsInline: true, crossOrigin: "anonymous" });
     this.line = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Place in the film", oninput: () => this.seek(Number(this.line.value)) });
     this.time = el("span");
@@ -76,7 +78,7 @@ class Player {
       ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => el("option", { value: rate, selected: rate === 1 }, rate === 1 ? "Normal speed" : rate + "×")));
     this.quality = el("select", { "aria-label": "Quality", onchange: () => { kept.set("rate", this.quality.value); this.start(this.video.currentTime); } },
       ...[["", "Best quality"], ["8000000", "Less data"], ["3000000", "Slow internet"]].map(([value, name]) => el("option", { value, selected: value === kept.get("rate") }, name)));
-    this.sounds = el("select", { "aria-label": "Sound", onchange: () => { this.sound = Number(this.sounds.value); this.start(this.video.currentTime); } });
+    this.sounds = el("select", { "aria-label": "Sound", onchange: () => this.chooseSound(Number(this.sounds.value)) });
     this.whole = el("button", { class: "sign", onclick: () => this.full() });
     this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
     const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
@@ -182,13 +184,14 @@ class Player {
     return this.source.MediaStreams.filter((one) => one.Type === kind);
   }
 
-  /** the sound in the person's own language, when the video would begin with another one. null: it is fine as it is */
+  /** the sound in the language it should be heard in, when the video would begin with another one. null: it is fine as it is */
   spoken() {
-    if (this.sound !== null || kept.get("spoken") === "made") return null;
+    if (this.sound !== null || (!this.anime && kept.get("spoken") === "made")) return null;
+    const language = this.anime && subbed() ? "ja" : myLanguage();
     const sounds = this.streams("Audio");
     const usual = sounds.find((one) => one.Index === this.source.DefaultAudioStreamIndex) || sounds[0];
-    if (!usual || speaks(usual.Language, myLanguage())) return null;
-    const mine = sounds.find((one) => speaks(one.Language, myLanguage()) && !/comment|descri/i.test(one.DisplayTitle + one.Title));
+    if (!usual || speaks(usual.Language, language)) return null;
+    const mine = sounds.find((one) => speaks(one.Language, language) && !/comment|descri/i.test(one.DisplayTitle + one.Title));
     return mine ? mine.Index : null;
   }
 
@@ -203,16 +206,32 @@ class Player {
     if (this.words === null) {
       // without a choice they come when something else is spoken
       const heard = sounds.find((one) => one.Index === now)?.Language;
-      const wish = kept.get("subs") || (heard && heard !== "und" && !speaks(heard, myLanguage()) ? myLanguage() : "off");
+      // subbed anime needs them, also when they are off for the rest
+      const chosen = this.anime && subbed() && speaks(heard, "ja") && kept.get("subs") === "off" ? myLanguage() : kept.get("subs");
+      const wish = chosen || (heard && heard !== "und" && !speaks(heard, myLanguage()) ? myLanguage() : "off");
       const right = (one) => one.IsTextSubtitleStream && (one.Language === wish || Boolean(LANGUAGES[wish]) && speaks(one.Language, wish));
       // one in a file of its own comes at once. for one inside the film jellyfin first reads all of the film
       const whole = subs.filter((one) => right(one) && !one.IsForced);
-      const plain = (list) => list.find((one) => !one.IsHearingImpaired) || list[0];
+      // some only translate signs and songs
+      const partial = (one) => /sign|song/i.test(`${one.DisplayTitle} ${one.Title}`);
+      const plain = (list) => list.find((one) => !one.IsHearingImpaired && !partial(one)) || list.find((one) => !partial(one)) || list[0];
       const fit = plain(whole.filter((one) => one.IsExternal)) || plain(whole) || subs.find(right);
       this.words = fit ? fit.Index : -1;
     }
     this.subs.replaceChildren(el("option", { value: -1 }, "No subtitles"), ...subs.map((one) => el("option", { value: one.Index, selected: one.Index === this.words }, name(one))));
     this.subs.hidden = !subs.length;
+  }
+
+  /** for anime this is the choice between subbed and dubbed, so the next episodes begin that way too */
+  chooseSound(index) {
+    this.sound = index;
+    const language = this.streams("Audio").find((one) => one.Index === index)?.Language;
+    if (this.anime && (speaks(language, "ja") || speaks(language, myLanguage()))) {
+      kept.set("anime", speaks(language, "ja") ? "subbed" : "dubbed");
+      this.words = null; // the other sound needs others, or none
+      this.drawn = undefined;
+    }
+    this.start(this.video.currentTime);
   }
 
   chooseWords(value) {

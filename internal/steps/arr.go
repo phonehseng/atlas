@@ -756,9 +756,8 @@ func runBazarr(c *Ctx) error {
 	}
 	st.SetKey("bazarr", key)
 
-	// One profile: English subtitles, skipped when the audio is already English (so anime and foreign
-	// films get subtitles, English shows are left alone).
-	profile := `[{"profileId":1,"name":"English","cutoff":null,"items":[{"id":1,"language":"en","audio_exclude":"True",` +
+	// one profile: english subtitles, also when the audio is english, because many read along
+	profile := `[{"profileId":1,"name":"English","cutoff":null,"items":[{"id":1,"language":"en","audio_exclude":"False",` +
 		`"audio_only_include":"False","hi":"False","forced":"False"}],"mustContain":[],"mustNotContain":[],"originalFormat":false,"tag":null}]`
 	form := url.Values{}
 	set := func(k, v string) { form.Set(k, v) }

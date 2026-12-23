@@ -38,7 +38,7 @@ impl App {
         let Some(player) = &mut self.player else { return };
         match key {
             "sub_size" => player.set_subtitle_size(value.as_f64().unwrap_or(1.0)),
-            "language" | "sound_language" => player.prefer_languages(&self.settings),
+            "language" | "sound_language" | "anime_sound" => player.prefer_languages(&self.settings),
             "passthrough" => player.use_receiver(value == true),
             "upscaling" => player.choose_upscaling(upscale::Wish::from_word(value.as_str().unwrap_or_default())),
             "hwdec" => player.use_graphics_card(value != false),

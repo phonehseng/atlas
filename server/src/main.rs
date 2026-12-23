@@ -7,6 +7,7 @@ mod app;
 mod asks;
 mod autostart;
 mod backup;
+mod beside;
 mod door;
 mod follow;
 mod helpers;
@@ -81,6 +82,7 @@ fn main() {
     adopt::start();
     sweep::start();
     backup::start(home.clone());
+    beside::start();
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
     web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, home.join("tidy"));
 }

@@ -87,7 +87,7 @@ services:
     volumes: ["./data/sonarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
 
-  # finds english subtitles for what isn't spoken in english
+  # finds english subtitles, or those in the language chosen in atlas
   bazarr:
     image: lscr.io/linuxserver/bazarr:latest
     container_name: atlas-bazarr

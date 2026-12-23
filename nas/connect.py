@@ -195,7 +195,7 @@ def subtitles(radarr, sonarr):
     key = re.search(r"^auth:\n(?:  .*\n)*?  apikey: '?([^'\s]+)", settings.read_text(), re.M).group(1)
     english = [{"profileId": 1, "name": "English", "cutoff": None, "mustContain": [], "mustNotContain": [],
                 "originalFormat": False, "tag": None, "items": [{
-                    "id": 1, "language": "en", "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}]}]
+                    "id": 1, "language": "en", "audio_exclude": "False", "audio_only_include": "False", "hi": "False", "forced": "False"}]}]
     with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:6767/api/system/languages/profiles", headers={"X-API-KEY": key}), timeout=60) as answer:
         chosen = json.load(answer)
     # a language that was chosen in atlas since stays

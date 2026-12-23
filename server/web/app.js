@@ -25,6 +25,14 @@ const myLanguage = () => (LANGUAGES[kept.get("language")] ? kept.get("language")
 /** is this code, of either kind, the language with this short one? */
 const speaks = (code, language) => Boolean(code) && (code === language || LANGUAGES[language].includes(code));
 
+/** is anime heard in japanese, with subtitles? without a choice it is like everything else */
+const subbed = () => (kept.get("anime") || (kept.get("spoken") === "made" ? "subbed" : "dubbed")) === "subbed";
+/** jellyfin has no kind for anime, but its tags or its japanese name say it */
+const isAnime = (item) => {
+  const has = (list, name) => (item[list] || []).some((one) => one.toLowerCase() === name);
+  return has("Tags", "anime") || has("Genres", "anime") || (has("Genres", "animation") && /[\u3040-\u30ff\u4e00-\u9fff]/.test(item.OriginalTitle || ""));
+};
+
 let jellyfin = "";
 /** counts pages, so an answer that comes late doesn't end up on another one */
 let page = 0;
@@ -353,9 +361,15 @@ function languages(decides) {
   } }, ...Object.entries(LANGUAGES).map(([code, [name]]) => el("option", { value: code, selected: code === myLanguage() }, name)));
   const spoken = el("select", { "aria-label": "Spoken language", onchange: () => kept.set("spoken", spoken.value) },
     el("option", { value: "" }, "Spoken in my language if it can be"), el("option", { value: "made", selected: kept.get("spoken") === "made" }, "Spoken as it was made"));
+  const now = kept.get("subs");
+  const subs = el("select", { "aria-label": "Subtitles", onchange: () => kept.set("subs", subs.value === "on" ? myLanguage() : subs.value) },
+    ...[["", "Subtitles when I need them"], ["on", "Subtitles always"], ["off", "No subtitles"]].map(([value, name]) =>
+      el("option", { value, selected: value === (now && now !== "off" ? "on" : now) }, name)));
+  const anime = el("select", { "aria-label": "Anime", onchange: () => kept.set("anime", anime.value) },
+    el("option", { value: "subbed", selected: subbed() }, "Anime subbed, in Japanese"), el("option", { value: "dubbed", selected: !subbed() }, "Anime dubbed, in my language"));
   return el("section", { style: "max-width:640px" }, el("h1", {}, "Your language"),
     el("p", {}, `For subtitles, what is spoken and trailers, in this browser.${decides ? " New downloads get subtitles in it too, for everybody." : ""}`),
-    el("div", { class: "buttons" }, choice, spoken), words);
+    el("div", { class: "buttons" }, choice, subs, spoken, anime), words);
 }
 
 /** the programs behind atlas, for somebody who wants to look into them */

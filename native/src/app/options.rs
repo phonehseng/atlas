@@ -2,7 +2,7 @@
 use super::{App, SPEEDS};
 use crate::library::Kind;
 use crate::menu::{Entry, Pick};
-use crate::player::{Player, SUBTITLE_SIZES, Tracks, wanted_track};
+use crate::player::{JAPANESE, Player, SUBTITLE_SIZES, Tracks, is_subbed, language_in, wanted_track};
 use crate::upscale::{self, Method};
 use serde_json::Value;
 use std::time::Instant;
@@ -31,10 +31,14 @@ impl App {
             .map(str::to_string);
         // on without a language yet: the player picks one
         let wish = on.filter(|on| !on || !name.is_empty());
-        Tracks {
-            subtitles: wish.map(|on| if on { name.to_string() } else { String::new() }),
-            sound,
+        let mut subtitles = wish.map(|on| if on { name.to_string() } else { String::new() });
+        // subbed anime needs them, also when they are off for the rest. by name, because the first ones in a file often
+        // only translate signs and songs
+        let japanese = sound.as_ref().is_none_or(|sound| language_in(sound) == JAPANESE);
+        if self.is_anime(index) && is_subbed(&self.settings) && japanese && on != Some(true) {
+            subtitles = Some(crate::player::language(&self.settings));
         }
+        Tracks { subtitles, sound }
     }
 
     fn choose_track(&mut self, kind: &str, id: &str, name: &str) {

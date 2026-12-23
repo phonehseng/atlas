@@ -70,6 +70,8 @@ pub struct Player {
     /// they were added, and one of them may be the right one
     words_coming: bool,
     language: String,
+    /// the codes of what anime should be spoken in, and everything else
+    spoken: (String, String),
     pub speed: f64,
     /// the size of the subtitles, 1 for normal, and how many seconds later than written they show
     pub subtitle_size: f64,
@@ -118,7 +120,7 @@ impl Player {
             ("priority", "abovenormal".into()),
             ("sub-auto", "fuzzy".into()),
             ("slang", format!("{},eng,en", languages::codes(&language))),
-            ("alang", spoken(settings)),
+            ("alang", spoken(settings, false)),
             ("subs-with-matching-audio", "forced".into()),
             ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "42".into()),
@@ -173,6 +175,7 @@ impl Player {
             words: Vec::new(),
             words_coming: false,
             language: if language.is_empty() { "eng".into() } else { language },
+            spoken: (spoken(settings, true), spoken(settings, false)),
             speed: 1.0,
             subtitle_size: size,
             subtitle_delay: 0.0,
@@ -216,6 +219,8 @@ impl Player {
                 .is_some_and(|show| library.items[show].anime);
         self.trailer = false;
         self.mpv.begin(mode == Mode::Film, anime);
+        self.mpv
+            .set("alang", if anime { &self.spoken.0 } else { &self.spoken.1 });
         let place = if title.remote {
             nas::video(&title.id).unwrap_or_default()
         } else {
@@ -276,6 +281,7 @@ impl Player {
         self.position = 0.0;
         self.duration = 0.0;
         self.mpv.begin(false, false);
+        self.mpv.set("alang", &self.spoken.1);
         self.sound_or_words();
         self.beside(Some(trailer));
         self.forget_words();
@@ -575,7 +581,7 @@ impl Player {
         self.language = language(settings);
         self.mpv
             .set("slang", &format!("{},eng,en", languages::codes(&self.language)));
-        self.mpv.set("alang", &spoken(settings));
+        self.spoken = (spoken(settings, true), spoken(settings, false));
     }
 
     pub fn use_graphics_card(&self, on: bool) {
@@ -791,12 +797,36 @@ pub fn language(settings: &Settings) -> String {
 /// what stands for the sound a film was made with
 pub const AS_MADE: &str = "original";
 
-/// the codes of the language it should be spoken in; none leaves it as the film was made
-fn spoken(settings: &Settings) -> String {
-    match settings.text("sound_language").as_str() {
-        "" => languages::codes(&language(settings)),
-        name => languages::codes(name),
+/// how anime is heard: in japanese with subtitles, or in the person's own language
+pub const SUBBED: &str = "subbed";
+pub const DUBBED: &str = "dubbed";
+
+/// without a choice for anime it is like everything else
+pub fn is_subbed(settings: &Settings) -> bool {
+    subbed(&settings.text("anime_sound"), &settings.text("sound_language"))
+}
+
+fn subbed(anime: &str, usual: &str) -> bool {
+    match anime {
+        SUBBED => true,
+        DUBBED => false,
+        _ => usual == AS_MADE || usual == JAPANESE,
     }
+}
+
+pub const JAPANESE: &str = "Japanese";
+
+/// the codes of the language it should be spoken in; none leaves it as the film was made
+fn spoken(settings: &Settings, anime: bool) -> String {
+    let usual = settings.text("sound_language");
+    let name = if anime && is_subbed(settings) {
+        JAPANESE.into()
+    } else if usual.is_empty() || anime && settings.text("anime_sound") == DUBBED {
+        language(settings)
+    } else {
+        usual
+    };
+    languages::codes(&name)
 }
 
 fn language_name(code: &str) -> String {
@@ -878,6 +908,14 @@ mod tests {
         assert_eq!(picture(WINDOW, 1391.9, 1392.1, true, false), Then::Grow);
         assert_eq!(picture(WINDOW, 1300.0, 1100.0, true, false), Then::Grow);
         assert_eq!(picture(WINDOW, 1392.2, 1392.4, false, false), Then::Nothing);
+    }
+
+    #[test]
+    fn anime_is_like_the_rest_until_somebody_chooses() {
+        assert!(!subbed("", "") && !subbed("", "English"));
+        assert!(subbed("", AS_MADE) && subbed("", JAPANESE));
+        assert!(subbed(SUBBED, "English") && !subbed(DUBBED, AS_MADE));
+        assert!(!languages::codes(JAPANESE).is_empty());
     }
 
     #[test]

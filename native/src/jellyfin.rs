@@ -8,8 +8,7 @@ use std::collections::HashMap;
 
 const TICKS: f64 = 10_000_000.0;
 const PAGE: usize = 1000;
-const FIELDS: &str =
-    "Overview,Genres,ProductionYear,OfficialRating,CommunityRating,Path,ProviderIds,DateCreated,SortName";
+const FIELDS: &str = "Overview,Genres,ProductionYear,OfficialRating,CommunityRating,Path,ProviderIds,DateCreated,SortName,Tags,OriginalTitle";
 
 /// what an entry is called that comes from the server on this pc, or from the one on a nas
 pub const HERE: &str = "jellyfin";
@@ -243,10 +242,23 @@ pub fn segments(db: &Connection, server: &Server, id: &str) -> Result<String, St
     Ok(data)
 }
 
+/// a server with one folder for all shows doesn't say which are anime, but their tags or japanese names do
+fn is_anime(item: &Value) -> bool {
+    let has = |list: &str, name: &str| {
+        let list = item[list].as_array().into_iter().flatten();
+        list.filter_map(Value::as_str).any(|one| one.eq_ignore_ascii_case(name))
+    };
+    let japanese = |letter: char| matches!(letter, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}');
+    let name = item["OriginalTitle"].as_str().unwrap_or_default();
+    has("Tags", "anime") || has("Genres", "Anime") || has("Genres", "Animation") && name.contains(japanese)
+}
+
 fn row(item: &Value, shelf: &str, source: &str) -> Value {
     let id = item["Id"].as_str().unwrap_or_default();
     let kind = item["Type"].as_str().unwrap_or_default();
-    let shelf = if shelf == "mixed" {
+    let shelf = if kind != "Episode" && is_anime(item) {
+        "anime"
+    } else if shelf == "mixed" {
         if kind == "Movie" { "movies" } else { "shows" }
     } else {
         shelf
@@ -356,6 +368,22 @@ mod tests {
                 .unwrap()
                 .starts_with("/nas/Items/c/")
         );
+    }
+
+    #[test]
+    fn anime_is_known_in_a_folder_with_other_shows() {
+        let shelf = |item: Value| row(&item, "shows", NAS)["library"].as_str().unwrap().to_string();
+        let show = |genre: &str, name: &str, tag: &str| {
+            shelf(json!({"Id": "a", "Type": "Series", "Genres": [genre], "OriginalTitle": name, "Tags": [tag]}))
+        };
+        assert_eq!(
+            show("Animation", "\u{9032}\u{6483}\u{306e}\u{5de8}\u{4eba}", "gore"),
+            "anime"
+        );
+        assert_eq!(show("Animation", "Cyberpunk: Edgerunners", "anime"), "anime");
+        // drawn, but made in english
+        assert_eq!(show("Animation", "INVINCIBLE", "adult animation"), "shows");
+        assert_eq!(show("Drama", "\u{6df1}\u{591c}\u{98df}\u{5802}", "cooking"), "shows");
     }
 
     #[test]

@@ -60,10 +60,19 @@ pub fn key_in(settings: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
-/// bazarr looks for subtitles in this language from now on. everything else about its settings stays
+/// bazarr looks for subtitles in this language from now on. everything else about its settings stays.
+/// without a language it keeps its own, and only stops leaving out what is spoken in it, which earlier setups chose
 pub fn fetch(bazarr: &Server, code: &str) -> Result<(), String> {
     let mut profiles = read(bazarr, "/api/system/languages/profiles")?;
-    if !is_known(code) || profiles[0]["items"][0]["language"] == code {
+    let own = profiles[0]["items"][0]["language"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // more than one is somebody's own work
+    let ours = profiles.as_array().is_some_and(|list| list.len() == 1);
+    let code = if code.is_empty() && ours { &own } else { code };
+    let first = &profiles[0]["items"][0];
+    if !is_known(code) || first["language"] == code && first["audio_exclude"] == "False" {
         return Ok(());
     }
     turn(&mut profiles, code);
@@ -96,11 +105,12 @@ fn turn(profiles: &mut Value, code: &str) {
         );
     }
     let first = &mut list[0];
-    // skipped when it is spoken in that language already
     let mut item = first["items"].get(0).cloned().unwrap_or(
-        json!({"id": 1, "audio_exclude": "True", "audio_only_include": "False", "hi": "False", "forced": "False"}),
+        json!({"id": 1, "audio_exclude": "False", "audio_only_include": "False", "hi": "False", "forced": "False"}),
     );
     item["language"] = code.into();
+    // many read along with their own language too, so also when it is spoken in it
+    item["audio_exclude"] = "False".into();
     first["name"] = name.into();
     first["items"] = json!([item]);
     first["cutoff"] = Value::Null;
@@ -117,7 +127,7 @@ mod tests {
         turn(&mut profiles, "es");
         assert_eq!(
             profiles[0]["items"][0],
-            json!({"id": 1, "language": "es", "audio_exclude": "True", "hi": "False"})
+            json!({"id": 1, "language": "es", "audio_exclude": "False", "hi": "False"})
         );
         assert_eq!(
             (&profiles[0]["name"], &profiles[1]["name"]),
