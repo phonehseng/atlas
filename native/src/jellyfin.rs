@@ -38,7 +38,7 @@ pub fn pull(db: &Connection, server: &Server, user: &str, source: &str) -> Resul
         let mut start = 0;
         loop {
             let page = ask(format!(
-                "/Items?userId={user}&ParentId={view}&Recursive=true&IncludeItemTypes=Movie,Series,Episode&Fields={FIELDS}\
+                "/Items?userId={user}&ParentId={view}&Recursive=true&IncludeItemTypes=Movie,Series,Episode&CollapseBoxSetItems=false&Fields={FIELDS}\
                  &EnableImageTypes=Primary,Backdrop,Thumb&SortBy=SortName&StartIndex={start}&Limit={PAGE}"
             ))?;
             let items = page["Items"].as_array().cloned().unwrap_or_default();

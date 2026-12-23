@@ -93,6 +93,8 @@ pub enum View {
     Shelf(Shelf),
     Search,
     Title(usize),
+    /// the films of one series
+    Set(String),
     /// where downloads come from
     Sources,
     /// saving space, on or off

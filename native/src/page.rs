@@ -131,7 +131,8 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Home => home(app, canvas, area),
         View::Shelf(shelf) => {
             let list = app.library.shelf(shelf);
-            grid(app, canvas, area, &list, "Nothing here yet.")
+            let list = app.library.folded(&list);
+            grid(app, canvas, area, &list, "Nothing here yet.", true)
         }
         View::Search => {
             let mut list = if app.query.is_empty() { Vec::new() } else { app.library.search(&app.query) };
@@ -139,9 +140,11 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             let beyond: Vec<usize> = app.found.1.iter().copied().filter(|title| asked && !list.contains(title)).collect();
             list.extend(beyond);
             let nothing = if app.query.is_empty() { "Type a title.".into() } else { if asked && app.offline { "This title isn't on your PC, and the internet can't be reached to look for it.".into() } else if asked { format!("Nothing is called \u{201c}{}\u{201d}.", app.query) } else { "Searching\u{2026}".into() } };
-            grid(app, canvas, area, &list, &nothing)
+            // somebody who types a name looks for one film, so here each stands for itself
+            grid(app, canvas, area, &list, &nothing, false)
         }
         View::Title(title) => watch(app, canvas, area, title),
+        View::Set(set) => films_of(app, canvas, area, &set),
         View::Sources => sources(app, canvas, area),
         View::Space => space(app, canvas, area),
         View::Programs => programs(app, canvas, area),
@@ -342,14 +345,17 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         y = first_start(app, canvas, left, y, usable);
     }
     let carry_on = app.library.carry_on(across);
-    let recommended = app.taste.recommend(&app.library, across * 3);
-    let newest = app.library.newest(across * 2);
+    // a series takes one place, so more is asked for than fits
+    let few = |list: Vec<usize>, limit| app.library.folded(&list).into_iter().take(limit).collect::<Vec<_>>();
+    let recommended = few(app.taste.recommend(&app.library, across * 6), across * 3);
+    let newest = few(app.library.newest(across * 6), across * 2);
     let beyond = app.feed.clone();
     let coming: Vec<usize> = app.on_its_way().filter_map(|one| app.library.find(&one.item.id)).collect();
     for (heading, list) in [("Downloading", coming), ("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
         if !list.is_empty() {
             canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
-            y = cells(app, canvas, area, y + 40.0, &list) + 16.0;
+            let folded = matches!(heading, "For you" | "New");
+            y = cells(app, canvas, area, y + 40.0, &list, folded) + 16.0;
         }
     }
     y = go_on(app, canvas, Rect::new(left, y, usable, area.1));
@@ -740,21 +746,31 @@ fn first_start(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, usable: f3
     y + 164.0
 }
 
-fn grid(app: &mut App, canvas: &mut Canvas, area: (f32, f32), list: &[usize], nothing: &str) -> f32 {
+/// all films of a series, under its name
+fn films_of(app: &mut App, canvas: &mut Canvas, area: (f32, f32), set: &str) -> f32 {
+    let (left, usable) = column(area.0);
+    let films = app.library.set(set).to_vec();
+    let y = TOP + 6.0 - app.scroll;
+    canvas.text(&app.library.set_name(&films), Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    cells(app, canvas, area, y + 48.0, &films, false) + app.scroll + EDGE
+}
+
+/// `folded` says that a film stands for its whole series
+fn grid(app: &mut App, canvas: &mut Canvas, area: (f32, f32), list: &[usize], nothing: &str, folded: bool) -> f32 {
     let y = TOP + 8.0 - app.scroll;
     if list.is_empty() && app.loaded {
         let (left, usable) = column(area.0);
         canvas.text(nothing, Rect::new(left, y, usable, 26.0), font(16), SOFT);
         return 0.0;
     }
-    cells(app, canvas, area, y, list) + app.scroll + EDGE
+    cells(app, canvas, area, y, list, folded) + app.scroll + EDGE
 }
 
 fn columns(usable: f32) -> usize {
     (((usable + GAP) / (CELL + GAP)).floor() as usize).max(1)
 }
 
-fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &[usize]) -> f32 {
+fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &[usize], folded: bool) -> f32 {
     let (left, usable) = column(area.0);
     let across = columns(usable);
     let width = ((usable - GAP * (across - 1) as f32) / across as f32).floor();
@@ -763,10 +779,28 @@ fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &
         let x = left + (n % across) as f32 * (width + GAP);
         let y = top + (n / across) as f32 * height;
         if y + height > 0.0 && y < area.1 {
-            cell(app, canvas, Rect::new(x, y, width, height - GAP), *item);
+            let place = Rect::new(x, y, width, height - GAP);
+            let films = if folded { app.library.set(&app.library.items[*item].set).to_vec() } else { Vec::new() };
+            if films.len() > 1 { pile(app, canvas, place, &films) } else { cell(app, canvas, place, *item) }
         }
     }
     top + list.len().div_ceil(across) as f32 * height
+}
+
+/// a series of films: looks like one with more behind it, and opens the list of them
+fn pile(app: &mut App, canvas: &mut Canvas, place: Rect, films: &[usize]) {
+    let over = place.y + place.h > TOP && app.mouse.1 > TOP && place.holds(app.mouse.0, app.mouse.1);
+    let glow = app.glow(GLOW_CELL + films[0] as u64, over);
+    let picture = Rect::new(place.x, place.y, place.w, place.h - CAPTION);
+    for (step, rgb) in [(2.0, PANEL), (1.0, RAISED)] {
+        let up = step * (4.0 + 2.0 * glow);
+        canvas.round(Rect::new(picture.x + step * 9.0, picture.y - up, picture.w - step * 18.0, picture.h), ROUND, rgb);
+    }
+    thumbnail(app, canvas, picture, films[0], ROUND, 1.0);
+    let y = picture.bottom() + 9.0;
+    canvas.text(&app.library.set_name(films), Rect::new(place.x, y, place.w, 20.0), font(14).bold(), TEXT);
+    canvas.text(&format!("{} movies", films.len()), Rect::new(place.x, y + 20.0, place.w, 18.0), font(13), mix(SOFT, TEXT, glow * 0.5));
+    app.zones.push((place, Do::Go(View::Set(app.library.items[films[0]].set.clone()))));
 }
 
 fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
@@ -780,6 +814,7 @@ fn cell(app: &mut App, canvas: &mut Canvas, place: Rect, index: usize) {
     let larger = Rect::new(picture.x - grow, picture.y - grow, picture.w + grow * 2.0, picture.h + grow * 2.0);
     let missing = app.library.items[index].missing;
     thumbnail(app, canvas, larger, index, ROUND, if missing { FAINT_ART + 0.45 * glow } else { 1.0 });
+    progress(app, canvas, larger, index);
     if missing {
         canvas.text(GET, Rect::new(picture.right() - 30.0, picture.bottom() - 30.0, 22.0, 22.0), icon(16), mix(SOFT, TEXT, glow));
     }
@@ -801,6 +836,10 @@ fn thumbnail(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize, ra
         canvas.draw_picture(&shown.picture, picture, radius, (age / FADE).min(1.0) * strength);
         app.moving |= age < FADE;
     }
+}
+
+/// a line along the bottom of a picture shows how much of the title was watched
+fn progress(app: &App, canvas: &mut Canvas, picture: Rect, index: usize) {
     let watched = app.library.watched(index);
     let runtime = app.library.items[index].runtime;
     if watched.position > 0.0 && runtime > 0.0 {
@@ -1224,6 +1263,7 @@ fn side_row(app: &mut App, canvas: &mut Canvas, list: Rect, y: f32, index: usize
     let picture = Rect::new(row.x + 8.0, y + 8.0, 128.0, 72.0);
     let strength = if app.library.items[index].missing { FAINT_ART + 0.45 * glow } else { 1.0 };
     thumbnail(app, canvas, picture, index, 7.0, strength);
+    progress(app, canvas, picture, index);
     let x = picture.right() + 14.0;
     let wide = row.right() - x - 10.0;
     let look = font(14).bold().wrap();

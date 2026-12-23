@@ -89,6 +89,35 @@ function card(item) {
     el("b", {}, episode ? item.SeriesName : item.Name), el("small", {}, String(under)));
 }
 
+/** the number of the film series something is part of, like all of harry potter */
+const setOf = (item) => (item.Type === "Movie" && item.ProviderIds?.TmdbCollection) || "";
+
+/** what the names of the films have in common, as nobody else says what a series is called */
+function setName(films) {
+  const bare = (word) => word.replace(/[:,-]+$/, "");
+  const names = films.map((film) => film.Name.split(/\s+/));
+  const end = names[0].findIndex((word, at) => names.some((name) => bare(name[at] || "") !== bare(word)));
+  const shared = end < 0 ? names[0] : names[0].slice(0, end);
+  while (shared.length && ["", "&", "a", "and", "of", "part", "the"].includes(bare(shared.at(-1)).toLowerCase())) shared.pop();
+  return bare(shared.join(" ")) || films[0].Name;
+}
+
+/** cards where the films of one series share a single one. `every` is all that is here, which may be more than is shown */
+function piles(items, every) {
+  const done = new Set();
+  return items.map((item) => {
+    const set = setOf(item);
+    const films = set ? every.filter((one) => setOf(one) === set) : [];
+    if (films.length < 2) return card(item);
+    if (done.has(set)) return null;
+    done.add(set);
+    films.sort((a, b) => (a.ProductionYear || 0) - (b.ProductionYear || 0));
+    const front = items.find((one) => one.Id === films[0].Id) || item;
+    return el("a", { class: "card pile", href: `#/set/${set}` },
+      el("div", { class: "art" }, image(picture(front))), el("b", {}, setName(films)), el("small", {}, `${films.length} movies`));
+  }).filter(Boolean);
+}
+
 function missing(item) {
   return el("a", { class: "card missing", href: `#/get/${item.kind}/${item.id}` },
     el("div", { class: "art" }, image(item.art)), el("b", {}, item.name), el("small", {}, String(item.year || "")));
@@ -102,7 +131,7 @@ function shelf(name, cards, kind = "row") {
 let here = null;
 async function owned() {
   if (!here || Date.now() - here.at > 60000) {
-    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&fields=ProviderIds&enableImages=false`);
+    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&fields=ProviderIds&enableImages=false`);
     here = { at: Date.now(), ids: new Map(items.map((item) => [item.ProviderIds?.Imdb, item.Id])), items };
   }
   return here;
@@ -288,14 +317,14 @@ async function home(number) {
   const coming = atlas("coming").catch(() => []);
   const [carry, next, latest, have] = await Promise.all([
     list(`/UserItems/Resume?userId=${user()}&limit=12&mediaTypes=Video`), list(`/Shows/NextUp?userId=${user()}&limit=12`),
-    jelly(`/Items/Latest?userId=${user()}&limit=20`), owned()]);
+    jelly(`/Items/Latest?userId=${user()}&limit=20&fields=ProviderIds`), owned()]);
   const known = new Set(carry.map((item) => item.Id));
   // sonarr may take a moment, and the page doesn't wait for it
   const later = el("div");
   coming.then((episodes) => later.append(...[shelf("Coming up", episodes.map(upcoming))].filter(Boolean)));
   const more = el("div", { class: "grid" });
   const end = el("div", { style: "height:1px" });
-  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", latest.map(card)), later,
+  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", piles(latest, have.items)), later,
     el("h2", {}, "You could get these"), more, end)) return;
 
   // goes on for as long as somebody scrolls
@@ -316,14 +345,22 @@ async function home(number) {
 }
 
 async function all(number, kind, name) {
-  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=${kind}&sortBy=SortName&enableUserData=true`);
-  show(number, el("h1", {}, name), items.length ? el("div", { class: "grid" }, ...items.map(card)) : el("p", { class: "soft" }, "Nothing here yet. Search for something to get it."));
+  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=${kind}&collapseBoxSetItems=false&fields=ProviderIds&sortBy=SortName&enableUserData=true`);
+  show(number, el("h1", {}, name), items.length ? el("div", { class: "grid" }, ...piles(items, items)) : el("p", { class: "soft" }, "Nothing here yet. Search for something to get it."));
+}
+
+/** all films of a series, in the order they came out */
+async function filmsOf(number, set) {
+  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie&collapseBoxSetItems=false&fields=ProviderIds&sortBy=ProductionYear,SortName&enableUserData=true`);
+  const films = items.filter((item) => setOf(item) === set);
+  show(number, films.length ? el("h1", {}, setName(films)) : null,
+    films.length ? el("div", { class: "grid" }, ...films.map(card)) : el("p", { class: "soft" }, "These movies aren't here any more."));
 }
 
 async function find(number, text) {
   const words = encodeURIComponent(text);
   const [mine, others, have] = await Promise.all([
-    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&searchTerm=${words}&limit=24`), atlas(`search?q=${words}`).catch(() => null), owned()]);
+    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&searchTerm=${words}&limit=24`), atlas(`search?q=${words}`).catch(() => null), owned()]);
   const rest = (others || []).filter((item) => !have.ids.has(item.id));
   show(number, shelf("Ready to watch", mine.map(card), "grid"), shelf("You could get these", rest.map(missing), "grid"),
     !mine.length && !rest.length && el("p", { class: "soft" }, others ? `Nothing found for “${text}”.` : "Atlas can't look for more right now. Try again in a moment."));
@@ -592,6 +629,7 @@ async function go() {
     if (where === "movies") await all(number, "Movie", "Movies");
     else if (where === "shows") await all(number, "Series", "Shows");
     else if (where === "search") await find(number, one);
+    else if (where === "set") await filmsOf(number, one);
     else if (where === "title") await title(number, one);
     else if (where === "get") await wanted(number, one, two);
     else if (where === "watch") await openPlayer(one);

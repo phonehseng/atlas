@@ -46,6 +46,8 @@ pub struct Item {
     pub age: String,
     /// what others thought of it, out of ten; 0 when nobody said
     pub rating: f64,
+    /// the number of the film series it is part of, like all of harry potter
+    pub set: String,
     pub runtime: f64,
     pub path: String,
     pub added: f64,
@@ -61,7 +63,7 @@ impl Item {
         if unknown && (copied || self.kind == Kind::Episode) && !there.name.is_empty() {
             (self.name, self.sort_name) = (there.name.clone(), there.sort_name.clone());
         }
-        for (own, other) in [(&mut self.overview, &there.overview), (&mut self.art, &there.art), (&mut self.wide_art, &there.wide_art), (&mut self.age, &there.age)] {
+        for (own, other) in [(&mut self.overview, &there.overview), (&mut self.art, &there.art), (&mut self.wide_art, &there.wide_art), (&mut self.age, &there.age), (&mut self.set, &there.set)] {
             if own.is_empty() {
                 own.clone_from(other);
             }
@@ -106,6 +108,8 @@ pub struct Library {
     pub items: Vec<Item>,
     by_id: HashMap<String, usize>,
     episodes: HashMap<String, Vec<usize>>,
+    /// the films of each series of films, in the order they came out
+    sets: HashMap<String, Vec<usize>>,
     /// what is here and on the nas too: its id here, and the one it has there
     twins: HashMap<String, String>,
     /// the files that were copied from the nas, in small letters, and what each is there
@@ -276,10 +280,17 @@ impl Library {
         self.items.sort_by(|a, b| a.sort_name.cmp(&b.sort_name));
         self.by_id = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         self.episodes.clear();
+        self.sets.clear();
         for (i, item) in self.items.iter().enumerate() {
+            if item.kind == Kind::Movie && !item.missing && !item.set.is_empty() {
+                self.sets.entry(item.set.clone()).or_default().push(i);
+            }
             if item.kind == Kind::Episode {
                 self.episodes.entry(item.series_id.clone()).or_default().push(i);
             }
+        }
+        for list in self.sets.values_mut() {
+            list.sort_by_key(|i| self.items[*i].year);
         }
         for list in self.episodes.values_mut() {
             list.sort_by_key(|i| (self.items[*i].season, self.items[*i].episode));
@@ -374,6 +385,37 @@ impl Library {
             Shelf::Shows => item.kind == Kind::Series && !item.anime,
             Shelf::Anime => item.kind == Kind::Series && item.anime,
         })
+    }
+
+    /// the films of a series, in the order they came out
+    pub fn set(&self, set: &str) -> &[usize] {
+        self.sets.get(set).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// a list where the films of one series are a single entry: the first of them, at the place of whichever came first
+    pub fn folded(&self, list: &[usize]) -> Vec<usize> {
+        let mut folded = Vec::new();
+        for title in list {
+            let set = self.set(&self.items[*title].set);
+            let entry = if set.len() > 1 { set[0] } else { *title };
+            if !folded.contains(&entry) {
+                folded.push(entry);
+            }
+        }
+        folded
+    }
+
+    /// what the names of the films have in common, as nobody else says what a series is called
+    pub fn set_name(&self, films: &[usize]) -> String {
+        let bare = |word: &str| word.trim_end_matches([':', ',', '-']).to_string();
+        let names: Vec<Vec<&str>> = films.iter().map(|film| self.items[*film].name.split_whitespace().collect()).collect();
+        let Some(first) = names.first() else { return String::new() };
+        let same = |at: usize| names.iter().all(|name| name.get(at).is_some_and(|word| bare(word) == bare(first[at])));
+        let mut shared: Vec<&str> = (0..first.len()).take_while(|at| same(*at)).map(|at| first[at]).collect();
+        while shared.last().is_some_and(|word| ["", "&", "a", "and", "of", "part", "the"].contains(&bare(word).to_lowercase().as_str())) {
+            shared.pop();
+        }
+        if shared.is_empty() { self.items[films[0]].name.clone() } else { bare(&shared.join(" ")) }
     }
 
     /// only what can be watched now
@@ -513,6 +555,7 @@ fn parse(data: &str) -> Option<Item> {
         overview: text("overview"),
         genres: value["genres"].as_array().into_iter().flatten().filter_map(Value::as_str).flat_map(genres).collect(),
         age: text("age"),
+        set: value["provider"]["TmdbCollection"].as_str().unwrap_or_default().to_string(),
         rating: value["rating"].as_f64().unwrap_or(0.0),
         runtime: value["runtime"].as_f64().unwrap_or(0.0),
         path: text("path"),
@@ -604,6 +647,22 @@ mod tests {
         assert_eq!(library.episodes(show).iter().map(|one| library.items[*one].id.as_str()).collect::<Vec<_>>(), ["s1", "far-s2"]);
         assert_eq!(library.on_nas(library.find("s1").unwrap()), Some("far-s1"));
         assert_eq!(library.on_nas(library.find("far-old").unwrap()), Some("far-old"));
+    }
+
+    #[test]
+    fn films_of_one_series_are_one_entry() {
+        let film = |name: &str, year, set: &str| Item { id: name.into(), name: name.into(), sort_name: name.to_lowercase(), year, set: set.into(), ..Item::default() };
+        let library = Library::with(vec![
+            film("Harry Potter and the Chamber of Secrets", 2002, "1"), film("Harry Potter and the Philosopher's Stone", 2001, "1"),
+            film("Dune", 2021, "2"), film("Dune: Part Two", 2024, "2"), film("Heat", 1995, ""), film("Alone", 1996, ""), film("Spider-Man: Brand New Day", 2026, "3"),
+            film("Percy Jackson & the Olympians: The Lightning Thief", 2010, "4"), film("Percy Jackson: Sea of Monsters", 2013, "4"),
+        ]);
+        let names = |list: &[usize]| list.iter().map(|film| library.items[*film].name.clone()).collect::<Vec<_>>();
+        let folded = library.folded(&library.shelf(Shelf::Movies));
+        assert_eq!(names(&folded), ["Alone", "Dune", "Harry Potter and the Philosopher's Stone", "Heat", "Percy Jackson & the Olympians: The Lightning Thief", "Spider-Man: Brand New Day"]);
+        let called = |set: &str| library.set_name(library.set(set));
+        assert_eq!([called("1"), called("2"), called("4")], ["Harry Potter", "Dune", "Percy Jackson"]);
+        assert!(library.set("").is_empty());
     }
 
     #[test]
