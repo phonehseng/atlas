@@ -3,6 +3,7 @@
 use crate::credits;
 use crate::library::Library;
 use crate::mpv::{Event, Mpv};
+use crate::nas;
 use crate::settings::Settings;
 use crate::trailers::Trailer;
 use crate::upscale::{State, Wish};
@@ -55,6 +56,12 @@ pub struct Player {
     pub trailer: bool,
     /// the subtitles mpv chose for a film by itself, while a clip shows others
     usual: Option<String>,
+    /// the file is open, so subtitles can be added to it
+    open: bool,
+    /// subtitles beside the video that aren't added yet
+    words: Vec<nas::Words>,
+    /// they were added, and one of them may be the right one
+    words_coming: bool,
     language: String,
     pub speed: f64,
     /// the size of the subtitles, 1 for normal, and how many seconds later than written they show
@@ -133,6 +140,9 @@ impl Player {
             clip_sound: false,
             trailer: false,
             usual: None,
+            open: false,
+            words: Vec::new(),
+            words_coming: false,
             language: if language.is_empty() { "eng".into() } else { language },
             speed: 1.0,
             subtitle_size: size,
@@ -163,6 +173,7 @@ impl Player {
         let anime = title.anime || library.find(&title.series_id).is_some_and(|show| library.items[show].anime);
         self.trailer = false;
         self.mpv.begin(mode == Mode::Film, anime);
+        let place = if title.remote { nas::video(&title.id).unwrap_or_default() } else { title.path.clone() };
         self.sound_or_words();
         if same_file {
             // the clip becomes the film: the file is open already, so it's only a jump
@@ -174,6 +185,9 @@ impl Player {
             self.use_tracks();
         } else {
             self.beside(None);
+            self.forget_words();
+            // only the nas hears who is watching
+            self.mpv.set("http-header-fields", &if title.remote { nas::header().unwrap_or_default() } else { String::new() });
             self.showing = false;
             self.heard = false;
             self.position = start;
@@ -184,7 +198,7 @@ impl Player {
             self.set_subtitle_delay(0.0);
             let share = mode == Mode::Clip && title.runtime == 0.0;
             self.mpv.set("start", &if share { format!("{}%", CLIP_AT * 100.0) } else { start.to_string() });
-            self.mpv.command(&["loadfile", &title.path]);
+            self.mpv.command(&["loadfile", &place]);
         }
         self.mpv.set("pause", "no");
         self.find_markers(library);
@@ -203,11 +217,31 @@ impl Player {
         self.mpv.begin(false, false);
         self.sound_or_words();
         self.beside(Some(trailer));
+        self.forget_words();
+        self.mpv.set("http-header-fields", "");
         self.mpv.set("sid", "auto");
         self.mpv.set("aid", "auto");
         self.mpv.set("start", "0");
         self.mpv.command(&["loadfile", &trailer.video]);
         self.mpv.set("pause", "no");
+    }
+
+    /// subtitles that lie beside this video on the nas
+    pub fn add_words(&mut self, words: Vec<nas::Words>) {
+        self.words = words;
+        if !self.open {
+            return; // they are added once it is
+        }
+        for (place, name, language) in std::mem::take(&mut self.words) {
+            self.words_coming = true;
+            self.mpv.command(&["sub-add", &place, "auto", if name.is_empty() { "from your NAS" } else { &name }, &language]);
+        }
+    }
+
+    fn forget_words(&mut self) {
+        self.open = false;
+        self.words.clear();
+        self.words_coming = false;
     }
 
     /// what belongs to the next video without being in its file. each video gets only its own
@@ -249,7 +283,13 @@ impl Player {
                 self.usual = self.mpv.get("sid");
                 self.use_tracks();
                 self.find_markers(library);
+                self.open = true;
+                let words = std::mem::take(&mut self.words);
+                self.add_words(words);
             }
+            // each file tells once, and the last one may be the one that is wanted
+            Event::Tracks if self.words_coming => self.use_tracks(),
+            Event::Tracks => {}
             Event::Duration(duration) => {
                 self.duration = duration;
                 self.find_markers(library);

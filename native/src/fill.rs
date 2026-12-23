@@ -4,7 +4,7 @@ use crate::app::{Note, Post};
 use crate::http::Server;
 use crate::library::{Library, now};
 use crate::scan::{self, Found};
-use crate::{jellyfin, lookup};
+use crate::{jellyfin, lookup, nas};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -38,6 +38,8 @@ struct Wishes {
     folders_changed: bool,
     /// something was added, whether or not a watch noticed
     look: bool,
+    /// what is on the nas has no place here any more
+    forget_nas: bool,
     segments: Vec<String>,
 }
 
@@ -91,6 +93,14 @@ impl Keeper {
     /// something new is in the folders
     pub fn look(&self) {
         self.wishes.lock().unwrap().look = true;
+        self.poke();
+    }
+
+    pub fn forget_nas(&self) {
+        let mut wishes = self.wishes.lock().unwrap();
+        wishes.forget_nas = true;
+        wishes.look = true;
+        drop(wishes);
         self.poke();
     }
 
@@ -155,16 +165,30 @@ impl Worker {
             if folders_changed {
                 return;
             }
-            if self.has_server() {
-                for id in segments.into_iter().filter(|id| !id.starts_with("local:")) {
-                    if let Ok(data) = jellyfin::segments(&self.db, &self.server, &id) {
-                        self.post.send(Note::Segments(id, data));
-                    }
+            for id in segments.into_iter().filter(|id| !id.starts_with("local:")) {
+                let there: Option<String> = self.db.query_row("SELECT source FROM items WHERE id = ?1", [&id], |row| row.get(0)).optional().ok().flatten();
+                let data = match there.as_deref() {
+                    Some(jellyfin::NAS) => nas::link().and_then(|link| jellyfin::segments(&self.db, &link.jellyfin, &id).ok()),
+                    _ if self.has_server() => jellyfin::segments(&self.db, &self.server, &id).ok(),
+                    _ => None,
+                };
+                if let Some(data) = data {
+                    self.post.send(Note::Segments(id, data));
                 }
-                let _ = jellyfin::push(&self.db, &self.server, &self.user); // unreachable: it stays marked for later
             }
+            self.push();
         }
         std::thread::sleep(SETTLE);
+    }
+
+    /// tells the servers what was watched. one that can't be reached hears of it later, because it stays marked
+    fn push(&self) {
+        if self.has_server() {
+            let _ = jellyfin::push(&self.db, &self.server, &self.user, jellyfin::HERE);
+        }
+        if let Some(link) = nas::link() {
+            let _ = jellyfin::push(&self.db, &link.jellyfin, &link.user, jellyfin::NAS);
+        }
     }
 
     /// true when nothing is left to ask for later
@@ -176,8 +200,24 @@ impl Worker {
             Err(error) => failed("the folders weren't read", error.to_string()),
         }
         let mut complete = true;
+        if std::mem::take(&mut self.wishes.lock().unwrap().forget_nas) {
+            if let Err(error) = self.db.execute("DELETE FROM items WHERE source = ?1", [jellyfin::NAS]) {
+                failed("the nas wasn't forgotten", error.to_string());
+            }
+            self.reload();
+        }
+        if let Some(link) = nas::link() {
+            match jellyfin::pull(&self.db, &link.jellyfin, &link.user, jellyfin::NAS) {
+                Ok(true) => self.reload(),
+                Ok(false) => {}
+                Err(error) => {
+                    failed("the nas didn't tell what it has", error);
+                    complete = false;
+                }
+            }
+        }
         if self.has_server() {
-            match jellyfin::pull(&self.db, &self.server, &self.user) {
+            match jellyfin::pull(&self.db, &self.server, &self.user, jellyfin::HERE) {
                 Ok(true) => {
                     // the server notices a minute later than atlas what was added or deleted, and the folders are right
                     if let Err(error) = self.scan(folders) {
@@ -188,8 +228,8 @@ impl Worker {
                 Ok(false) => {}
                 Err(_) => complete = false, // usually just not running, which is fine
             }
-            let _ = jellyfin::push(&self.db, &self.server, &self.user);
         }
+        self.push();
         match self.describe() {
             Ok(()) => {}
             Err(error) => {

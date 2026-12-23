@@ -42,6 +42,8 @@ struct Desk {
     tidy: std::path::PathBuf,
     /// where a browser finds jellyfin: a port on the same machine, or a whole address
     jellyfin: String,
+    /// other addresses of this machine, for a pc that is somewhere else
+    away: Vec<String>,
 }
 
 pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy: std::path::PathBuf) {
@@ -53,7 +55,7 @@ pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy:
         }
     };
     let people = People::new(crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"), &crate::setting("ATLAS_DECIDES", ""));
-    let desk = Arc::new(Desk { people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096") });
+    let desk = Arc::new(Desk { people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"), away: crate::setting("ATLAS_AWAY", "").split(',').map(|place| place.trim().to_string()).filter(|place| !place.is_empty()).collect() });
     let hands: Vec<_> = (0..HANDS)
         .map(|_| {
             let (server, desk) = (server.clone(), desk.clone());
@@ -86,7 +88,7 @@ impl Desk {
                 false => (403, "text/plain; charset=utf-8", String::new()),
             }
         } else if path == "/api/jellyfin" {
-            (200, "application/json", json!({"address": self.jellyfin}).to_string())
+            (200, "application/json", json!({"address": self.jellyfin, "away": self.away}).to_string())
         } else if path.starts_with("/api/") {
             let token = request.headers().iter().find(|one| one.field.equiv("X-Atlas-Token")).map(|one| one.value.to_string()).unwrap_or_default();
             match self.people.who(&token) {

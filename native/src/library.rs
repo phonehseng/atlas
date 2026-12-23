@@ -28,8 +28,10 @@ pub struct Item {
     pub id: String,
     pub kind: Kind,
     pub anime: bool,
-    /// known, but not on this pc
+    /// known, but not on this pc and not on the nas either
     pub missing: bool,
+    /// on the nas and not on this pc
+    pub remote: bool,
     /// how many seasons there are, for a show that is missing
     pub seasons: i64,
     pub name: String,
@@ -53,10 +55,40 @@ pub struct Item {
 }
 
 impl Item {
+    /// takes what isn't known here from the same title on the nas
+    fn borrow(&mut self, there: &Item, copied: bool) {
+        let unknown = self.overview.is_empty() && self.art.is_empty();
+        if unknown && (copied || self.kind == Kind::Episode) && !there.name.is_empty() {
+            (self.name, self.sort_name) = (there.name.clone(), there.sort_name.clone());
+        }
+        for (own, other) in [(&mut self.overview, &there.overview), (&mut self.art, &there.art), (&mut self.wide_art, &there.wide_art), (&mut self.age, &there.age)] {
+            if own.is_empty() {
+                own.clone_from(other);
+            }
+        }
+        for (own, other) in [(&mut self.rating, there.rating), (&mut self.runtime, there.runtime)] {
+            if *own == 0.0 {
+                *own = other;
+            }
+        }
+        if self.genres.is_empty() {
+            self.genres.clone_from(&there.genres);
+        }
+        if self.year == 0 {
+            self.year = there.year;
+        }
+    }
+
     /// the same film or show, going by its name and year
     pub fn is_same(&self, other: &Item) -> bool {
         let close = self.year == 0 || other.year == 0 || (self.year - other.year).abs() <= 1;
-        close && self.kind == other.kind && simple(&self.name) == simple(&other.name)
+        close && self.kind == other.kind && self.plain_name() == other.plain_name()
+    }
+
+    /// its name without a year in brackets, which some put behind it
+    fn plain_name(&self) -> String {
+        let year = |end: &str| end.strip_suffix(')').is_some_and(|year| year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()));
+        simple(self.name.rsplit_once(" (").filter(|(_, end)| year(end)).map_or(self.name.as_str(), |(name, _)| name))
     }
 }
 
@@ -74,17 +106,27 @@ pub struct Library {
     pub items: Vec<Item>,
     by_id: HashMap<String, usize>,
     episodes: HashMap<String, Vec<usize>>,
+    /// what is here and on the nas too: its id here, and the one it has there
+    twins: HashMap<String, String>,
+    /// the files that were copied from the nas, in small letters, and what each is there
+    kept: HashMap<String, String>,
     watched: HashMap<String, Watched>,
     outros: HashMap<String, (f64, f64)>,
     intros: HashMap<String, (f64, f64)>,
 }
 
-const TABLES: &str = "
+pub const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, type TEXT, source TEXT, series_id TEXT, season_id TEXT, path TEXT, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS items_path ON items(path);
 CREATE TABLE IF NOT EXISTS userdata (id TEXT PRIMARY KEY, played INTEGER DEFAULT 0, position REAL DEFAULT 0, favorite INTEGER DEFAULT 0,
     last_played REAL DEFAULT 0, play_count INTEGER DEFAULT 0, changed REAL DEFAULT 0, dirty INTEGER DEFAULT 0, remote TEXT);
-CREATE TABLE IF NOT EXISTS segments (id TEXT PRIMARY KEY, data TEXT, fetched REAL);";
+CREATE TABLE IF NOT EXISTS segments (id TEXT PRIMARY KEY, data TEXT, fetched REAL);
+CREATE TABLE IF NOT EXISTS kept (path TEXT PRIMARY KEY, id TEXT NOT NULL);";
+
+/// one spelling for a path on windows, where big and small letters are the same
+fn plain_path(path: &str) -> String {
+    path.replace('/', "\\").to_lowercase()
+}
 
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default()
@@ -131,6 +173,8 @@ impl Library {
                 let (id, watched) = row?;
                 library.watched.insert(id, watched);
             }
+            let mut rows = db.prepare("SELECT path, id FROM kept")?;
+            library.kept = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             let mut rows = db.prepare("SELECT id, data FROM segments")?;
             for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))? {
                 let (id, data) = row?;
@@ -138,6 +182,7 @@ impl Library {
             }
         }
         library.db = Some(db);
+        library.join();
         library.index();
         Ok(library)
     }
@@ -145,8 +190,86 @@ impl Library {
     #[cfg(test)]
     pub fn with(items: Vec<Item>) -> Self {
         let mut library = Self { items, ..Self::default() };
+        library.join();
         library.index();
         library
+    }
+
+    /// what is on this pc and on the nas is one title, played from here, and what was watched of it counts for both.
+    /// a show can be here in part: the rest of its episodes join it from the nas
+    fn join(&mut self) {
+        let mut shows: HashMap<String, (String, String)> = HashMap::new();
+        // a copy is known by its file, whatever each side thinks its title is
+        let there: HashMap<&str, &Item> = self.items.iter().filter(|item| item.remote).map(|item| (item.id.as_str(), item)).collect();
+        for item in self.items.iter().filter(|item| !item.remote && !item.path.is_empty()) {
+            let Some(twin) = self.kept.get(&plain_path(&item.path)).and_then(|id| there.get(id.as_str())) else { continue };
+            self.twins.insert(item.id.clone(), twin.id.clone());
+            if item.kind == Kind::Episode {
+                self.twins.insert(item.series_id.clone(), twin.series_id.clone());
+                shows.insert(twin.series_id.clone(), (item.series_id.clone(), item.series_name.clone()));
+            }
+        }
+        let known: std::collections::HashSet<String> = self.twins.iter().flat_map(|(own, there)| [own.clone(), there.clone()]).collect();
+        let mut here: HashMap<(bool, String), Vec<usize>> = HashMap::new();
+        for (n, item) in self.items.iter().enumerate().filter(|(_, item)| !item.remote && item.kind != Kind::Episode && !known.contains(&item.id)) {
+            here.entry((item.kind == Kind::Movie, item.plain_name())).or_default().push(n);
+        }
+        for item in self.items.iter().filter(|item| item.remote && item.kind != Kind::Episode && !known.contains(&item.id)) {
+            let alike = here.get(&(item.kind == Kind::Movie, item.plain_name()));
+            let Some(own) = alike.into_iter().flatten().map(|n| &self.items[*n]).find(|own| own.is_same(item)) else { continue };
+            self.twins.insert(own.id.clone(), item.id.clone());
+            if item.kind == Kind::Series {
+                shows.insert(item.id.clone(), (own.id.clone(), own.name.clone()));
+            }
+        }
+        let place = |item: &Item| (item.series_id.clone(), item.season, item.episode);
+        let own: HashMap<_, String> = self.items.iter().filter(|item| !item.remote && item.kind == Kind::Episode).map(|item| (place(item), item.id.clone())).collect();
+        for item in self.items.iter_mut().filter(|item| item.remote && item.kind == Kind::Episode) {
+            if let Some((id, name)) = shows.get(&item.series_id) {
+                (item.series_id, item.series_name) = (id.clone(), name.clone());
+                if let Some(id) = own.get(&place(item)) {
+                    self.twins.insert(id.clone(), item.id.clone());
+                }
+            }
+        }
+        let double: std::collections::HashSet<&String> = self.twins.values().collect();
+        let there: HashMap<String, Item> = self.items.iter().filter(|item| double.contains(&item.id)).map(|item| (item.id.clone(), item.clone())).collect();
+        for item in self.items.iter_mut().filter(|item| !item.remote) {
+            if let Some(twin) = self.twins.get(&item.id).and_then(|id| there.get(id)) {
+                item.borrow(twin, self.kept.contains_key(&plain_path(&item.path)));
+            }
+        }
+        self.items.retain(|item| !double.contains(&item.id));
+        for (id, twin) in &self.twins {
+            // whichever was watched last knows best
+            if let Some(there) = self.watched.get(twin).copied()
+                && self.watched.get(id).is_none_or(|here| here.last_played < there.last_played)
+            {
+                self.watched.insert(id.clone(), there);
+            }
+        }
+    }
+
+    /// a file that was copied from the nas, and its id there
+    pub fn remember_kept(&mut self, path: &Path, id: &str) {
+        let path = plain_path(&path.to_string_lossy());
+        if let Some(db) = &self.db
+            && let Err(why) = db.execute("INSERT OR REPLACE INTO kept (path, id) VALUES (?1, ?2)", [path.as_str(), id])
+        {
+            crate::log::write(&format!("where a copy came from wasn't written down: {why}"));
+        }
+        self.kept.insert(path, id.to_string());
+    }
+
+    /// its id on the nas, when it is there
+    pub fn on_nas(&self, index: usize) -> Option<&str> {
+        let item = &self.items[index];
+        if item.remote { Some(&item.id) } else { self.twins.get(&item.id).map(String::as_str) }
+    }
+
+    /// the parts of an episode, which only a server knows. for a file it never saw, the one on the nas does
+    fn part<'a>(&self, parts: &'a HashMap<String, (f64, f64)>, index: usize) -> Option<&'a (f64, f64)> {
+        parts.get(&self.items[index].id).or_else(|| parts.get(self.on_nas(index)?))
     }
 
     fn index(&mut self) {
@@ -219,7 +342,7 @@ impl Library {
     }
 
     pub fn has_credits(&self, index: usize) -> bool {
-        self.outros.contains_key(&self.items[index].id)
+        self.part(&self.outros, index).is_some()
     }
 
     pub fn find(&self, id: &str) -> Option<usize> {
@@ -236,12 +359,12 @@ impl Library {
 
     /// the credits of a film or episode, when a marker for them can be trusted
     pub fn credits(&self, index: usize, duration: f64) -> Option<credits::Window> {
-        let (start, end) = *self.outros.get(&self.items[index].id)?;
+        let (start, end) = *self.part(&self.outros, index)?;
         credits::window(start, end, duration)
     }
 
     pub fn intro(&self, index: usize, duration: f64) -> Option<(f64, f64)> {
-        let (start, end) = *self.intros.get(&self.items[index].id)?;
+        let (start, end) = *self.part(&self.intros, index)?;
         credits::intro(start, end, duration)
     }
 
@@ -253,7 +376,7 @@ impl Library {
         })
     }
 
-    /// only what is on this pc
+    /// only what can be watched now
     fn pick(&self, want: impl Fn(&Item) -> bool) -> Vec<usize> {
         (0..self.items.len()).filter(|i| !self.items[*i].missing && want(&self.items[*i])).collect()
     }
@@ -349,13 +472,15 @@ impl Library {
             self.items[index].runtime = duration;
         }
         let Some(db) = &self.db else { return };
-        let saved = db.execute(
-            "INSERT INTO userdata (id, played, position, last_played, play_count, changed, dirty) VALUES (?1, ?2, ?3, ?4, ?5, ?4, 1)
-             ON CONFLICT(id) DO UPDATE SET played=?2, position=?3, last_played=?4, play_count=?5, changed=?4, dirty=1",
-            params![id, watched.played as i64, watched.position, watched.last_played, watched.play_count],
-        );
-        if let Err(error) = saved {
-            crate::log::write(&format!("position not saved: {error}"));
+        for id in [Some(&id), self.twins.get(&id)].into_iter().flatten() {
+            let saved = db.execute(
+                "INSERT INTO userdata (id, played, position, last_played, play_count, changed, dirty) VALUES (?1, ?2, ?3, ?4, ?5, ?4, 1)
+                 ON CONFLICT(id) DO UPDATE SET played=?2, position=?3, last_played=?4, play_count=?5, changed=?4, dirty=1",
+                params![id, watched.played as i64, watched.position, watched.last_played, watched.play_count],
+            );
+            if let Err(error) = saved {
+                crate::log::write(&format!("position not saved: {error}"));
+            }
         }
         if unknown_length {
             let _ = db.execute("UPDATE items SET data = json_set(data, '$.runtime', ?2) WHERE id = ?1", params![self.items[index].id, duration]);
@@ -391,6 +516,7 @@ fn parse(data: &str) -> Option<Item> {
         rating: value["rating"].as_f64().unwrap_or(0.0),
         runtime: value["runtime"].as_f64().unwrap_or(0.0),
         path: text("path"),
+        remote: value["source"] == "nas",
         added: value["added"].as_f64().unwrap_or(0.0),
         art,
         wide_art,
@@ -460,6 +586,39 @@ mod tests {
         library.save_position(library.find("1-1").unwrap(), 950.0, 1000.0);
         assert_eq!(id(&library, library.up_next(series)), Some("1-2"));
         assert_eq!(id(&library, library.carry_on(5).first().copied()), Some("1-2"));
+    }
+
+    #[test]
+    fn what_is_here_and_on_the_nas_is_one_title() {
+        let item = |id: &str, kind, name: &str, year, remote| Item { id: id.into(), kind, name: name.into(), year, remote, ..Item::default() };
+        let episode = |id: &str, show: &str, number, remote| Item { series_id: show.into(), season: 1, episode: number, ..item(id, Kind::Episode, id, 0, remote) };
+        let library = Library::with(vec![
+            item("a", Kind::Movie, "Dune", 2021, false), item("far-a", Kind::Movie, "Dune (2021)", 2021, true), item("far-old", Kind::Movie, "Dune", 1984, true),
+            item("s", Kind::Series, "Show", 0, false), item("far-s", Kind::Series, "Show", 2020, true),
+            episode("s1", "s", 1, false), episode("far-s1", "far-s", 1, true), episode("far-s2", "far-s", 2, true),
+        ]);
+        let mut names: Vec<&str> = library.items.iter().map(|item| item.id.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "far-old", "far-s2", "s", "s1"]);
+        let show = library.find("s").unwrap();
+        assert_eq!(library.episodes(show).iter().map(|one| library.items[*one].id.as_str()).collect::<Vec<_>>(), ["s1", "far-s2"]);
+        assert_eq!(library.on_nas(library.find("s1").unwrap()), Some("far-s1"));
+        assert_eq!(library.on_nas(library.find("far-old").unwrap()), Some("far-old"));
+    }
+
+    #[test]
+    fn a_copy_is_known_by_its_file() {
+        let item = |id: &str, kind, name: &str, path: &str, remote| Item { id: id.into(), kind, name: name.into(), path: path.into(), remote, ..Item::default() };
+        let mut library = Library {
+            items: vec![item("a", Kind::Movie, "Far Away Film", "D:\\Atlas\\Movies\\Film.mkv", false), item("far-a", Kind::Movie, "Minuscule 2", "", true)],
+            ..Library::default()
+        };
+        library.remember_kept(Path::new("d:/atlas/movies/film.mkv"), "far-a");
+        library.join();
+        library.index();
+        assert_eq!(library.items.len(), 1);
+        assert_eq!(library.on_nas(0), Some("far-a"));
+        assert_eq!((library.items[0].name.as_str(), library.items[0].remote), ("Minuscule 2", false));
     }
 
     #[test]

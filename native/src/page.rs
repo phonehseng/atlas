@@ -3,6 +3,7 @@ use crate::app::{App, Do, View};
 use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{self, Kind, Library, Shelf};
+use crate::nas::{self, Step};
 use serde_json::Value;
 use crate::player::Mode;
 use crate::tunnel;
@@ -145,6 +146,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Space => space(app, canvas, area),
         View::Programs => programs(app, canvas, area),
         View::Vpn => vpn(app, canvas, area),
+        View::Nas => nas(app, canvas, area),
         View::Settings => settings(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
@@ -267,7 +269,9 @@ fn facts(library: &Library, index: usize) -> String {
     }
     facts.push(show.age.clone());
     if item.missing {
-        facts.push("Not on this PC yet".into());
+        facts.push(if nas::known() { "Not on your NAS yet" } else { "Not on this PC yet" }.into());
+    } else if item.remote {
+        facts.push("On your NAS".into());
     }
     facts.extend(show.genres.iter().take(3).cloned());
     facts.retain(|fact| !fact.is_empty());
@@ -341,7 +345,7 @@ fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let recommended = app.taste.recommend(&app.library, across * 3);
     let newest = app.library.newest(across * 2);
     let beyond = app.feed.clone();
-    let coming: Vec<usize> = app.getting.iter().filter_map(|one| app.library.find(&one.item.id)).collect();
+    let coming: Vec<usize> = app.on_its_way().filter_map(|one| app.library.find(&one.item.id)).collect();
     for (heading, list) in [("Downloading", coming), ("Continue watching", carry_on), ("For you", recommended), ("New", newest), ("You might also like", beyond)] {
         if !list.is_empty() {
             canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
@@ -372,6 +376,7 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     y += 56.0;
     let wide = usable.min(640.0);
     for (n, (name, about, view)) in [
+        ("Your NAS", "Play what is on it, and let it do the downloading.", View::Nas),
         ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
         ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
         ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
@@ -389,6 +394,78 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         y += 78.0;
     }
     y + EDGE
+}
+
+/// atlas on a nas: finding it, letting this pc in, and leaving it again
+fn nas(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
+    let (left, usable) = column(area.0);
+    let wide = usable.min(640.0);
+    let mut y = TOP + 8.0;
+    canvas.text("Your NAS", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
+    y += 42.0;
+    let say = |canvas: &mut Canvas, y: &mut f32, words: &str, look: Font, rgb: u32| {
+        canvas.text(words, Rect::new(left, *y, wide, 240.0), look, rgb);
+        *y += canvas.measure(words, look, wide).1 + 18.0;
+    };
+    let state = app.nas_state.clone();
+    if let Some((name, person)) = &state.known {
+        let words = if state.reachable {
+            format!("Connected to {name} as {person}. Everything on it plays here, and what you get is downloaded there.")
+        } else {
+            format!("Connected to {name} as {person}, but it can't be reached now. What you keep on this PC still plays, and the rest comes back with the NAS.")
+        };
+        say(canvas, &mut y, &words, font(15).wrap(), 0xdcdce2);
+        say(canvas, &mut y, "Going somewhere with slow internet? Open a movie or a season and press Keep on this PC.", font(15).wrap(), SOFT);
+        quiet_button(app, canvas, left - 16.0, y, "Disconnect", Do::NasLeave);
+        return 0.0;
+    }
+    if let Step::Code(code, page) = &state.step {
+        say(canvas, &mut y, "Your browser shows a page of the NAS now. Sign in there with your Jellyfin account, check that it shows this code, and press Connect.", font(15).wrap(), 0xdcdce2);
+        canvas.text(code, Rect::new(left, y, wide, 60.0), font(40).bold(), TEXT);
+        y += 72.0;
+        let width = button(app, canvas, left, y, SEARCH, "Open the page again", Do::NasPage(page.clone()));
+        quiet_button(app, canvas, left + width + 8.0, y, "Cancel", Do::NasStop);
+        return 0.0;
+    }
+    say(canvas, &mut y, "If you have a NAS with Atlas on it, this PC can play everything there, and the NAS does the downloading. You don't need one: without it, Atlas does all of that on this PC.", font(15).wrap(), 0xdcdce2);
+    if state.step == Step::Searching {
+        say(canvas, &mut y, "Looking for it\u{2026}", font(15).bold(), TEXT);
+        return 0.0;
+    }
+    if let Step::Trouble(words) = &state.step {
+        say(canvas, &mut y, words, font(15).wrap(), ALERT);
+    }
+    if let Step::Found(list) = &state.step {
+        for (n, (place, name)) in list.iter().enumerate() {
+            let row = Rect::new(left, y, wide, 64.0);
+            let glow = app.glow(GLOW_SETTING + 200 + n as u64, row.holds(app.mouse.0, app.mouse.1));
+            canvas.round(row, ROUND, mix(PANEL, RAISED, glow));
+            canvas.text(name, Rect::new(left + 20.0, y + 11.0, wide - 40.0, 22.0), font(15).bold(), TEXT);
+            canvas.text(&format!("Connect to {place}"), Rect::new(left + 20.0, y + 33.0, wide - 40.0, 20.0), font(13), SOFT);
+            app.zones.push((row, Do::NasConnect(Some(place.clone()))));
+            y += 74.0;
+        }
+    } else {
+        button(app, canvas, left, y, SEARCH, "Find my NAS", Do::NasFind);
+        y += 60.0;
+    }
+    canvas.text("Or type its address", Rect::new(left, y, wide, 20.0), font(13), SOFT);
+    y += 26.0;
+    let field = Rect::new(left, y, 340.0, 42.0);
+    canvas.round(field, 21.0, RAISED);
+    let inside = Rect::new(field.x + 18.0, field.y + 10.0, field.w - 36.0, 22.0);
+    let typed = app.nas_address.clone();
+    if typed.is_empty() {
+        canvas.text("192.168.1.20", inside, font(15), FAINT);
+    } else {
+        canvas.text(&typed, inside, font(15), TEXT);
+        quiet_button(app, canvas, field.right() + 8.0, y, "Connect", Do::NasConnect(None));
+    }
+    if app.caret {
+        let end = if typed.is_empty() { -3.0 } else { canvas.measure(&typed, font(15), 1000.0).0.min(inside.w) + 2.0 };
+        canvas.fill(Rect::new(inside.x + end, inside.y + 2.0, 1.5, 18.0), TEXT);
+    }
+    0.0
 }
 
 /// the vpn only downloads use: which one it is, and how to use another
@@ -772,10 +849,17 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         y += 60.0;
     } else if item.missing {
         y = get(app, canvas, (left, y, video.w), title);
-    } else if let Some((bytes, bin)) = app.sure.as_ref().filter(|sure| sure.title == title).map(|sure| (sure.bytes, sure.bin)) {
-        let words = if bin { format!("Move {} to the Recycle Bin?", item.name) } else { format!("Delete {} for good? It doesn't fit in the Recycle Bin.", item.name) };
+    } else if let Some((bytes, bin, far)) = app.sure.as_ref().filter(|sure| sure.title == title).map(|sure| (sure.bytes, sure.bin, sure.far)) {
+        let stays = !far && app.library.on_nas(title).is_some();
+        let words = if far { format!("Delete {} from your NAS?", item.name) } else if stays { format!("Remove {} from this PC?", item.name) } else if bin { format!("Move {} to the Recycle Bin?", item.name) } else { format!("Delete {} for good? It doesn't fit in the Recycle Bin.", item.name) };
         let all = if item.kind == Kind::Series { "This is every episode you have of it. " } else { "" };
-        let more = format!("{all}It takes {}. Atlas won't download it again unless you ask for it.", amount(bytes));
+        let more = if far {
+            format!("{}It is gone for everyone who uses the NAS, on every TV too.", if item.kind == Kind::Series { "This is every episode there. " } else { "" })
+        } else if stays {
+            format!("It takes {} here. What is on your NAS stays there.", amount(bytes))
+        } else {
+            format!("{all}It takes {}. Atlas won't download it again unless you ask for it.", amount(bytes))
+        };
         canvas.text(&words, Rect::new(left, y, video.w, 22.0), font(15).bold(), TEXT);
         canvas.text(&more, Rect::new(left, y + 24.0, video.w, 20.0), font(14), SOFT);
         let width = button(app, canvas, left, y + 56.0, BIN, "Delete", Do::ReallyDelete);
@@ -789,8 +873,28 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
             quiet_button(app, canvas, x, y, "Start over", Do::Play(current, true));
             x += canvas.measure("Start over", font(15).bold(), 300.0).0 + 32.0;
         }
-        quiet_button(app, canvas, x, y, "Delete", Do::Delete(title));
+        let keeping = app.being_kept(current).cloned();
+        if app.library.items[current].remote && keeping.as_ref().is_none_or(|one| !one.trouble.is_empty()) {
+            quiet_button(app, canvas, x, y, "Keep on this PC", Do::KeepHere(current));
+            x += canvas.measure("Keep on this PC", font(15).bold(), 300.0).0 + 32.0;
+        }
+        // on the nas only somebody who looks after it may
+        let far = app.library.items[title].remote;
+        if !far || app.nas_state.decides && app.nas_state.reachable {
+            quiet_button(app, canvas, x, y, if !far && app.library.on_nas(title).is_some() { "Remove from this PC" } else { "Delete" }, Do::Delete(title));
+        }
         y += 60.0;
+        if let Some(one) = keeping {
+            let words = if !one.trouble.is_empty() { one.trouble.clone() } else if one.share > 0.0 { format!("Copying to this PC, {:.0}%", one.share * 100.0) } else { "This is copied to this PC next.".into() };
+            canvas.text(&words, Rect::new(left, y, video.w, 22.0), font(14).bold(), if one.trouble.is_empty() { TEXT } else { ALERT });
+            if one.trouble.is_empty() {
+                let line = Rect::new(left, y + 28.0, video.w.min(420.0), 4.0);
+                canvas.round(line, 2.0, RAISED);
+                canvas.round(Rect { w: (line.w * one.share).max(4.0), ..line }, 2.0, ACCENT);
+                quiet_button(app, canvas, line.right() + 4.0, y + 8.0, "Stop", Do::DontKeep(vec![one.id.clone()]));
+            }
+            y += 50.0;
+        }
     }
     // what the show is about, then what this episode is about
     let wide = video.w.min(820.0);
@@ -844,7 +948,7 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
         }
         if stage.busy() {
             let line = Rect::new(left, y, wide.min(420.0), 4.0);
-            let share = if let Stage::Downloading(share, _) = stage { share } else { 0.0 };
+            let share = if let Stage::Downloading(share, _) | Stage::Far(_, Some(share)) = stage { share } else { 0.0 };
             canvas.round(line, 2.0, RAISED);
             canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
             quiet_button(app, canvas, left - 16.0, y + 12.0, "Cancel", Do::Cancel(title));
@@ -925,12 +1029,20 @@ fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f3
     if !app.library.items[series].missing {
         let away = rows.iter().any(|(_, row)| matches!(row, Row::Away(one) if came_out(one)));
         y = more_of_it(app, canvas, (list.x, y, list.w), series, away);
+        y = keep_season(app, canvas, (list.x, y), &rows);
     }
     for (number, row) in rows {
         match row {
             Row::Here(episode) => {
                 let item = &app.library.items[episode];
-                let (name, about) = (format!("{number}. {}", item.name), length(item.runtime));
+                let (name, mut about) = (format!("{number}. {}", item.name), length(item.runtime));
+                // with a nas it matters which ones play without it
+                if nas::known() && !item.remote {
+                    about += " \u{b7} On this PC";
+                }
+                if let Some(one) = app.being_kept(episode) {
+                    about = if !one.trouble.is_empty() { one.trouble.clone() } else if one.share > 0.0 { format!("Copying to this PC, {:.0}%", one.share * 100.0) } else { "Copied to this PC soon".into() };
+                }
                 let watched = app.library.watched(episode).played;
                 y = side_row(app, canvas, list, y, episode, &name, &about, watched, Do::Play(episode, false));
             }
@@ -944,6 +1056,24 @@ fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f3
 enum Row {
     Here(usize),
     Away(Value),
+}
+
+/// copies the rest of this season from the nas, or stops that
+fn keep_season(app: &mut App, canvas: &mut Canvas, (x, y): (f32, f32), rows: &[(i64, Row)]) -> f32 {
+    let far: Vec<usize> = rows.iter().filter_map(|(_, row)| if let Row::Here(one) = row { Some(*one) } else { None }).filter(|one| app.library.items[*one].remote).collect();
+    if far.is_empty() {
+        return y;
+    }
+    let coming: Vec<String> = far.iter().filter_map(|one| app.being_kept(*one)).filter(|one| one.trouble.is_empty()).map(|one| one.id.clone()).collect();
+    let season = app.season;
+    if coming.is_empty() {
+        let name = if season == 0 { "Keep the specials on this PC".to_string() } else { format!("Keep season {season} on this PC") };
+        quiet_button(app, canvas, x - 8.0, y - 6.0, &name, Do::KeepSeason(season));
+    } else {
+        let count = if coming.len() == 1 { "Stop copying 1 episode".to_string() } else { format!("Stop copying {} episodes", coming.len()) };
+        quiet_button(app, canvas, x - 8.0, y - 6.0, &count, Do::DontKeep(coming));
+    }
+    y + 42.0
 }
 
 fn came_out(episode: &Value) -> bool {

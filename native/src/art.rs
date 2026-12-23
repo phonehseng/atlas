@@ -108,6 +108,11 @@ impl Art {
         self.ready.insert(key, Shown { picture, since: Instant::now(), used: self.clock });
     }
 
+    /// a server can be reached again, so its pictures are worth another try
+    pub fn retry(&mut self) {
+        self.missing.clear();
+    }
+
     /// after the graphics driver restarts nothing drawn before is valid
     pub fn forget(&mut self) {
         self.ready.clear();
@@ -115,9 +120,9 @@ impl Art {
     }
 }
 
-/// "/img/Items/<id>/Images/<kind>?<size>" as the library stores it -> (id, kind, size)
+/// "/img/Items/<id>/Images/<kind>?<size>" as the library stores it -> (id, kind, size). on a nas it begins with /nas
 fn split(url: &str) -> Option<(&str, &str, &str)> {
-    let (id, rest) = url.strip_prefix("/img/Items/")?.split_once("/Images/")?;
+    let (id, rest) = url.strip_prefix("/img/Items/").or_else(|| url.strip_prefix("/nas/Items/"))?.split_once("/Images/")?;
     let (kind, size) = rest.split_once('?').unwrap_or((rest, ""));
     Some((id, kind, size))
 }
@@ -178,7 +183,8 @@ fn load(url: &str, own: &PathBuf, old: &HashMap<String, PathBuf>, server: &http:
     if let Some(bytes) = old.get(&key).and_then(|path| std::fs::read(path).ok()) {
         return Some(bytes);
     }
-    let bytes = server.get(&format!("/Items/{id}/Images/{kind}?{size}")).ok()?;
+    let path = format!("/Items/{id}/Images/{kind}?{size}");
+    let bytes = if url.starts_with("/nas/") { crate::nas::link()?.jellyfin.get(&path) } else { server.get(&path) }.ok()?;
     let _ = std::fs::write(&file, &bytes);
     Some(bytes)
 }
@@ -214,6 +220,7 @@ mod tests {
     #[test]
     fn picture_addresses() {
         assert_eq!(super::split("/img/Items/abc/Images/Thumb?fillWidth=640"), Some(("abc", "Thumb", "fillWidth=640")));
+        assert_eq!(super::split("/nas/Items/abc/Images/Primary"), Some(("abc", "Primary", "")));
         assert_eq!(super::split("/img/tmdb/w500/x.jpg"), None);
     }
 }

@@ -546,7 +546,13 @@ fn links(path: &Path) -> u32 {
     if read { about.nNumberOfLinks } else { u32::MAX }
 }
 
-fn free_space(folder: &Path) -> u64 {
+/// a disk that stays in this pc
+pub fn is_fixed(disk: &Path) -> bool {
+    const FIXED: u32 = 3;
+    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(disk)) == FIXED }
+}
+
+pub fn free_space(folder: &Path) -> u64 {
     let mut free = 0;
     let _ = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None) };
     free

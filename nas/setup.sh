@@ -21,4 +21,8 @@ MEDIA=$media
 LISTEN=127.0.0.1
 END
 fi
+# a pc that is connected at home finds the nas through tailscale from elsewhere
+if ! grep -q ^AWAY= .env && command -v tailscale > /dev/null && away=$(tailscale ip -4 2> /dev/null); then
+    echo "AWAY=$away" >> .env
+fi
 docker compose up -d --quiet-pull

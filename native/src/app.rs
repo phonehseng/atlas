@@ -7,9 +7,11 @@ use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Stage, Wanted};
 use crate::gone::Gone;
 use crate::gfx::{Canvas, Factories, Rect};
+use crate::keep::{self, Keep};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::menu::{Entry, Pick};
 use crate::mpv::Event;
+use crate::nas;
 use crate::page;
 use crate::player::{Mode, Player, Then, Tracks, wanted_track};
 use crate::settings::Settings;
@@ -86,6 +88,7 @@ const MINI_EDGE: f32 = 14.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    Nas,
     Home,
     Shelf(Shelf),
     Search,
@@ -128,6 +131,18 @@ pub enum Do {
     Delete(usize),
     ReallyDelete,
     Keep,
+    /// copies this video from the nas, or stops doing that
+    KeepHere(usize),
+    /// the same for a season of the show on this page
+    KeepSeason(i64),
+    DontKeep(Vec<String>),
+    /// looks for a nas, connects to this one or to the address that was typed, and forgets it again
+    NasFind,
+    NasConnect(Option<String>),
+    NasStop,
+    NasLeave,
+    /// its page in the browser
+    NasPage(String),
     DeleteWatched(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
@@ -160,6 +175,22 @@ pub enum Note {
     Guide(Box<Guide>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
+    Nas(nas::State),
+    /// connected, with the sign-in to remember, or not any more
+    NasIs(Option<(nas::Saved, String)>),
+    /// something may be new there
+    NasNew,
+    NasGetting(Vec<Wanted>),
+    /// what went wrong there, and with which title when it was about one
+    NasSays(String, String),
+    /// a page of it that somebody has to see
+    NasPage(String),
+    /// subtitles beside this video
+    NasWords(String, Vec<nas::Words>),
+    /// what is being copied from there
+    Keeping(Vec<keep::One>),
+    /// a copy is complete, in this folder
+    Kept { root: PathBuf, path: PathBuf, id: String },
     /// files were deleted, or this one somebody chose couldn't be
     Deleted(Option<PathBuf>),
     Closed,
@@ -249,6 +280,13 @@ pub struct App {
     found_again: String,
     orders: Sender<Order>,
     pub getting: Vec<Wanted>,
+    nas: Sender<nas::Ask>,
+    pub nas_state: nas::State,
+    nas_getting: Vec<Wanted>,
+    /// what somebody types as its address
+    pub nas_address: String,
+    keep: Keep,
+    pub keeping: Vec<keep::One>,
     saver: Saver,
     pub space: space::State,
     pub autostart: autostart::State,
@@ -337,6 +375,8 @@ pub struct Sure {
     pub bytes: u64,
     /// every file fits in the recycle bin
     pub bin: bool,
+    /// it is on the nas and not on this pc
+    pub far: bool,
 }
 
 /// a file, and what to tell the download programs once it is gone
@@ -344,7 +384,7 @@ type Going = (PathBuf, Gone);
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, trailers: Sender<Wish>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, trailers: Sender<Wish>, orders: Sender<Order>, nas: Sender<nas::Ask>, keep: Keep, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -370,6 +410,12 @@ impl App {
             found_again: String::new(),
             orders,
             getting: Vec::new(),
+            nas,
+            nas_state: nas::State::default(),
+            nas_getting: Vec::new(),
+            nas_address: String::new(),
+            keeping: keep.add(Vec::new()),
+            keep,
             saver,
             space: space::State::default(),
             autostart: autostart::State::default(),
@@ -456,19 +502,19 @@ impl App {
             }
             Do::Video => self.click_video(),
             Do::Get(title, all) => {
-                let _ = self.orders.send(Order::Get(self.library.items[title].clone(), all, self.size()));
+                self.order(Order::Get(self.library.items[title].clone(), all, self.size()));
             }
             Do::Pick(season, episode) => {
                 if let View::Title(title) = self.view
                     && let Some(guide) = self.guide(title)
                 {
-                    let _ = self.orders.send(Order::Pick(guide.show.clone(), vec![(season, episode)], self.size()));
+                    self.order(Order::Pick(guide.show.clone(), vec![(season, episode)], self.size()));
                 }
             }
             Do::Again(title) => {
                 if let Some(one) = self.wanted(title).cloned() {
                     let order = if one.parts.is_empty() { Order::Get(one.item, one.all, self.size()) } else { Order::Pick(one.item, one.parts, self.size()) };
-                    let _ = self.orders.send(order);
+                    self.order(order);
                 }
             }
             Do::Size(size) => {
@@ -482,16 +528,23 @@ impl App {
             }
             Do::Cancel(title) => {
                 if let Some(id) = self.wanted(title).map(|one| one.item.id.clone()) {
-                    let _ = self.orders.send(Order::Cancel(id));
+                    self.order(Order::Cancel(id));
                 }
             }
             Do::Delete(title) => {
                 let sizes: Vec<(u64, bool)> = self.files(title).iter().map(|file| space::weigh(file)).collect();
-                self.sure = Some(Sure { title, bytes: sizes.iter().map(|one| one.0).sum(), bin: sizes.iter().all(|one| one.1) });
+                self.sure = Some(Sure { title, bytes: sizes.iter().map(|one| one.0).sum(), bin: sizes.iter().all(|one| one.1), far: sizes.is_empty() });
             }
             Do::Keep => self.sure = None,
             Do::ReallyDelete => {
                 let Some(sure) = self.sure.take() else { return };
+                if sure.far {
+                    let id = self.library.items[sure.title].id.clone();
+                    self.stop();
+                    self.go(View::Home);
+                    let _ = self.nas.send(nas::Ask::Delete(id));
+                    return;
+                }
                 let film = self.library.items[sure.title].kind == Kind::Movie;
                 let going = self.files(sure.title).into_iter().map(|file| {
                     let gone = Gone { film, path: file.display().to_string(), ..Gone::default() };
@@ -515,6 +568,23 @@ impl App {
                 self.settings.set("save_space", on.into());
                 self.save_space(true);
             }
+            Do::KeepHere(index) => {
+                let new = self.library.on_nas(index).map(|id| (id.to_string(), self.is_anime(index)));
+                self.keeping = self.keep.add(new.into_iter().collect());
+            }
+            Do::KeepSeason(season) => {
+                if let View::Title(title) = self.view {
+                    let episodes = self.library.episodes(title).iter().filter(|one| self.library.items[**one].season == season && self.library.items[**one].remote);
+                    let new = episodes.map(|one| (self.library.items[*one].id.clone(), self.library.items[title].anime)).collect();
+                    self.keeping = self.keep.add(new);
+                }
+            }
+            Do::DontKeep(ids) => self.keeping = self.keep.drop_out(&ids),
+            Do::NasFind => self.ask_nas(nas::Ask::Find),
+            Do::NasConnect(place) => self.ask_nas(nas::Ask::Connect(place.unwrap_or_else(|| self.nas_address.clone()))),
+            Do::NasStop => self.ask_nas(nas::Ask::Stop),
+            Do::NasLeave => self.ask_nas(nas::Ask::Leave),
+            Do::NasPage(page) => open_page(&page),
             Do::SetUp => set_up(),
             Do::Provider(which) => {
                 self.provider = Some(which).filter(|_| self.provider != Some(which));
@@ -542,6 +612,37 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
             }
         }
+    }
+
+    fn ask_nas(&self, ask: nas::Ask) {
+        let _ = self.nas.send(ask);
+    }
+
+    /// with a nas everything is got there, and this pc only finishes what it had begun
+    fn order(&self, order: Order) {
+        let here = matches!(&order, Order::Cancel(id) if self.getting.iter().any(|one| one.item.id == *id));
+        if nas::known() && !here {
+            self.ask_nas(nas::Ask::Order(order));
+        } else {
+            let _ = self.orders.send(order);
+        }
+    }
+
+    fn is_anime(&self, index: usize) -> bool {
+        let item = &self.library.items[index];
+        item.anime || self.library.find(&item.series_id).is_some_and(|show| self.library.items[show].anime)
+    }
+
+    /// can this be played now: is its file on the disk, or the nas within reach?
+    fn there(&self, index: usize) -> bool {
+        let item = &self.library.items[index];
+        if item.remote { nas::link().is_some() } else { std::path::Path::new(&item.path).exists() }
+    }
+
+    /// how much of a video is copied from the nas already, while that goes on
+    pub fn being_kept(&self, index: usize) -> Option<&keep::One> {
+        let id = self.library.on_nas(index)?;
+        self.keeping.iter().find(|one| one.id == id)
     }
 
     pub fn set_up_tunnel(&mut self, file: Option<std::path::PathBuf>) {
@@ -649,7 +750,12 @@ impl App {
     pub fn wanted(&self, title: usize) -> Option<&Wanted> {
         // more of a show that is here is asked for under the name the catalogue has for it
         let other = self.guide(title).map(|guide| &guide.show.id);
-        self.getting.iter().find(|one| one.item.id == self.library.items[title].id || Some(&one.item.id) == other)
+        self.on_its_way().find(|one| one.item.id == self.library.items[title].id || Some(&one.item.id) == other)
+    }
+
+    /// everything that is being got, by this pc or by the nas
+    pub fn on_its_way(&self) -> impl Iterator<Item = &Wanted> {
+        self.getting.iter().chain(&self.nas_getting)
     }
 
     /// every episode there is of this show, once that is known
@@ -739,7 +845,7 @@ impl App {
 
     /// starts the blinking anew, so the line is there right after a click or a letter
     fn show_caret(&mut self) {
-        self.caret = self.view == View::Search;
+        self.caret = self.view == View::Search || self.types_address();
         self.dirty = true;
         let pace = unsafe { GetCaretBlinkTime() };
         // some people have told windows that nothing should blink
@@ -834,7 +940,7 @@ impl App {
         let item = self.entry(title);
         if self.library.items[item].missing {
             self.ask_for_trailer(item);
-        } else if std::path::Path::new(&self.library.items[item].path).is_file() {
+        } else if self.there(item) {
             self.run(item, Mode::Clip, false);
         }
     }
@@ -852,7 +958,7 @@ impl App {
         if self.library.items[self.current].missing {
             return if self.player.is_none() { self.ask_for_trailer(self.current) };
         }
-        let there = std::path::Path::new(&self.library.items[self.current].path).exists();
+        let there = self.there(self.current);
         if matches!(self.view, View::Title(_)) && self.player.is_none() && there {
             self.run(self.current, Mode::Clip, false);
         }
@@ -915,12 +1021,20 @@ impl App {
         self.season = self.library.items[index].season;
         if self.library.items[index].kind == Kind::Episode && !self.library.has_credits(index) {
             self.keeper.segments(&self.library.items[index].id);
+            // a file jellyfin on this pc never saw may be known on the nas
+            if let Some(id) = self.library.on_nas(index) {
+                self.keeper.segments(id);
+            }
         }
-        if !std::path::Path::new(&self.library.items[index].path).exists() {
+        if !self.there(index) {
             self.stop();
             self.set_mini(false);
             self.set_full(false);
-            self.notice = "This video isn't on the disk any more.".into();
+            self.notice = if self.library.items[index].remote {
+                "Your NAS can't be reached now. What you keep on this PC still plays.".into()
+            } else {
+                "This video isn't on the disk any more.".into()
+            };
             return;
         }
         let first = self.player.as_ref().is_none_or(|p| p.mode == Mode::Clip);
@@ -960,6 +1074,9 @@ impl App {
         if let Some(player) = &mut self.player {
             player.chosen = chosen;
             player.play(&self.library, index, mode, from_start);
+        }
+        if self.library.items[index].remote {
+            self.ask_nas(nas::Ask::Words(self.library.items[index].id.clone()));
         }
         self.place_video();
     }
@@ -1048,6 +1165,59 @@ impl App {
                     self.offline = items.is_none();
                     self.found = (query, self.library.add_missing(items.unwrap_or_default()));
                     self.dirty = true;
+                }
+                Note::Nas(state) => {
+                    if state.reachable && !self.nas_state.reachable {
+                        self.art.retry();
+                    }
+                    self.dirty |= state != self.nas_state;
+                    self.nas_state = state;
+                }
+                Note::NasIs(saved) => {
+                    let (about, token) = saved.map_or((Value::Null, String::new()), |(saved, token)| (saved.to_file(), token));
+                    if about.is_null() {
+                        self.keeper.forget_nas();
+                        // the copies of it that are complete stay
+                        let ids: Vec<String> = self.keeping.iter().map(|one| one.id.clone()).collect();
+                        self.keeping = self.keep.drop_out(&ids);
+                    }
+                    self.settings.set("nas", about);
+                    self.settings.set_secret("nas_token", &token);
+                    self.dirty = true;
+                }
+                Note::NasNew => self.keeper.look(),
+                Note::NasGetting(list) => {
+                    self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
+                    self.nas_getting = list;
+                    self.dirty = true;
+                }
+                Note::NasSays(id, words) => {
+                    if let Some(item) = self.library.find(&id) {
+                        self.open(item);
+                    }
+                    self.notice = words;
+                    self.dirty = true;
+                }
+                Note::NasPage(page) => open_page(&page),
+                Note::NasWords(id, words) => {
+                    if let Some(player) = self.player.as_mut().filter(|player| self.library.items[player.item].id == id) {
+                        player.add_words(words);
+                    }
+                }
+                Note::Keeping(list) => {
+                    self.keeping = list;
+                    self.dirty = true;
+                }
+                Note::Kept { root: folder, path, id } => {
+                    self.library.remember_kept(&path, &id);
+                    let mut folders = self.settings.folders();
+                    if !folders.iter().any(|known| folder.starts_with(known)) {
+                        folders.push(folder);
+                        let list: Vec<Value> = folders.iter().map(|folder| folder.display().to_string().into()).collect();
+                        self.settings.set("library_folders", list.into());
+                        self.keeper.use_folders(folders);
+                    }
+                    self.keeper.look();
                 }
                 Note::Getting(list) => {
                     // one that is no longer on its way has usually arrived
@@ -1561,7 +1731,8 @@ impl App {
             return;
         };
         let scale = self.canvas().scale;
-        let path = &self.library.items[item].path;
+        let item = &self.library.items[item];
+        let path = &if item.remote { nas::video(&item.id).unwrap_or_default() } else { item.path.clone() };
         let room = ((page::STILL.0 * scale) as u32, (page::STILL.1 * scale) as u32);
         let wish = Spot::new(path, share as f64, duration, room);
         if self.still.as_ref().is_some_and(|still| still.path != *path) {
@@ -1983,9 +2154,19 @@ impl App {
         self.show_controls();
     }
 
+    /// letters go into the address of the nas
+    pub fn types_address(&self) -> bool {
+        self.view == View::Nas && self.nas_state.known.is_none() && !matches!(self.nas_state.step, nas::Step::Code(..) | nas::Step::Searching)
+    }
+
     pub fn typed(&mut self, letter: char) {
         if self.is_film() || letter.is_control() || (letter == ' ' && self.view != View::Search) {
             return; // these are the player's keys then
+        }
+        if self.types_address() {
+            self.nas_address.push(letter);
+            self.show_caret();
+            return;
         }
         if self.view != View::Search {
             self.go(View::Search);
@@ -2007,6 +2188,10 @@ impl App {
                 let _ = self.asks.send(Ask::Search(self.query.clone()));
                 self.show(View::Search, 0.0);
             }
+            VK_BACK if self.types_address() && !self.nas_address.is_empty() => {
+                self.nas_address.pop();
+            }
+            VK_RETURN if self.types_address() && !self.nas_address.is_empty() => self.act(Do::NasConnect(None)),
             VK_BACK if !film => self.go_back(),
             VK_SPACE if film => {
                 self.toggle_pause();
@@ -2185,6 +2370,11 @@ fn set_place(window: HWND, order: HWND, place: Rect, scale: f32) {
 
 /// opens the setup for the download programs, which comes with atlas
 fn open_page(address: &str) {
+    // a test has nobody who wants to see it, but goes on from there
+    if cfg!(debug_assertions) && std::env::var_os("ATLAS_SILENT").is_some() {
+        crate::log::write(&format!("page {address}"));
+        return;
+    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     unsafe { ShellExecuteW(None, windows::core::w!("open"), &windows::core::HSTRING::from(address), None, None, SW_SHOWNORMAL) };
 }

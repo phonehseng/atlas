@@ -1,4 +1,5 @@
-//! keeps a jellyfin server and this library in step, for people who have one. atlas never needs it to browse or play
+//! keeps a jellyfin server and this library in step, for people who have one. atlas never needs it to browse or play.
+//! there can be two: one on this pc, whose files are here, and one on a nas
 use crate::http::Server;
 use crate::library::{date, now};
 use rusqlite::{Connection, params};
@@ -9,8 +10,12 @@ const TICKS: f64 = 10_000_000.0;
 const PAGE: usize = 1000;
 const FIELDS: &str = "Overview,Genres,ProductionYear,OfficialRating,CommunityRating,Path,ProviderIds,DateCreated,SortName";
 
+/// what an entry is called that comes from the server on this pc, or from the one on a nas
+pub const HERE: &str = "jellyfin";
+pub const NAS: &str = "nas";
+
 /// copies the library and what was watched from the server; true when something changed here
-pub fn pull(db: &Connection, server: &Server, user: &str) -> Result<bool, String> {
+pub fn pull(db: &Connection, server: &Server, user: &str, source: &str) -> Result<bool, String> {
     let ask = |path: String| -> Result<Value, String> { serde_json::from_slice(&server.get(&path)?).map_err(|e| e.to_string()) };
     let views = ask(format!("/UserViews?userId={user}"))?;
     let mut shelves: Vec<(&str, String)> = Vec::new();
@@ -40,7 +45,7 @@ pub fn pull(db: &Connection, server: &Server, user: &str) -> Result<bool, String
             for item in &items {
                 let id = item["Id"].as_str().unwrap_or_default().to_string();
                 if !rows.contains_key(&id) {
-                    rows.insert(id.clone(), row(item, shelf));
+                    rows.insert(id.clone(), row(item, shelf, source));
                     seen.insert(id, item["UserData"].clone());
                 }
             }
@@ -53,10 +58,10 @@ pub fn pull(db: &Connection, server: &Server, user: &str) -> Result<bool, String
     if rows.is_empty() {
         return Ok(false); // the server is still starting, or has nothing: neither is a reason to empty this library
     }
-    store(db, &rows, &seen).map_err(|e| e.to_string())
+    store(db, &rows, &seen, source).map_err(|e| e.to_string())
 }
 
-fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, Value>) -> rusqlite::Result<bool> {
+fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, Value>, source: &str) -> rusqlite::Result<bool> {
     let work = db.unchecked_transaction()?;
     let mut changed = false;
     let known: HashMap<String, (String, String, Option<String>)> = {
@@ -66,9 +71,9 @@ fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, 
     };
     let by_path: HashMap<String, &String> =
         rows.iter().filter_map(|(id, row)| Some((row["path"].as_str()?.to_lowercase(), id))).collect();
-    for (id, (source, _, path)) in &known {
+    for (id, (from, _, path)) in &known {
         let same = path.as_ref().and_then(|path| by_path.get(&path.to_lowercase()));
-        if source == "local" {
+        if from == "local" {
             // the server knows this file now: its entry takes over, together with what was watched
             let Some(new) = same else { continue };
             work.execute(
@@ -77,7 +82,7 @@ fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, 
                  ON CONFLICT(id) DO NOTHING",
                 params![id, new],
             )?;
-        } else if rows.contains_key(id) {
+        } else if rows.contains_key(id) || (from == NAS) != (source == NAS) {
             continue;
         }
         work.execute("DELETE FROM items WHERE id = ?1", [id])?;
@@ -87,8 +92,8 @@ fn store(db: &Connection, rows: &HashMap<String, Value>, seen: &HashMap<String, 
         let data = row.to_string();
         if known.get(id).is_none_or(|(_, old, _)| *old != data) {
             work.execute(
-                "INSERT OR REPLACE INTO items (id, type, source, series_id, season_id, path, data) VALUES (?1, ?2, 'jellyfin', ?3, NULL, ?4, ?5)",
-                params![id, row["type"].as_str(), row["series_id"].as_str(), row["path"].as_str(), data],
+                "INSERT OR REPLACE INTO items (id, type, source, series_id, season_id, path, data) VALUES (?1, ?2, ?6, ?3, NULL, ?4, ?5)",
+                params![id, row["type"].as_str(), row["series_id"].as_str(), row["path"].as_str(), data, source],
             )?;
             changed = true;
         }
@@ -141,15 +146,15 @@ fn watched(db: &Connection, id: &str, theirs: &Value) -> rusqlite::Result<bool> 
 }
 
 /// sends what was watched here to the server
-pub fn push(db: &Connection, server: &Server, user: &str) -> Result<usize, String> {
+pub fn push(db: &Connection, server: &Server, user: &str, source: &str) -> Result<usize, String> {
     let list: Vec<(String, i64, f64, f64, i64, f64)> = {
         let mut ask = db
             .prepare(
                 "SELECT u.id, u.played, u.position, u.last_played, u.play_count, u.changed FROM userdata u
-                 JOIN items i ON i.id = u.id WHERE u.dirty = 1 AND i.source = 'jellyfin'",
+                 JOIN items i ON i.id = u.id WHERE u.dirty = 1 AND i.source = ?1",
             )
             .map_err(|e| e.to_string())?;
-        let rows = ask.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(|e| e.to_string())?;
+        let rows = ask.query_map([source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(|e| e.to_string())?;
         rows.filter_map(Result::ok).collect()
     };
     for (id, played, position, last, count, changed) in &list {
@@ -181,11 +186,12 @@ pub fn segments(db: &Connection, server: &Server, id: &str) -> Result<String, St
     Ok(data)
 }
 
-fn row(item: &Value, shelf: &str) -> Value {
+fn row(item: &Value, shelf: &str, source: &str) -> Value {
     let id = item["Id"].as_str().unwrap_or_default();
     let kind = item["Type"].as_str().unwrap_or_default();
     let shelf = if shelf == "mixed" { if kind == "Movie" { "movies" } else { "shows" } } else { shelf };
-    let picture = |id: &str, kind: &str, size: &str| Value::from(format!("/img/Items/{id}/Images/{kind}?{size}&quality=90"));
+    let from = if source == NAS { NAS } else { "img" };
+    let picture = |id: &str, kind: &str, size: &str| Value::from(format!("/{from}/Items/{id}/Images/{kind}?{size}&quality=90"));
     let (small, large) = ("maxWidth=960", "maxWidth=1920");
     let has = |tag: &str| item["ImageTags"][tag].is_string();
     let poster = if has("Primary") { picture(id, "Primary", small) } else { Value::Null };
@@ -203,11 +209,12 @@ fn row(item: &Value, shelf: &str) -> Value {
         _ => backdrop.clone(),
     };
     json!({
-        "id": id, "type": kind, "source": "jellyfin", "library": shelf, "name": item["Name"],
+        "id": id, "type": kind, "source": source, "library": shelf, "name": item["Name"],
         "sort_name": item["SortName"].as_str().or(item["Name"].as_str()), "series_id": item["SeriesId"], "series_name": item["SeriesName"],
         "season_no": item["ParentIndexNumber"], "episode_no": item["IndexNumber"], "year": item["ProductionYear"],
         "overview": item["Overview"].as_str().unwrap_or_default(), "genres": item["Genres"], "rating": item["CommunityRating"],
-        "age": item["OfficialRating"], "runtime": item["RunTimeTicks"].as_f64().unwrap_or(0.0) / TICKS, "path": item["Path"],
+        "age": item["OfficialRating"], "runtime": item["RunTimeTicks"].as_f64().unwrap_or(0.0) / TICKS, "path": if source == NAS { &Value::Null } else { &item["Path"] }, // a place on the nas means nothing here
+       
         "provider": item["ProviderIds"], "added": item["DateCreated"].as_str().and_then(seconds).unwrap_or(0.0),
         "poster": poster, "backdrop": backdrop, "thumb": thumb,
     })
@@ -227,6 +234,28 @@ fn seconds(date: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_servers_leave_each_other_alone() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::library::TABLES).unwrap();
+        let film = |id: &str, source: &str| {
+            let item = json!({"Id": id, "Type": "Movie", "Name": id, "Path": format!("/data/{id}.mkv"), "ImageTags": {"Primary": "x"}});
+            (HashMap::from([(id.to_string(), row(&item, "movies", source))]), HashMap::from([(id.to_string(), json!({"Played": true}))]))
+        };
+        let there = || {
+            let mut ask = db.prepare("SELECT id, source, path FROM items ORDER BY id").unwrap();
+            let rows = ask.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.collect::<rusqlite::Result<Vec<(String, String, Option<String>)>>>().unwrap()
+        };
+        for (id, source) in [("a", HERE), ("b", NAS), ("c", NAS)] {
+            let (rows, seen) = film(id, source);
+            assert!(store(&db, &rows, &seen, source).unwrap());
+        }
+        // the nas has another film now, and the one from this pc stays
+        assert_eq!(there(), [("a".into(), HERE.into(), Some("/data/a.mkv".into())), ("c".into(), NAS.into(), None)]);
+        assert!(film("c", NAS).0["c"]["poster"].as_str().unwrap().starts_with("/nas/Items/c/"));
+    }
 
     #[test]
     fn dates_both_ways() {

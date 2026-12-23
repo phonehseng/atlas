@@ -96,6 +96,8 @@ pub enum Stage {
     /// there is nothing on this pc to download with
     NotSetUp,
     Failed(String),
+    /// atlas on a nas gets it: what it says about that, and how far it is
+    Far(String, Option<f32>),
     Done,
 }
 
@@ -111,7 +113,7 @@ pub enum Why {
 impl Stage {
     /// closing now would interrupt it
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Vpn(..) | Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding)
+        matches!(self, Self::Vpn(..) | Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding | Self::Far(..))
     }
 
     pub fn words(&self) -> String {
@@ -138,6 +140,7 @@ impl Stage {
             .into(),
             Self::NotSetUp => "Atlas needs a few free programs to download things.".into(),
             Self::Failed(why) => why.clone(),
+            Self::Far(words, _) => words.clone(),
             Self::Done => "Ready to watch".into(),
         }
     }
@@ -181,6 +184,41 @@ pub struct Wanted {
 }
 
 impl Wanted {
+    /// one that atlas on a nas is getting. asked: somebody else still has to allow it
+    pub fn far(row: &Value, asked: bool) -> Option<Self> {
+        let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+        let name = text("name");
+        let item = Item {
+            id: text("id"),
+            kind: if row["kind"] == "movie" { Kind::Movie } else { Kind::Series },
+            missing: true,
+            sort_name: name.to_lowercase(),
+            name,
+            year: row["year"].as_i64().unwrap_or(0),
+            overview: text("overview"),
+            rating: row["rating"].as_f64().unwrap_or(0.0),
+            seasons: row["seasons"].as_i64().unwrap_or(0),
+            art: text("art"),
+            wide_art: text("art"),
+            ..Item::default()
+        };
+        let words = if asked { "Asked for. Somebody has to allow it first.".into() } else { text("words") };
+        (!item.id.is_empty()).then(|| Self {
+            item,
+            stage: Stage::Far(words, row["share"].as_f64().map(|share| share as f32)),
+            all: row["all"] == true,
+            parts: parts(&row["parts"]),
+            size: row["size"].as_i64().unwrap_or(0),
+            number: 0,
+            since: now(),
+            moved: now(),
+            tries: 0,
+            again: false,
+            before: None,
+            earlier: None,
+        })
+    }
+
     fn wait(&mut self, why: Why) {
         self.stage = Stage::Waiting(now() + again(self.tries), why);
         self.tries += 1;
@@ -900,27 +938,36 @@ fn is_sized(profile: &Value) -> bool {
     profile["name"].as_str().is_some_and(|name| name.starts_with(SIZED))
 }
 
-/// the number of the profile that only takes this resolution. it is made the first time somebody asks for it
+/// the number of the profile for this resolution. it is made the first time somebody asks for it
 fn sized(server: &Server, profiles: &Value, usual: i64, size: i64) -> Result<i64, String> {
     let name = format!("{SIZED}{size}p");
     let list = || profiles.as_array().into_iter().flatten();
-    if let Some(number) = list().find(|one| one["name"] == name.as_str()).and_then(|one| one["id"].as_i64()) {
+    // the usual one knows what this person wants to avoid
+    let mut made = match list().find(|one| one["id"] == usual).and_then(|one| up_to(one, size, &name)) {
+        Some(made) => made,
+        None => up_to(&read(server, "/api/v3/qualityprofile/schema")?, size, &name).ok_or("this resolution is not known there")?,
+    };
+    if let Some(old) = list().find(|one| one["name"] == name.as_str()) {
+        let number = old["id"].as_i64().ok_or("the resolution has no number")?;
+        // an earlier atlas took nothing but this resolution
+        if ["items", "cutoff", "upgradeAllowed"].iter().any(|part| old[part] != made[part]) {
+            made["id"] = number.into();
+            server.call("PUT", &format!("/api/v3/qualityprofile/{number}"), Some(&made.to_string()))?;
+        }
         return Ok(number);
     }
-    // the usual one knows what this person wants to avoid
-    let made = match list().find(|one| one["id"] == usual).and_then(|one| only(one, size, &name)) {
-        Some(made) => made,
-        None => only(&read(server, "/api/v3/qualityprofile/schema")?, size, &name).ok_or("this resolution is not known there")?,
-    };
     send(server, "/api/v3/qualityprofile", &made)?["id"].as_i64().ok_or("the resolution was not accepted".into())
 }
 
-/// a profile like this one, but with a single resolution. None when it has nothing for it.
+/// a profile like this one, but for this resolution, or the best below it while nobody has that. None when it has nothing
+/// for it. whether a better one replaces it later stays as it is in the usual profile.
 /// exact copies of discs are left out, they are several times as large and look the same on nearly every screen
-fn only(like: &Value, size: i64, name: &str) -> Option<Value> {
+fn up_to(like: &Value, size: i64, name: &str) -> Option<Value> {
+    /// anything smaller looks bad on every screen
+    const LEAST: i64 = 720;
     fn fits(quality: &Value, size: i64) -> bool {
         let name = quality["name"].as_str().unwrap_or_default().to_lowercase();
-        quality["resolution"] == size && !["remux", "br-disk", "raw"].iter().any(|part| name.contains(part))
+        quality["resolution"].as_i64().is_some_and(|lines| (LEAST..=size).contains(&lines)) && !["remux", "br-disk", "raw"].iter().any(|part| name.contains(part))
     }
     let mut made = like.clone();
     let mut best = None;
@@ -932,12 +979,13 @@ fn only(like: &Value, size: i64, name: &str) -> Option<Value> {
             inside["allowed"] = good.into();
         }
         if good {
-            best = Some(if group { one["id"].clone() } else { one["quality"]["id"].clone() }); // the list goes from worst to best
+            // the list goes from worst to best
+            let lines = if group { &one["items"][0]["quality"]["resolution"] } else { &one["quality"]["resolution"] };
+            best = Some((lines == size, if group { one["id"].clone() } else { one["quality"]["id"].clone() }));
         }
     }
-    made["cutoff"] = best?;
+    made["cutoff"] = best.filter(|(there, _)| *there)?.1;
     made["name"] = name.into();
-    made["upgradeAllowed"] = false.into(); // got once is got
     made.as_object_mut()?.remove("id");
     Some(made)
 }
@@ -1184,18 +1232,18 @@ mod tests {
     }
 
     #[test]
-    fn makes_a_profile_for_one_resolution() {
+    fn makes_a_profile_for_a_resolution_and_the_best_below_it() {
         let quality = |id: i64, name: &str, size: i64| json!({"quality": {"id": id, "name": name, "resolution": size}, "items": [], "allowed": true});
         let like = json!({"id": 10, "name": "Mine", "cutoff": 31, "upgradeAllowed": true, "minFormatScore": -5000, "items": [
             quality(4, "HDTV-720p", 720),
             {"id": 1001, "name": "1080p", "allowed": true, "items": [quality(3, "WEBDL-1080p", 1080), quality(7, "Bluray-1080p", 1080)]},
             quality(30, "Remux-1080p", 1080), quality(19, "Bluray-2160p", 2160), quality(31, "Remux-2160p", 2160)]});
-        let made = only(&like, 1080, "Atlas 1080p").unwrap();
+        let made = up_to(&like, 1080, "Atlas 1080p").unwrap();
         let on: Vec<bool> = made["items"].as_array().unwrap().iter().map(|one| one["allowed"] == true).collect();
-        assert_eq!(on, [false, true, false, false, false]);
-        assert!(made["cutoff"] == 1001 && made["upgradeAllowed"] == false && made["minFormatScore"] == -5000 && made["id"].is_null());
-        assert_eq!(only(&like, 2160, "x").unwrap()["cutoff"], 19);
-        assert!(only(&like, 480, "x").is_none());
+        assert_eq!(on, [true, true, false, false, false]);
+        assert!(made["cutoff"] == 1001 && made["upgradeAllowed"] == true && made["minFormatScore"] == -5000 && made["id"].is_null());
+        assert_eq!(up_to(&like, 2160, "x").unwrap()["cutoff"], 19);
+        assert!(up_to(&like, 480, "x").is_none());
     }
 
     /// needs radarr and sonarr running, and leaves them as they were: cargo test real_profiles -- --ignored

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub enum Event {
+    /// there are more or fewer of them than before
+    Tracks,
     Position(f64),
     Duration(f64),
     Paused(bool),
@@ -84,6 +86,7 @@ const POSITION: u64 = 1;
 const DURATION: u64 = 2;
 const PAUSED: u64 = 3;
 const END: u64 = 4;
+const TRACKS: u64 = 5;
 /// the upscaler's properties are numbered from here
 const UPSCALER: u64 = 100;
 
@@ -136,6 +139,7 @@ impl Mpv {
             (DURATION, "duration", FORMAT_DOUBLE),
             (PAUSED, "pause", FORMAT_FLAG),
             (END, "eof-reached", FORMAT_FLAG),
+            (TRACKS, "track-list/count", FORMAT_INT64),
         ] {
             unsafe { (api.observe)(api.handle, id, text(name).as_ptr(), format) };
         }
@@ -252,6 +256,7 @@ fn listen(api: &Api, on_event: impl Fn(Event)) {
                         }
                     }
                     (DURATION, FORMAT_DOUBLE) => on_event(Event::Duration(unsafe { *(property.data as *const f64) })),
+                    (TRACKS, FORMAT_INT64) => on_event(Event::Tracks),
                     (PAUSED, FORMAT_FLAG) => on_event(Event::Paused(unsafe { *(property.data as *const c_int) } != 0)),
                     (END, FORMAT_FLAG) if unsafe { *(property.data as *const c_int) } != 0 => on_event(Event::End(position)),
                     _ => {}
@@ -341,6 +346,7 @@ impl Stills {
                 ("demuxer-max-bytes", "8MiB"),
                 ("demuxer-max-back-bytes", "0"),
                 ("start", &at.to_string()),
+                ("http-header-fields", &if path.starts_with("http") { crate::nas::header().unwrap_or_default() } else { String::new() }),
                 ("vf", &format!("lavfi=[scale=w='min({width},{height}*dar)':h='min({height},{width}/dar)':flags=bilinear,setsar=1]")),
             ] {
                 if (stills.set_property)(stills.handle, text(name).as_ptr(), text(value).as_ptr()) < 0 {

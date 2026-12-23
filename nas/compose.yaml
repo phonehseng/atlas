@@ -95,6 +95,8 @@ services:
       ATLAS_JELLYFIN_PUBLIC: "${JELLYFIN_PUBLIC:-${JELLYFIN_PORT:-8096}}"
       # jellyfin's administrators approve what others ask for. more names that may, with commas between them
       ATLAS_DECIDES: "${DECIDES:-}"
+      # where atlas on a pc finds this nas from somewhere else, like its address in tailscale
+      ATLAS_AWAY: "${AWAY:-}"
     extra_hosts: ["host.docker.internal:host-gateway"]
     # the one door to all of this that is open to the network
     ports: ["0.0.0.0:8700:8700"]

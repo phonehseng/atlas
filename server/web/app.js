@@ -550,6 +550,23 @@ function turn(where) {
   return true;
 }
 
+/** atlas on a pc shows a code, and whoever is signed in here lets it in with the same account */
+function connect(number, code) {
+  const words = el("p", {}, "Atlas on a PC wants to use your account to watch and get things. Go on only if you started this, and if that PC shows the same code.");
+  const buttons = el("p", { class: "buttons" },
+    el("button", { class: "main", onclick: async () => {
+      buttons.hidden = true;
+      try {
+        await jelly(`/QuickConnect/Authorize?code=${encodeURIComponent(code)}&userId=${user()}`, undefined, "POST");
+        words.textContent = "Done. You can close this page and go back to Atlas on the PC.";
+      } catch {
+        buttons.hidden = false;
+        words.textContent = "That didn't work. The code may be too old: start again on the PC.";
+      }
+    } }, "Connect"), el("a", { class: "button", href: "#/" }, "Not now"));
+  show(number, el("h2", {}, "Connect a PC"), el("p", { class: "code" }, code), words, buttons);
+}
+
 async function go() {
   const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
   clearTimeout(timer);
@@ -578,6 +595,7 @@ async function go() {
     else if (where === "title") await title(number, one);
     else if (where === "get") await wanted(number, one, two);
     else if (where === "watch") await openPlayer(one);
+    else if (where === "connect") connect(number, one);
     else if (where === "settings") await settings(number);
     else if (where === "downloads") show(number, el("h2", {}, "On its way"), getting("Nothing is on its way."));
     else await home(number);

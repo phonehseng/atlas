@@ -8,7 +8,12 @@ pub struct Server {
     pub token: String,
     /// what sonarr, radarr and prowlarr ask for
     pub key: String,
+    /// what jellyfin tells this pc apart by; empty for the name atlas always had
+    pub device: String,
 }
+
+/// how a refusal begins, before its number
+pub const ANSWERED: &str = "the server answered ";
 
 struct Handle(*mut core::ffi::c_void);
 impl Drop for Handle {
@@ -36,15 +41,44 @@ impl Server {
         self.send("POST", path, Some(("application/x-www-form-urlencoded", fields)), "")
     }
 
+    /// says which program asks, for somebody who isn't signed in yet
+    pub fn greet(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
+        self.send(method, path, json.map(|json| ("application/json", json)), &format!("Authorization: {}\r\n", self.introduction()))
+    }
+
+    /// asks atlas on a nas, which knows people by the sign-in jellyfin gave them
+    pub fn atlas(&self, token: &str, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
+        self.send(method, path, json.map(|json| ("application/json", json)), &format!("X-Atlas-Token: {token}\r\n"))
+    }
+
+    fn introduction(&self) -> String {
+        let device = if self.device.is_empty() { "atlas-windows" } else { &self.device };
+        // the client name is what jellyfin lists under devices
+        format!("MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"{device}\", Version=\"{}\"", env!("CARGO_PKG_VERSION"))
+    }
+
     /// body: what kind it is, and the body itself. more: headers only this request has
     fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>, more: &str) -> Result<Vec<u8>, String> {
+        let mut answer = Vec::new();
+        let status = self.exchange(method, path, body, more, &mut |_, part| {
+            answer.extend_from_slice(part);
+            Ok(())
+        })?;
+        if (200..300).contains(&status) { Ok(answer) } else { Err(format!("{ANSWERED}{status}")) }
+    }
+
+    /// reads a file from this byte on and hands over each part with the status of the answer: 206 when it really starts there
+    pub fn stream(&self, path: &str, from: u64, take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>) -> Result<(), String> {
+        let more = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+        let status = self.exchange("GET", path, None, &more, take)?;
+        if (200..300).contains(&status) { Ok(()) } else { Err(format!("{ANSWERED}{status}")) }
+    }
+
+    fn exchange(&self, method: &str, path: &str, body: Option<(&str, &str)>, more: &str, take: &mut dyn FnMut(u32, &[u8]) -> Result<(), String>) -> Result<u32, String> {
         let (secure, host, port, base) = parts(&self.address).ok_or("no server is set up")?;
         let mut headers = format!("Accept: */*\r\n{more}");
         if !self.token.is_empty() {
-            // the client name is what jellyfin lists under devices
-            headers.push_str("Authorization: MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"atlas-windows\", Version=\"");
-            headers.push_str(env!("CARGO_PKG_VERSION"));
-            headers.push_str(&format!("\", Token=\"{}\"\r\n", self.token));
+            headers.push_str(&format!("Authorization: {}, Token=\"{}\"\r\n", self.introduction(), self.token));
         }
         if !self.key.is_empty() {
             headers.push_str(&format!("X-Api-Key: {}\r\n", self.key));
@@ -78,7 +112,17 @@ impl Server {
                 std::ptr::null_mut(),
             )
             .map_err(failed)?;
-            let mut answer = Vec::new();
+            let (mut whole, mut size) = (0u64, 8u32);
+            let announced = WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                PCWSTR::null(),
+                Some(&mut whole as *mut u64 as *mut _),
+                &mut size,
+                std::ptr::null_mut(),
+            )
+            .is_ok();
+            let mut arrived = 0u64;
             let mut chunk = vec![0u8; 64 * 1024];
             loop {
                 let mut got = 0;
@@ -86,9 +130,14 @@ impl Server {
                 if got == 0 {
                     break;
                 }
-                answer.extend_from_slice(&chunk[..got as usize]);
+                arrived += got as u64;
+                take(status, &chunk[..got as usize])?;
             }
-            if (200..300).contains(&status) { Ok(answer) } else { Err(format!("the server answered {status}")) }
+            // a connection that is cut looks just like the end
+            if announced && arrived < whole {
+                return Err(format!("the answer stopped after {arrived} of {whole} bytes"));
+            }
+            Ok(status)
         }
     }
 }

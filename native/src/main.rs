@@ -14,10 +14,12 @@ mod helpers;
 mod http;
 mod jellyfin;
 mod library;
+mod keep;
 mod log;
 mod lookup;
 mod menu;
 mod mpv;
+mod nas;
 mod page;
 mod player;
 mod scan;
@@ -132,9 +134,13 @@ fn main() -> Result<()> {
     let asks = discover::start(settings.folder.clone(), post.clone());
     let trailers = trailers::start(settings.folder.clone(), post.clone());
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
+    let known = nas::Saved::from_file(&serde_json::Value::Object(settings.map("nas")));
+    let nas = nas::start(known, settings.secret("nas_token"), post.clone());
+    let chosen = Some(settings.text("keep_folder")).filter(|folder| !folder.is_empty()).map(Into::into);
+    let keep = keep::Keep::start(&settings.folder, chosen, post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new(graphics)?;
-    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, saver, post, notes);
+    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, nas, keep, saver, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 

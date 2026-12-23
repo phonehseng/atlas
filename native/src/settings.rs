@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
 
 pub struct Settings {
     pub folder: PathBuf,
@@ -47,6 +47,12 @@ impl Settings {
 
     pub fn secret(&self, key: &str) -> String {
         decode_base64(&self.text(key)).and_then(|sealed| unprotect(&sealed)).unwrap_or_default()
+    }
+
+    /// empty: forgets it
+    pub fn set_secret(&mut self, key: &str, secret: &str) {
+        let sealed = if secret.is_empty() { None } else { protect(secret) };
+        self.set(key, sealed.map(|sealed| encode_base64(&sealed)).unwrap_or_default().into());
     }
 
     /// changes one value and leaves everything else in the file alone, also what another version put there
@@ -96,6 +102,29 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     (!out.is_empty()).then_some(out)
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let sign = |bits: u32, place: usize| SIGNS[(bits >> (18 - 6 * place) & 63) as usize] as char;
+    bytes
+        .chunks(3)
+        .flat_map(|three| {
+            let bits = three.iter().enumerate().fold(0, |bits, (n, byte)| bits | (*byte as u32) << (16 - 8 * n));
+            (0..4).map(move |place| if place <= three.len() { sign(bits, place) } else { '=' })
+        })
+        .collect()
+}
+
+fn protect(secret: &str) -> Option<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB { cbData: secret.len() as u32, pbData: secret.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(&input, None, None, None, None, 0, &mut output).ok()?;
+        let sealed = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(output.pbData as *mut _)));
+        Some(sealed)
+    }
+}
+
 fn unprotect(sealed: &[u8]) -> Option<String> {
     let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
@@ -113,5 +142,16 @@ mod tests {
     fn base64() {
         assert_eq!(super::decode_base64("QXRsYXM=").unwrap(), b"Atlas");
         assert_eq!(super::decode_base64("not base64!"), None);
+        for text in ["A", "At", "Atl", "Atlas"] {
+            assert_eq!(super::decode_base64(&super::encode_base64(text.as_bytes())).unwrap(), text.as_bytes());
+        }
+        assert_eq!(super::encode_base64(b"Atlas"), "QXRsYXM=");
+    }
+
+    #[test]
+    fn a_secret_only_opens_for_this_account() {
+        let sealed = super::protect("a made up token").unwrap();
+        assert!(!sealed.windows(4).any(|part| part == b"made"));
+        assert_eq!(super::unprotect(&sealed).as_deref(), Some("a made up token"));
     }
 }

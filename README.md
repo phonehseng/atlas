@@ -15,7 +15,7 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   or the intro, and a choice of how videos are sharpened. Subtitles stay on, or off, for everything once you choose.
 - **Downloads only when you ask.** Atlas opens the programs it needs, connects your VPN, and closes both again when it
   is done. It asks before it interrupts anything.
-- **Your resolution.** Pick Auto, 4K, 1080p or 720p under Get. Atlas remembers it for the next title.
+- **Your resolution.** Pick Auto, 4K, 1080p or 720p under Get. While nobody has it, you get the best below it. Atlas remembers it for the next title.
 - **A queue.** When nobody has a title yet, Atlas keeps it and looks again by itself while it is open.
 - **Save space**, off until you turn it on: makes what you have watched smaller, at the same size on screen. The
   originals go to the Recycle Bin.
@@ -62,6 +62,16 @@ the Jellyfin app. The download programs only answer on the NAS itself, and qBitt
 Everybody signs in with their Jellyfin account. Its administrators get things right away and approve what others ask for;
 `DECIDES=name` in `.env` lets more people do that. A show can be got whole, by season or by episode, and "Follow new
 episodes" fetches the ones still to come. What is deleted in Atlas stays in `.atlas-bin` beside the library for 14 days.
+
+#### A PC with a NAS
+
+Nobody needs both, but they work together. In Atlas on the PC, open Settings, then Your NAS, and press Find my NAS. The
+NAS's page opens in the browser with a code; sign in there and press Connect. After that the PC plays everything on the
+NAS, and what you get is downloaded there. A title that is in both places is shown once and played from the PC.
+
+Press Keep on this PC on a movie or a season to copy it for somewhere with slow internet. Copies go to `Videos\Atlas`, or
+to the disk with the most room, and an interrupted copy carries on by itself. With Tailscale on the NAS and the PC, the
+same connection also works away from home.
 
 ### VPN
 
