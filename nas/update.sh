@@ -23,6 +23,7 @@ fi
 
 # only what atlas itself ran until now. docker refuses to remove one that something else still uses
 for image in $(comm -23 <(sort -u data/replaced) <(docker compose images -q | sort -u)); do
+    docker image inspect "$image" > /dev/null 2>&1 || continue # docker took it away by itself
     docker image rm "$image" > /dev/null 2>&1 || echo "an old version stays, because something else uses it: ${image:0:12}"
 done
 rm data/replaced
