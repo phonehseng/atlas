@@ -119,6 +119,7 @@ impl Stage {
     pub fn words(&self) -> String {
         match self {
             Self::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Atlas keeps trying.".into(),
+            Self::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, so nobody can see what you download.".into(),
             Self::Vpn(name, _) => format!("Connect {name} and this starts by itself."),
             Self::Starting => "Getting ready\u{2026}".into(),
             Self::Searching => "Looking for it\u{2026}".into(),
@@ -415,6 +416,7 @@ impl Getter {
         self.helpers().start().map_err(|why| match why {
             Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
             Trouble::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Try again in a moment.".into(),
+            Trouble::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, under Settings. Then open this page again.".into(),
             Trouble::Vpn(name, _) => format!("Connect {name} first, then open this page again."),
             Trouble::Other(why) => why,
         })?;

@@ -124,7 +124,9 @@ At home, use the server address <code>{{lan "jellyfin"}}</code>. For away from h
 
 	"vpn": {Intro: `
 <p>Torrent downloads are visible to everyone sharing the same file, and to your internet provider. A VPN hides your home address.
-{{if win}}This installer <b>binds qBittorrent to your VPN's network connection</b>: if the VPN disconnects, downloads simply stop -
+{{if atlas}}</p><p>Keep the first choice and press the button. When everything is installed, open Atlas, then <i>Settings</i> and <i>VPN</i>,
+and choose yours. Only downloads use it; the rest of the PC keeps its normal connection.</p>
+{{else if win}}This installer <b>binds qBittorrent to your VPN's network connection</b>: if the VPN disconnects, downloads simply stop -
 they never fall back to your normal connection. Everything else on the PC keeps using your normal internet.</p>
 <ol><li>Install your VPN app and connect it. <b>NordVPN</b>: Settings → Connection → VPN protocol <i>NordLynx</i>.</li>
 <li>If your VPN app uses <i>split tunnelling</i> ("VPN only for selected apps", as with NordVPN), you'll add qBittorrent to it
@@ -138,7 +140,8 @@ Nothing else on the server uses the VPN.</p>
 <li><b>Mullvad</b>: account page → <i>WireGuard configuration</i> → generate a key; use the private key and the address it shows.</li>
 <li><b>Surfshark</b>, <b>PIA</b>, <b>ExpressVPN</b>, <b>Windscribe</b>...: look for "manual setup" or "OpenVPN credentials".</li></ul>
 <p>They are stored only in <code>{{.Root}}/.env</code>, readable by root only.</p>{{end}}`,
-		After: `{{if win}}<p>Saved. The next step installs qBittorrent and locks it to <b>{{.St.VPN.Adapter}}</b>. The Media Hub's
+		After: `{{if eq .St.VPN.Mode "atlas"}}<p>Saved. The next step installs qBittorrent.</p>
+{{else if win}}<p>Saved. The next step installs qBittorrent and locks it to <b>{{.St.VPN.Adapter}}</b>. The Media Hub's
 <b>VPN leak check</b> later proves it: it compares the address torrents use with your home address.</p>
 {{else}}<p>The VPN container is connected. The next step puts qBittorrent inside it.</p>{{end}}`},
 
@@ -337,6 +340,7 @@ func RenderGuide(id string, st *core.Stack, root string) (intro, after string) {
 		"deployed": st.IsDeployed,
 		"nvidia":   hasNvidia,
 		"marquee":  func() bool { return marqueeWanted(st) },
+		"atlas":    func() bool { return ForAtlas && !st.Docker() },
 		"nord": func() bool {
 			return st.VPN.Mode == "app" && containsFold(st.VPN.Adapter, "nord")
 		},

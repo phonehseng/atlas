@@ -133,6 +133,7 @@ fn main() -> Result<()> {
     let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
     let asks = discover::start(settings.folder.clone(), post.clone());
     let trailers = trailers::start(settings.folder.clone(), post.clone());
+    vpn::WHOLE.store(settings.flag("vpn_whole_pc", false), std::sync::atomic::Ordering::Relaxed);
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     let known = nas::Saved::from_file(&serde_json::Value::Object(settings.map("nas")));
     let nas = nas::start(known, settings.secret("nas_token"), post.clone());

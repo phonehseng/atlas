@@ -91,10 +91,14 @@ func vpnFields(c *Ctx) []Field {
 		if c.St.VPN.Adapter != "" {
 			def = c.St.VPN.Adapter
 		}
+		mode, options := "app", []Option{{"app", "My VPN app on this PC (NordVPN, Proton VPN, Mullvad...)"}, {"none", "No VPN (not recommended)"}}
+		if ForAtlas {
+			// atlas has a page for this, and its vpn leaves the rest of the pc alone
+			mode, options = "atlas", append([]Option{{"atlas", "A VPN only for downloads, set up in Atlas afterwards (recommended)"}}, options...)
+		}
 		return []Field{
-			{Name: "mode", Label: "Protect downloads with", Type: "select", Default: "app", Options: []Option{
-				{"app", "My VPN app on this PC (NordVPN, Proton VPN, Mullvad...)"}, {"none", "No VPN (not recommended)"}}},
-			{Name: "adapter", Label: "Your VPN's network connection", Type: "select", Default: def, Options: opts,
+			{Name: "mode", Label: "Protect downloads with", Type: "select", Default: mode, Options: options},
+			{Name: "adapter", Label: "Your VPN's network connection (only for a VPN app)", Type: "select", Default: def, Options: opts,
 				Help: "Connect your VPN app first, then press Refresh if it isn't listed. NordVPN's is called NordLynx."},
 		}
 	}
@@ -158,6 +162,11 @@ func runVPN(c *Ctx) error {
 	if mode == "none" {
 		st.VPN = core.VPN{Mode: "none"}
 		c.J.Warn("No VPN: your internet provider (and anyone watching the torrent swarm) will see what you download.")
+		return st.Save()
+	}
+	if mode == "atlas" && !st.Docker() {
+		st.VPN = core.VPN{Mode: "atlas"}
+		c.J.OK("Atlas asks for your VPN before it downloads anything. You can set it up now: Atlas > Settings > VPN.")
 		return st.Save()
 	}
 	if !st.Docker() {

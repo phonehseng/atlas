@@ -146,6 +146,8 @@ pub enum Do {
     DeleteWatched(bool),
     OnlyWhenNeeded(bool),
     WithoutVpn,
+    /// true: the person's own vpn for everything on this pc. false: one only for downloads
+    WholeVpn(bool),
     /// one of the vpns there are, to begin with
     Provider(usize),
     /// its page in the browser
@@ -296,6 +298,8 @@ pub struct App {
     /// the vpn that is being set up, and what went wrong with it
     pub provider: Option<usize>,
     pub tunnel_words: Option<String>,
+    /// the person's own vpn on this pc, and whether atlas can turn it on
+    pub own_vpn: Option<(String, bool)>,
     /// whose vpn downloads go through now
     pub tunnel: Option<String>,
     asked: bool,
@@ -423,6 +427,7 @@ impl App {
             asking: false,
             provider: None,
             tunnel_words: None,
+            own_vpn: None,
             tunnel: None,
             asked: false,
             found: (String::new(), Vec::new()),
@@ -599,6 +604,15 @@ impl App {
             Do::ProviderFile => {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_TUNNEL, WPARAM(0), LPARAM(0)) };
             }
+            Do::WholeVpn(_) if !self.downloading().is_empty() => {
+                // the programs are closed for this, and a download would stop with them
+                self.tunnel_words = Some("Wait until the downloads are done, then try again.".into());
+            }
+            Do::WholeVpn(on) => {
+                self.tunnel_words = None;
+                self.use_whole_vpn(on);
+                let _ = self.orders.send(Order::VpnChanged);
+            }
             Do::WithoutVpn => {
                 self.settings.set("use_vpn", false.into());
                 let _ = self.orders.send(Order::WithoutVpn);
@@ -643,6 +657,13 @@ impl App {
     pub fn being_kept(&self, index: usize) -> Option<&keep::One> {
         let id = self.library.on_nas(index)?;
         self.keeping.iter().find(|one| one.id == id)
+    }
+
+    fn use_whole_vpn(&mut self, on: bool) {
+        self.settings.set("use_vpn", true.into());
+        self.settings.set("vpn_whole_pc", on.into());
+        vpn::WHOLE.store(on, Ordering::Relaxed);
+        self.dirty = true;
     }
 
     pub fn set_up_tunnel(&mut self, file: Option<std::path::PathBuf>) {
@@ -804,7 +825,10 @@ impl App {
         self.show(view, 0.0);
         match self.view {
             View::Sources => self.change_sources(Change::Show),
-            View::Vpn => self.tunnel = tunnel::private_name(),
+            View::Vpn => {
+                self.tunnel = tunnel::private_name();
+                self.own_vpn = vpn::Vpn::own_program();
+            }
             View::Programs => {
                 let _ = self.orders.send(Order::OnlyWhenNeeded(None));
             }
@@ -1246,7 +1270,7 @@ impl App {
                     self.dirty = true;
                     if why.is_none() {
                         self.provider = None;
-                        self.settings.set("use_vpn", true.into());
+                        self.use_whole_vpn(false);
                         let _ = self.orders.send(Order::VpnChanged);
                     }
                     self.tunnel_words = why;

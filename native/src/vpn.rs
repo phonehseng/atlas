@@ -21,6 +21,8 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// atlas's own tunnel: its adapter and the task that opens it. only what is tied to that adapter goes through it, the rest
 /// of the pc keeps its own connection and its own lookups, which the vpn companies' programs don't manage
 pub const PRIVATE: &str = "Atlas VPN";
+/// stands for the vpn of somebody who has none yet. going without one is something to decide, not something that happens
+pub const NONE: &str = "a VPN";
 const PRIVATE_TASK: &str = r"\Media Server\Atlas VPN";
 /// closes a wireguard tunnel, which is a service and doesn't end with the task that opened it
 const PRIVATE_OFF: &str = r"\Media Server\Atlas VPN off";
@@ -31,6 +33,8 @@ const PRIVATE_FIRST: &str = r"OpenVPN\atlas\login.txt";
 
 /// the window is closing, so nothing is waited for any more
 pub static LEAVING: AtomicBool = AtomicBool::new(false);
+/// the person wants their own vpn on for everything on this pc, instead of atlas's own tunnel for downloads
+pub static WHOLE: AtomicBool = AtomicBool::new(false);
 
 struct Known {
     name: &'static str,
@@ -76,6 +80,8 @@ pub struct Vpn {
     /// tests have a file instead of an adapter
     test: Option<PathBuf>,
     pub ours: bool,
+    /// it is there for the whole pc, so atlas may turn it on but never off
+    stays: bool,
     /// this setup is built around it, so going without isn't offered
     pub tied: bool,
 }
@@ -89,17 +95,20 @@ struct Adapter {
 }
 
 impl Vpn {
-    /// `tied`: the adapter this setup's own guard or qbittorrent insists on. None: the person has no vpn, which is up to them
+    /// `tied`: the adapter this setup's own guard or qbittorrent insists on. somebody without any gets one that never
+    /// connects, so they are asked first
     pub fn find(tied: Option<&str>, testing: bool) -> Option<Self> {
         if testing {
             return Self::for_test(); // a test never switches the real one
         }
-        let adapters = adapters();
+        let whole = WHOLE.load(Ordering::Relaxed);
+        let tied = tied.filter(|tied| !whole || *tied != PRIVATE);
+        let adapters: Vec<Adapter> = adapters().into_iter().filter(|one| !whole || one.name != PRIVATE).collect();
         let tied_words = tied.map(|tied| adapters.iter().find(|one| one.name == tied).map(|one| one.words.clone()).unwrap_or(tied.to_lowercase()));
         let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
         // the person's own choice of another vpn comes first, as long as it isn't one of those this replaces
         let own = |tied: &str| tied != PRIVATE && !tied.eq_ignore_ascii_case("NordLynx");
-        if let Some((_, wireguard)) = private_tunnel().filter(|_| !tied.is_some_and(own)) {
+        if let Some((_, wireguard)) = private_tunnel().filter(|_| !whole && !tied.is_some_and(own)) {
             let task = |verb: &str, name: &str| [verb, "/TN", name].map(str::to_string).to_vec();
             return Some(Self {
                 name: PRIVATE.into(),
@@ -109,6 +118,7 @@ impl Vpn {
                 adapter: PRIVATE.to_lowercase(),
                 test: None,
                 ours: false,
+                stays: false,
                 tied: true,
             });
         }
@@ -125,16 +135,33 @@ impl Vpn {
                     adapter: known.adapter.into(),
                     test: None,
                     ours: false,
+                    stays: whole,
                     tied: tied.is_some(),
                 });
             }
         }
-        let by_hand = |name: &str, adapter: String| Self { name: name.into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter, test: None, ours: false, tied: tied.is_some() };
+        let by_hand = |name: &str, adapter: String| Self { name: name.into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter, test: None, ours: false, stays: whole, tied: tied.is_some() };
         if let Some(words) = tied_words {
             let name = OTHERS.iter().find(|(_, part)| words.contains(part)).map(|(name, _)| *name).unwrap_or("your VPN");
             return Some(by_hand(name, tied?.to_lowercase()));
         }
         OTHERS.iter().find(|(_, part)| adapters.iter().any(|one| one.words.contains(part))).map(|(name, part)| by_hand(name, part.to_string()))
+            .or_else(|| Some(by_hand(if whole { "your VPN" } else { NONE }, "no vpn is here".into())))
+    }
+
+    /// the vpn on this pc that isn't atlas's own, and whether atlas can turn it on
+    pub fn own_program() -> Option<(String, bool)> {
+        let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+        if let Some(known) = KNOWN.iter().find(|known| roots.iter().any(|root| root.join(known.program).is_file())) {
+            return Some((known.name.into(), true));
+        }
+        let adapters = adapters();
+        OTHERS.iter().find(|(_, part)| adapters.iter().any(|one| one.name != PRIVATE && one.words.contains(part))).map(|(name, _)| (name.to_string(), false))
+    }
+
+    /// atlas's own tunnel may look like the person's vpn, because it is made with the same programs
+    fn is(&self, one: &Adapter) -> bool {
+        one.up && one.words.contains(&self.adapter) && (self.private() || one.name != PRIVATE)
     }
 
     /// {"program", "connect": [], "disconnect": [], "file": there while connected}
@@ -149,6 +176,7 @@ impl Vpn {
             adapter: String::new(),
             test: told["file"].as_str().map(PathBuf::from),
             ours: false,
+            stays: WHOLE.load(Ordering::Relaxed),
             tied: false,
         })
     }
@@ -161,13 +189,13 @@ impl Vpn {
     pub fn up(&self) -> bool {
         match &self.test {
             Some(file) => file.exists(),
-            None => adapters().iter().any(|one| one.up && one.words.contains(&self.adapter)),
+            None => adapters().iter().any(|one| self.is(one)),
         }
     }
 
     /// the adapter's name while it is connected
     pub fn adapter(&self) -> Option<String> {
-        adapters().into_iter().find(|one| one.up && one.words.contains(&self.adapter)).map(|one| one.name).filter(|_| self.test.is_none())
+        adapters().into_iter().find(|one| self.is(one)).map(|one| one.name).filter(|_| self.test.is_none())
     }
 
     /// atlas's own tunnel, which nothing uses unless it is told to
@@ -181,7 +209,7 @@ impl Vpn {
             return true;
         }
         let Some(program) = self.program.clone() else { return false };
-        self.ours = true; // from here on it is ours to end, also when connecting takes longer than atlas waits
+        self.ours = !self.stays; // from here on it is ours to end, also when connecting takes longer than atlas waits
         for words in &self.connect {
             run(&program, words);
         }
@@ -290,8 +318,15 @@ mod tests {
     }
 
     #[test]
+    fn atlas_s_own_tunnel_is_never_taken_for_the_person_s() {
+        let one = |name: &str| Adapter { name: name.into(), words: format!("{name} openvpn data channel offload").to_lowercase(), up: true, address: None };
+        let vpn = |name: &str| Vpn { name: name.into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter: "openvpn".into(), test: None, ours: false, stays: true, tied: false };
+        assert!(vpn("your VPN").is(&one("Office")) && !vpn("your VPN").is(&one(PRIVATE)) && vpn(PRIVATE).is(&one(PRIVATE)));
+    }
+
+    #[test]
     fn one_that_cannot_be_switched_is_only_waited_for() {
-        let mut vpn = Vpn { name: "x".into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter: "no such adapter".into(), test: None, ours: false, tied: false };
+        let mut vpn = Vpn { name: "x".into(), program: None, connect: Vec::new(), disconnect: Vec::new(), adapter: "no such adapter".into(), test: None, ours: false, stays: false, tied: false };
         assert!(!vpn.switches() && !vpn.connect() && !vpn.ours);
     }
 }

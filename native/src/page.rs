@@ -476,7 +476,14 @@ fn vpn(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     canvas.text("VPN", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
     y += 42.0;
     let now = app.tunnel.clone();
+    let own = app.own_vpn.clone();
+    let whole = app.settings.flag("vpn_whole_pc", false);
     let words = match &now {
+        _ if whole => match &own {
+            Some((name, true)) => format!("Downloads go through {name}, which covers everything on this PC. Atlas turns it on when it is off, and leaves it on."),
+            Some((name, false)) => format!("Downloads go through {name}, which covers everything on this PC. Atlas can't turn it on, so connect it before you get something."),
+            None => "Downloads wait for a VPN that covers everything on this PC, but there is none here now.".into(),
+        },
         Some(name) => format!("Downloads go through {name}. Everything else on this PC keeps its normal connection. Atlas turns it on when you get something and off when it is done."),
         None => "A VPN hides your downloads from your internet provider and from strangers. Choose the one you have. Only downloads go through it, and the rest of your PC keeps its normal connection.".into(),
     };
@@ -490,7 +497,14 @@ fn vpn(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         canvas.text(words, Rect::new(left, y, wide, 60.0), font(15).wrap(), ALERT);
         y += canvas.measure(words, font(15).wrap(), wide).1 + 18.0;
     }
-    if now.is_some() {
+    if whole {
+        if now.is_some() {
+            button(app, canvas, left, y, DONE, "Only for downloads", Do::WholeVpn(false));
+            y += 62.0;
+        }
+        canvas.text("Only for downloads, with", Rect::new(left, y, usable, 26.0), font(17).bold(), TEXT);
+        y += 36.0;
+    } else if now.is_some() {
         canvas.text("Use another one", Rect::new(left, y, usable, 26.0), font(17).bold(), TEXT);
         y += 36.0;
     }
@@ -515,6 +529,17 @@ fn vpn(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             }
         }
         y += row.h + 10.0;
+    }
+    if let Some((name, _)) = own.filter(|_| !whole) {
+        canvas.text("Or for the whole PC", Rect::new(left, y + 16.0, usable, 26.0), font(17).bold(), TEXT);
+        y += 52.0;
+        let row = Rect::new(left, y, wide, 64.0);
+        let glow = app.glow(GLOW_SETTING + 150, row.holds(app.mouse.0, app.mouse.1) && app.mouse.1 > TOP);
+        canvas.round(row, ROUND, mix(PANEL, RAISED, glow));
+        canvas.text(&format!("Use {name} for everything"), Rect::new(left + 20.0, y + 11.0, wide - 40.0, 22.0), font(15).bold(), TEXT);
+        canvas.text("It stays on, also for websites and games. Some of them can get slower.", Rect::new(left + 20.0, y + 33.0, wide - 40.0, 20.0), font(13), SOFT);
+        app.zones.push((row, Do::WholeVpn(true)));
+        y += 74.0;
     }
     y + app.scroll + EDGE
 }
@@ -952,8 +977,13 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
             canvas.round(line, 2.0, RAISED);
             canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
             quiet_button(app, canvas, left - 16.0, y + 12.0, "Cancel", Do::Cancel(title));
-            if matches!(stage, Stage::Vpn(_, true)) {
-                quiet_button(app, canvas, left + 70.0, y + 12.0, "Continue without a VPN", Do::WithoutVpn);
+            if let Stage::Vpn(name, true) = &stage {
+                let mut at = left + 70.0;
+                if name == crate::vpn::NONE {
+                    quiet_button(app, canvas, at, y + 12.0, "Set up a VPN", Do::Go(View::Vpn));
+                    at += 126.0;
+                }
+                quiet_button(app, canvas, at, y + 12.0, "Continue without a VPN", Do::WithoutVpn);
             }
             return y + 64.0;
         }
@@ -1098,6 +1128,10 @@ fn more_of_it(app: &mut App, canvas: &mut Canvas, (x, y, wide): (f32, f32, f32),
     match stage {
         Stage::NotSetUp => quiet_button(app, canvas, x - 8.0, y, "Set up", Do::SetUp),
         Stage::Failed(_) => quiet_button(app, canvas, x - 8.0, y, "Try again", Do::Again(series)),
+        Stage::Vpn(name, true) if name == crate::vpn::NONE => {
+            quiet_button(app, canvas, x - 8.0, y, "Set up a VPN", Do::Go(View::Vpn));
+            quiet_button(app, canvas, x + 118.0, y, "Go without", Do::WithoutVpn);
+        }
         Stage::Vpn(_, true) => quiet_button(app, canvas, x - 8.0, y, "Continue without a VPN", Do::WithoutVpn),
         _ => quiet_button(app, canvas, x - 8.0, y, if stage.busy() { "Cancel" } else { "Stop looking" }, Do::Cancel(series)),
     }

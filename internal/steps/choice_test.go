@@ -288,4 +288,9 @@ func TestOpenedByAtlas(t *testing.T) {
 		}
 	}
 	t.Log(picked)
+	// the vpn is set up in atlas, for downloads only, so no vpn app has to be connected here
+	c := &Ctx{St: &core.Stack{OS: "windows"}}
+	if f := vpnFields(c)[0]; f.Default != "atlas" || f.Options[0].Value != "atlas" {
+		t.Errorf("the vpn step starts with %v", f)
+	}
 }

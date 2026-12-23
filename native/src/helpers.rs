@@ -233,7 +233,8 @@ impl Helpers {
         let settled = match &address {
             // windows may also know it by another number each time it is opened
             Some(address) => now["current_network_interface"] == one["value"] && now["current_interface_address"] == address.as_str(),
-            None => now["current_network_interface"] != "",
+            // tied to atlas's own tunnel from before, it would wait for that one forever
+            None => now["current_network_interface"] != "" && now["current_interface_name"] != vpn::PRIVATE,
         };
         if !settled {
             let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter, "current_interface_address": address.unwrap_or_default()});

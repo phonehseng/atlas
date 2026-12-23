@@ -85,6 +85,9 @@ Only downloads and searches go through that VPN. Everything else on the PC keeps
 and the VPN's own app isn't needed. Atlas turns it on when you get something and off when it is done. While it is off,
 downloads stop; they never use the home connection.
 
+If you want your VPN on for everything, choose **Or for the whole PC** on the same page. Atlas then uses your VPN's own
+app: it turns it on when it is off, and never turns it off.
+
 Free plans rarely work for this. Proton VPN's blocks torrents, and Windscribe and PrivadoVPN only give files to paying
 customers.
 
