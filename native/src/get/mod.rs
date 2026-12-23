@@ -524,12 +524,14 @@ fn send(server: &Server, path: &str, value: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::get::forgetting::as_it_is;
+    use crate::library::Item;
 
     /// needs the programs of a nas, and asks for a show they don't have: ATLAS_TEST_SHOW=tt... cargo test real_cancel
     /// -- --ignored
     #[test]
     #[ignore]
-    #[cfg(not(windows))]
     fn real_cancel() {
         let home = std::env::temp_dir().join("atlas-real-cancel");
         std::fs::create_dir_all(&home).unwrap();

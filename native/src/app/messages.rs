@@ -207,3 +207,11 @@ impl Post {
         }
     }
 }
+
+/// one that nobody listens to, as the version for a nas has it, so both compile the same tests
+#[cfg(test)]
+impl Default for Post {
+    fn default() -> Self {
+        Self::new(std::sync::mpsc::channel().0, HWND::default())
+    }
+}
