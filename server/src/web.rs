@@ -138,7 +138,7 @@ impl Desk {
                 None => (502, Value::Null),
             },
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
-            (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, word("tvdb").parse().unwrap_or(0))),
+            (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),
             (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),
             (Method::Post, "/api/tidy" | "/api/delete" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
                 let mut text = String::new();
@@ -162,8 +162,8 @@ impl Desk {
                     return delete(&wish, person);
                 }
                 if path == "/api/follow" {
-                    let (show, on) = (wish["tvdb"].as_i64().unwrap_or(0), wish["on"] == true);
-                    return self.sonarr(|sonarr| follow::follow(sonarr, show, on).map(|()| Value::Bool(true)));
+                    let (tvdb, imdb, on) = (wish["tvdb"].as_i64().unwrap_or(0), wish["imdb"].as_str().unwrap_or_default(), wish["on"] == true);
+                    return self.sonarr(|sonarr| follow::follow(sonarr, follow::number(sonarr, tvdb, imdb)?, on).map(|()| Value::Bool(true)));
                 }
                 let order = if path == "/api/cancel" {
                     Order::Cancel(id.into())

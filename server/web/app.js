@@ -156,20 +156,26 @@ function day(moment) {
 const upcoming = (one) => el("div", { class: "card" }, el("div", { class: "art" }, image(one.art)), el("b", {}, one.show), el("small", {}, `S${one.season} E${one.episode} · ${day(one.at)}`));
 
 /** new episodes of a show come by themselves while this is on. ended shows have none, so there is nothing to press */
-function follow(item) {
-  const tvdb = Number(item.ProviderIds?.Tvdb);
-  const button = el("button", { hidden: true });
+function follow({ tvdb = 0, imdb = "" }, tell = () => {}) {
+  const button = el("button", { hidden: true, title: "Gets every new episode and season by itself, as soon as it is out" });
   let on = false;
   const paint = () => { button.textContent = on ? "✓ Following" : "Follow new episodes"; button.classList.toggle("chosen", on); };
-  if (tvdb) Promise.all([atlas(`follow?tvdb=${tvdb}`), atlas("getting")]).then(([state, { decides }]) => {
+  if (tvdb || imdb) Promise.all([atlas(`follow?tvdb=${tvdb}&imdb=${encodeURIComponent(imdb)}`), atlas("getting")]).then(([state, { decides }]) => {
     on = state.on;
     paint();
     button.hidden = !decides || (state.ended && !on);
   }).catch(() => {});
   button.addEventListener("click", async () => {
-    button.disabled = true;
-    try { await atlas("follow", { tvdb, on: !on }); on = !on; paint(); } catch { button.textContent = "That didn't work. Try again"; }
-    button.disabled = false;
+    // a season asked for in the same moment would get in its way
+    main.inert = true;
+    button.textContent = "One moment…";
+    try {
+      await atlas("follow", { tvdb, imdb, on: !on });
+      on = !on;
+      paint();
+      tell(on ? "New episodes and seasons come by themselves from now on. Pick what is already out yourself." : "New episodes no longer come by themselves.");
+    } catch { button.textContent = "That didn't work. Try again"; }
+    main.inert = false;
   });
   return button;
 }
@@ -313,7 +319,7 @@ async function title(number, id) {
   const label = first?.Type === "Episode" ? `${at ? "Continue" : "Play"} S${first.ParentIndexNumber} E${first.IndexNumber}` : at ? `Continue at ${minutes(at)} min` : "Play";
   show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
     el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
-      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow(item),
+      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow({ tvdb: Number(item.ProviderIds?.Tvdb) || 0, imdb: item.ProviderIds?.Imdb }),
         item.Type === "Series" && item.ProviderIds?.Imdb && el("a", { class: "button", href: `#/get/series/${item.ProviderIds.Imdb}` }, "Get more episodes"), remove(item)),
       el("p", {}, item.Overview || ""))), under, rows);
 }
@@ -371,6 +377,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
   const choice = el("select", { class: "choice", "aria-label": "Season", onchange: () => paint() },
     ...(seasons.length ? seasons : [1]).map((season) => el("option", { value: season }, `Season ${season}${season === latest && seasons.length > 1 ? " (latest)" : ""}`)));
   const buttons = el("div", { class: "buttons" });
+  const following = follow({ imdb: item.id }, (text) => { words.textContent = text; });
   const table = el("div");
   const wanted = (season, episode) => asked.has("all") || asked.has(`${season},0`) || (episode && asked.has(`${season},${episode}`));
 
@@ -382,7 +389,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
     whole.addEventListener("click", send([[season, 0]], () => whole));
     const every = el("button", { disabled: asked.has("all") }, `${get} all ${seasons.length} seasons`);
     every.addEventListener("click", send(null, () => every));
-    buttons.replaceChildren(choice, whole, ...(seasons.length > 1 ? [every] : []));
+    buttons.replaceChildren(choice, whole, ...(seasons.length > 1 ? [every] : []), following);
     table.replaceChildren(...inside.map((one) => {
       const at = here.get(`${season}x${one.episode}`);
       const button = el("button", { disabled: Boolean(wanted(season, one.episode)) }, wanted(season, one.episode) ? "On its way" : get);

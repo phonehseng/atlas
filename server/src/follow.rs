@@ -1,4 +1,5 @@
 //! shows somebody follows: sonarr looks for their new episodes by itself, all day long, and knows when they come
+use crate::discover;
 use crate::get;
 use crate::http::Server;
 use crate::library::{date, now};
@@ -17,6 +18,20 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
 
 fn known(sonarr: &Server, tvdb: i64) -> Result<Option<Value>, String> {
     Ok(list(&read(sonarr, &format!("/api/v3/series?tvdbId={tvdb}"))?).next().cloned())
+}
+
+/// the number sonarr goes by. a show that isn't in the library yet is only known by its imdb one
+pub fn number(sonarr: &Server, tvdb: i64, imdb: &str) -> Result<i64, String> {
+    if tvdb > 0 {
+        return Ok(tvdb);
+    }
+    if !imdb.strip_prefix("tt").is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|one| one.is_ascii_digit())) {
+        return Err("no show was named".into());
+    }
+    if let Ok(number) = discover::tvdb(imdb) {
+        return Ok(number);
+    }
+    read(sonarr, &format!("/api/v3/series/lookup?term=imdb:{imdb}"))?[0]["tvdbId"].as_i64().ok_or("it is not known there".into())
 }
 
 /// not shown yet. one without a date was only announced
@@ -39,7 +54,11 @@ pub fn state(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
 /// only what is still to come. what was shown already is asked for on its own page
 pub fn follow(sonarr: &Server, tvdb: i64, on: bool) -> Result<(), String> {
     let (mut show, new) = match known(sonarr, tvdb)? {
-        Some(show) => (show, false),
+        Some(show) => {
+            // one that is being added right now says that all of it is wanted
+            get::wait_for_episodes(sonarr, show["id"].as_i64().unwrap_or(0));
+            (known(sonarr, tvdb)?.unwrap_or(show), false)
+        }
         None if on => (add(sonarr, tvdb)?, true),
         None => return Ok(()),
     };

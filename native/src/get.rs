@@ -557,6 +557,8 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
         }
         change_size(server, word, number, wanted)?;
         if some {
+            // it may have been added a moment ago, by following it
+            wait_for_episodes(server, number);
             look_for_parts(server, number, &wanted.parts)?;
             return Ok(number);
         }
@@ -590,7 +592,7 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
 }
 
 /// a show is there at once, but its episodes only when sonarr has read about them and sorted out which are wanted
-fn wait_for_episodes(server: &Server, number: i64) {
+pub fn wait_for_episodes(server: &Server, number: i64) {
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(500));
         let commands = read(server, "/api/v3/command").unwrap_or_default();
