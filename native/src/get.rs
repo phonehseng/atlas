@@ -1341,6 +1341,9 @@ fn is_searched(commands: &Value, film: bool, number: i64, episodes: &[i64]) -> b
 
 /// all of a title's downloads as one
 fn progress(records: &[&Value]) -> Stage {
+    // a whole season has a line for each episode, and each of them gives the size of all of it
+    let mut counted = HashSet::new();
+    let records: Vec<&Value> = records.iter().copied().filter(|record| record["downloadId"].as_str().is_none_or(|id| counted.insert(id))).collect();
     let sum = |key: &str| records.iter().filter_map(|record| record[key].as_f64()).sum::<f64>();
     let (size, left) = (sum("size"), sum("sizeleft"));
     if size > 0.0 && left <= 0.0 {
@@ -1521,6 +1524,9 @@ mod tests {
     fn several_downloads_count_as_one() {
         let (a, b) = (json!({"size": 100, "sizeleft": 0}), json!({"size": 300, "sizeleft": 200, "timeleft": "00:02:00"}));
         assert_eq!(progress(&[&a, &b]), Stage::Downloading(0.5, Some(120), 400.0));
+        // two episodes of one season's download, beside another download
+        let (pack, other) = (json!({"downloadId": "pack", "size": 100, "sizeleft": 50}), json!({"downloadId": "other", "size": 300, "sizeleft": 250}));
+        assert_eq!(progress(&[&pack, &pack, &other]), Stage::Downloading(0.25, None, 400.0));
         assert_eq!(progress(&[&a]), Stage::Adding);
     }
 
