@@ -25,6 +25,7 @@ mod settings;
 mod sources;
 mod space;
 mod taste;
+mod trailers;
 mod tunnel;
 mod upscale;
 mod relay;
@@ -129,10 +130,11 @@ fn main() -> Result<()> {
     };
     let keeper = fill::Keeper::start(settings.folder.clone(), settings.folders(), server, settings.text("user_id"), post.clone());
     let asks = discover::start(settings.folder.clone(), post.clone());
+    let trailers = trailers::start(settings.folder.clone(), post.clone());
     let orders = get::start(settings.folder.clone(), settings.flag("use_vpn", true), post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
     let factories = gfx::Factories::new(graphics)?;
-    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, orders, saver, post, notes);
+    let app = App::new(window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, saver, post, notes);
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
 

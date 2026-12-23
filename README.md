@@ -8,7 +8,7 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   keeps running after you close it.
 - **Suggestions** from what you watch, and more of them for as long as you scroll. What you don't have yet is greyed out,
   one click away.
-- **Previews and descriptions** before you decide.
+- **Previews and descriptions** before you decide, with trailers for what you do not have yet.
 - **A smooth player** (mpv) with a small window that stays on top when you minimize, and sharper pictures for videos
   that are smaller than your screen. Resting the mouse on the timeline shows a picture of that moment.
 - **Everything a player needs**: subtitles with their size and timing, your own subtitle files, speed, skipping ten seconds

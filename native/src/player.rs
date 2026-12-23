@@ -4,12 +4,15 @@ use crate::credits;
 use crate::library::Library;
 use crate::mpv::{Event, Mpv};
 use crate::settings::Settings;
+use crate::trailers::Trailer;
 use crate::upscale::{State, Wish};
 use std::time::{Duration, Instant};
 
 /// a clip starts this far in: past the titles, too early to give the story away
 const CLIP_AT: f64 = 0.15;
 const CLIP_LENGTH: f64 = 75.0;
+/// a clip is small, so its words are a little larger to be readable
+const CLIP_WORDS: f64 = 1.3;
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,13 @@ pub struct Player {
     pub showing: bool,
     pub volume: f64,
     pub muted: bool,
+    /// clips are silent, with words instead, until somebody turns their sound on
+    pub clip_sound: bool,
+    /// this clip is a trailer: all of it, from the internet
+    pub trailer: bool,
+    /// the subtitles mpv chose for a film by itself, while a clip shows others
+    usual: Option<String>,
+    language: String,
     pub speed: f64,
     /// the size of the subtitles, 1 for normal, and how many seconds later than written they show
     pub subtitle_size: f64,
@@ -89,7 +99,7 @@ impl Player {
             // other programs working hard shouldn't make the picture stutter
             ("priority", "abovenormal".into()),
             ("sub-auto", "fuzzy".into()),
-            ("slang", if language.is_empty() { "eng,en".into() } else { format!("{language},eng,en") }),
+            ("slang", if language.is_empty() { "eng,en".to_string() } else { format!("{language},eng,en") }),
             ("subs-with-matching-audio", "forced".into()),
             ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "42".into()),
@@ -101,6 +111,8 @@ impl Player {
             // that was gone nothing was heard and nothing said why
             ("audio-device", "auto".into()),
             ("volume", volume.to_string()),
+            // what the player says about itself, for tests
+            ("log-file", if cfg!(debug_assertions) { std::env::var("ATLAS_MPV_LOG").unwrap_or_default() } else { String::new() }),
             ("ao", if std::env::var_os("ATLAS_SILENT").is_some() { "null" } else { "" }.into()),
         ]
         .into_iter()
@@ -118,6 +130,10 @@ impl Player {
             showing: false,
             volume,
             muted: false,
+            clip_sound: false,
+            trailer: false,
+            usual: None,
+            language: if language.is_empty() { "eng".into() } else { language },
             speed: 1.0,
             subtitle_size: size,
             subtitle_delay: 0.0,
@@ -145,14 +161,19 @@ impl Player {
         self.leave_big = false;
         self.saved = Instant::now();
         let anime = title.anime || library.find(&title.series_id).is_some_and(|show| library.items[show].anime);
+        self.trailer = false;
         self.mpv.begin(mode == Mode::Film, anime);
-        self.mpv.set("mute", if mode == Mode::Clip || self.muted { "yes" } else { "no" });
-        self.mpv.set("sub-visibility", if mode == Mode::Clip { "no" } else { "yes" });
+        self.sound_or_words();
         if same_file {
             // the clip becomes the film: the file is open already, so it's only a jump
             self.position = start;
             self.mpv.command(&["seek", &start.to_string(), "absolute+exact"]);
+            if let Some(usual) = self.usual.take() {
+                self.choose_track("sub", &usual);
+            }
+            self.use_tracks();
         } else {
+            self.beside(None);
             self.showing = false;
             self.heard = false;
             self.position = start;
@@ -169,10 +190,63 @@ impl Player {
         self.find_markers(library);
     }
 
+    /// a trailer of something that isn't here
+    pub fn play_trailer(&mut self, item: usize, trailer: &Trailer) {
+        self.item = item;
+        self.mode = Mode::Clip;
+        self.trailer = true;
+        self.credits = None;
+        self.intro = None;
+        self.showing = false;
+        self.position = 0.0;
+        self.duration = 0.0;
+        self.mpv.begin(false, false);
+        self.sound_or_words();
+        self.beside(Some(trailer));
+        self.mpv.set("sid", "auto");
+        self.mpv.set("aid", "auto");
+        self.mpv.set("start", "0");
+        self.mpv.command(&["loadfile", &trailer.video]);
+        self.mpv.set("pause", "no");
+    }
+
+    /// what belongs to the next video without being in its file. each video gets only its own
+    fn beside(&self, trailer: Option<&Trailer>) {
+        let sound = trailer.map(|trailer| trailer.sound.clone()).filter(|sound| !sound.is_empty());
+        let words = trailer.and_then(|trailer| trailer.subtitles.as_ref()).map(|file| file.display().to_string());
+        for (list, one) in [("audio-files", sound), ("sub-files", words)] {
+            self.mpv.command(&["change-list", list, "clr", ""]);
+            if let Some(one) = one {
+                self.mpv.command(&["change-list", list, "append", &one]);
+            }
+        }
+    }
+
+    /// a clip that can't be heard shows what is said
+    fn sound_or_words(&self) {
+        let clip = self.mode == Mode::Clip;
+        let silent = if clip { !self.clip_sound } else { self.muted };
+        let wanted = self.chosen.subtitles.as_ref().is_some_and(|name| !name.is_empty());
+        self.mpv.set("mute", if silent { "yes" } else { "no" });
+        self.mpv.set("sub-visibility", if !clip || silent || wanted { "yes" } else { "no" });
+        self.mpv.set("sub-scale", &(self.subtitle_size * if clip { CLIP_WORDS } else { 1.0 }).to_string());
+    }
+
+    pub fn toggle_clip_sound(&mut self) {
+        self.clip_sound = !self.clip_sound;
+        self.sound_or_words();
+    }
+
+    /// is this the end of a video that waits there?
+    pub fn at_end(&self) -> bool {
+        self.paused && self.duration > 0.0 && self.position >= self.duration - 0.5
+    }
+
     pub fn event(&mut self, library: &mut Library, event: Event) -> Then {
         match event {
             Event::Showing => self.showing = true,
             Event::Loaded => {
+                self.usual = self.mpv.get("sid");
                 self.use_tracks();
                 self.find_markers(library);
             }
@@ -233,7 +307,7 @@ impl Player {
         }
         let before = std::mem::replace(&mut self.position, position);
         if self.mode == Mode::Clip {
-            if position > self.duration * CLIP_AT + CLIP_LENGTH && !self.paused {
+            if !self.trailer && position > self.duration * CLIP_AT + CLIP_LENGTH && !self.paused {
                 self.mpv.set("pause", "yes");
             }
             return Then::Nothing;
@@ -323,7 +397,7 @@ impl Player {
     /// what the player itself says, for tests
     #[cfg(debug_assertions)]
     pub fn facts(&self) -> String {
-        let names = ["time-pos", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders", "current-ao", "audio-device"];
+        let names = ["time-pos", "duration", "height", "sub-visibility", "sub-text", "speed", "sid", "aid", "sub-scale", "sub-delay", "mute", "volume", "vf", "scale", "glsl-shaders", "current-ao", "audio-device"];
         let facts = names.map(|name| format!("{name}={}", self.mpv.get(name).unwrap_or_default().chars().take(60).collect::<String>()));
         format!("player {}", facts.join(" | "))
     }
@@ -345,6 +419,13 @@ impl Player {
             if let Some(id) = wish.as_ref().and_then(|name| wanted_track(&list, kind, name)) {
                 self.choose_track(kind, &id);
             }
+        }
+        // mpv leaves subtitles out when the sound is in a language the person knows, but nobody hears a clip
+        if self.mode == Mode::Clip && self.chosen.subtitles.as_ref().is_none_or(|name| name.is_empty()) {
+            // a trailer comes with the right ones or none
+            let only = || list.iter().find(|track| track.0 == "sub").map(|track| track.1.clone());
+            let words = if self.trailer { only() } else { spoken_words(&list, language_name(&self.language)) }.unwrap_or("no".into());
+            self.choose_track("sub", &words);
         }
     }
 
@@ -400,6 +481,12 @@ pub fn wanted_track(list: &[(String, String, String, bool)], kind: &str, name: &
     let same_language = || of_kind().filter(|track| language_in(&track.2) == language_in(name));
     let found = of_kind().find(|track| track.2 == name).or_else(|| same_language().find(|track| !partial(&track.2))).or_else(|| same_language().next());
     found.map(|track| track.1.clone())
+}
+
+/// the subtitles with everything that is said, in this language or else in english
+fn spoken_words(list: &[(String, String, String, bool)], language: String) -> Option<String> {
+    let of = |language: &str| wanted_track(list, "sub", language).filter(|_| list.iter().any(|track| track.0 == "sub" && language_in(&track.2) == language));
+    of(&language).or_else(|| of("English"))
 }
 
 /// does the picture change size between these two moments?
@@ -468,6 +555,16 @@ mod tests {
         assert_eq!(picture(WINDOW, 1391.9, 1392.1, true, false), Then::Grow);
         assert_eq!(picture(WINDOW, 1300.0, 1100.0, true, false), Then::Grow);
         assert_eq!(picture(WINDOW, 1392.2, 1392.4, false, false), Then::Nothing);
+    }
+
+    #[test]
+    fn a_silent_clip_shows_all_that_is_said() {
+        let track = |id: &str, name: &str| ("sub".to_string(), id.to_string(), name.to_string(), false);
+        let list = [track("1", "English (Signs)"), track("2", "English (SDH)"), track("3", "French")];
+        assert_eq!(spoken_words(&list, "English".into()).as_deref(), Some("2"));
+        assert_eq!(spoken_words(&list, "French".into()).as_deref(), Some("3"));
+        assert_eq!(spoken_words(&list, "German".into()).as_deref(), Some("2"));
+        assert_eq!(spoken_words(&[track("1", "Korean")], "English".into()), None);
     }
 
     #[test]

@@ -28,18 +28,18 @@ impl Server {
     }
 
     pub fn call(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
-        self.send(method, path, json.map(|json| ("application/json", json)))
+        self.send(method, path, json.map(|json| ("application/json", json)), "")
     }
 
     /// the way qbittorrent wants its settings
     pub fn form(&self, path: &str, fields: &str) -> Result<Vec<u8>, String> {
-        self.send("POST", path, Some(("application/x-www-form-urlencoded", fields)))
+        self.send("POST", path, Some(("application/x-www-form-urlencoded", fields)), "")
     }
 
-    /// body: what kind it is, and the body itself
-    fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
+    /// body: what kind it is, and the body itself. more: headers only this request has
+    fn send(&self, method: &str, path: &str, body: Option<(&str, &str)>, more: &str) -> Result<Vec<u8>, String> {
         let (secure, host, port, base) = parts(&self.address).ok_or("no server is set up")?;
-        let mut headers = String::from("Accept: */*\r\n");
+        let mut headers = format!("Accept: */*\r\n{more}");
         if !self.token.is_empty() {
             // the client name is what jellyfin lists under devices
             headers.push_str("Authorization: MediaBrowser Client=\"Atlas\", Device=\"Windows PC\", DeviceId=\"atlas-windows\", Version=\"");
@@ -95,9 +95,19 @@ impl Server {
 
 /// reads one public address, like a picture
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let (site, path) = split(url)?;
+    site.get(path)
+}
+
+/// can this one byte of a public file be read?
+pub fn has_byte(url: &str, at: u64) -> bool {
+    split(url).and_then(|(site, path)| site.send("GET", path, None, &format!("Range: bytes={at}-{at}\r\n"))).is_ok()
+}
+
+fn split(url: &str) -> Result<(Server, &str), String> {
     let start = url.find("://").ok_or("not an address")? + 3;
     let slash = url[start..].find('/').map(|i| start + i).unwrap_or(url.len());
-    Server::public(&url[..slash]).get(&url[slash..])
+    Ok((Server::public(&url[..slash]), &url[slash..]))
 }
 
 /// makes a text safe inside an address

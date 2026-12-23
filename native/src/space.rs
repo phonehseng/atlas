@@ -514,13 +514,17 @@ fn find_tools(home: &Path) -> Result<Tools, String> {
     Ok(Tools { ffprobe: folder.join("ffprobe.exe"), ffmpeg, encoder })
 }
 
+/// the checksum that shows whether a download is what it should be
+pub fn sha256(bytes: &[u8]) -> Option<String> {
+    let mut hash = [0u8; 32];
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }.ok().ok()?;
+    Some(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn fetch_tools(goal: &Path) -> Result<(), String> {
     let failed = |e: std::io::Error| e.to_string();
     let bytes = crate::http::fetch(TOOLS)?;
-    let mut hash = [0u8; 32];
-    let hashed = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &bytes, &mut hash) };
-    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    if hashed.is_err() || hash != TOOLS_HASH {
+    if sha256(&bytes).as_deref() != Some(TOOLS_HASH) {
         return Err("the download isn't what it should be".into());
     }
     std::fs::create_dir_all(goal).map_err(failed)?;

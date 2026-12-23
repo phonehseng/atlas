@@ -16,8 +16,9 @@ use crate::settings::Settings;
 use crate::sources::Source;
 use crate::space::{self, Candidate, Saver};
 use crate::taste::Taste;
+use crate::trailers::{Trailer, Wish};
 use crate::tunnel;
-use crate::upscale::{Method, Wish};
+use crate::upscale::{self, Method};
 use crate::vpn;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -152,6 +153,8 @@ pub enum Note {
     /// what a search found beyond the library, or None when there was no way to look
     Found(String, Option<Vec<Item>>),
     About(Box<Item>),
+    /// a title's id and its trailer
+    Trailer(String, Trailer),
     Guide(Box<Guide>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
@@ -235,6 +238,11 @@ pub struct App {
     pub looked: bool,
     keeper: Keeper,
     asks: Sender<Ask>,
+    trailers: Sender<Wish>,
+    /// the sound of clips, until atlas is closed
+    clip_sound: bool,
+    /// the last title whose trailer was found a second time
+    found_again: String,
     orders: Sender<Order>,
     pub getting: Vec<Wanted>,
     saver: Saver,
@@ -332,7 +340,7 @@ type Going = (PathBuf, Gone);
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
+    pub fn new(window: HWND, host: HWND, bar: HWND, frame_window: HWND, factories: &Factories, settings: Settings, art: Art, keeper: Keeper, asks: Sender<Ask>, trailers: Sender<Wish>, orders: Sender<Order>, saver: Saver, post: Post, notes: Receiver<Note>) -> Self {
         Self {
             window,
             host,
@@ -352,6 +360,9 @@ impl App {
             looked: false,
             keeper,
             asks,
+            trailers,
+            clip_sound: false,
+            found_again: String::new(),
             orders,
             getting: Vec::new(),
             saver,
@@ -816,7 +827,9 @@ impl App {
         self.peek = Some(Peek { title, from, card, since: Instant::now() });
         self.dirty = true;
         let item = self.entry(title);
-        if std::path::Path::new(&self.library.items[item].path).is_file() {
+        if self.library.items[item].missing {
+            self.ask_for_trailer(item);
+        } else if std::path::Path::new(&self.library.items[item].path).is_file() {
             self.run(item, Mode::Clip, false);
         }
     }
@@ -831,10 +844,36 @@ impl App {
     // ---------------------------------------------------------------- the video
     pub fn start_clip(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
+        if self.library.items[self.current].missing {
+            return if self.player.is_none() { self.ask_for_trailer(self.current) };
+        }
         let there = std::path::Path::new(&self.library.items[self.current].path).exists();
         if matches!(self.view, View::Title(_)) && self.player.is_none() && there {
             self.run(self.current, Mode::Clip, false);
         }
+    }
+
+    fn ask_for_trailer(&self, index: usize) {
+        let item = &self.library.items[index];
+        let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: false });
+    }
+
+    /// it took a moment to find, so somebody may be elsewhere by now
+    fn show_trailer(&mut self, id: &str, trailer: &Trailer) {
+        let title = match (&self.peek, &self.view) {
+            (Some(peek), _) => peek.title,
+            (None, View::Title(_)) => self.current,
+            _ => return,
+        };
+        let item = &self.library.items[title];
+        if self.player.is_some() || !item.missing || item.id != id || !self.has_player() {
+            return;
+        }
+        if let Some(player) = &mut self.player {
+            player.chosen = Tracks::default();
+            player.play_trailer(title, trailer);
+        }
+        self.place_video();
     }
 
     fn play(&mut self, index: usize, from_start: bool) {
@@ -864,18 +903,29 @@ impl App {
         self.show_controls();
     }
 
-    fn run(&mut self, index: usize, mode: Mode, from_start: bool) {
+    /// starts one when there is none. false: it can't
+    fn has_player(&mut self) -> bool {
         if self.player.is_none() {
             self.player_number += 1;
             let (post, number) = (self.post.clone(), self.player_number);
             match Player::start(self.host.0 as isize, &self.settings, move |event| post.send(Note::Video(number, event))) {
-                Ok(player) => self.player = Some(player),
+                Ok(mut player) => {
+                    player.clip_sound = self.clip_sound;
+                    self.player = Some(player);
+                }
                 Err(error) => {
                     crate::log::write(&error);
                     self.notice = "Videos can't play because a part of Atlas is missing. Installing Atlas again fixes it.".into();
-                    return;
+                    return false;
                 }
             }
+        }
+        true
+    }
+
+    fn run(&mut self, index: usize, mode: Mode, from_start: bool) {
+        if !self.has_player() {
+            return;
         }
         let chosen = self.chosen_tracks(index);
         if let Some(player) = &mut self.player {
@@ -902,8 +952,18 @@ impl App {
     }
 
     fn click_video(&mut self) {
-        let Some(player) = &mut self.player else { return self.play(self.current, false) };
+        let missing = self.library.items[self.current].missing;
+        let Some(player) = &mut self.player else {
+            return if missing { self.ask_for_trailer(self.current) } else { self.play(self.current, false) };
+        };
         match player.mode {
+            // there is no film behind this clip yet
+            Mode::Clip if missing => {
+                if player.at_end() {
+                    player.seek(0.0);
+                }
+                player.toggle_pause();
+            }
             Mode::Clip => self.play(self.current, false),
             Mode::Film if player.in_credits => {
                 player.keep_big();
@@ -1015,6 +1075,7 @@ impl App {
                     self.library.describe(*item);
                     self.dirty = true;
                 }
+                Note::Trailer(id, trailer) => self.show_trailer(&id, &trailer),
                 Note::Guide(guide) => {
                     self.guide = Some(guide);
                     self.dirty = true;
@@ -1124,6 +1185,7 @@ impl App {
 
     fn video_event(&mut self, event: Event) {
         let Some(player) = &mut self.player else { return };
+        let clip = player.mode == Mode::Clip;
         let only_moved = matches!(event, Event::Position(_));
         let in_intro = player.intro_end().is_some();
         let then = player.event(&mut self.library, event);
@@ -1139,6 +1201,17 @@ impl App {
                     Some(next) => self.play(next, false),
                     None => self.finish(""),
                 }
+            }
+            // the picture behind it is good enough
+            Then::BrokeOff if clip => {
+                let item = &self.library.items[player.item];
+                crate::log::write(&format!("the clip of {} couldn't be played", item.name));
+                // now and then the site names a place that turns out to be closed
+                if player.trailer && self.found_again != item.id {
+                    self.found_again = item.id.clone();
+                    let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: true });
+                }
+                self.stop();
             }
             Then::BrokeOff => {
                 crate::log::write("the video stopped before its end");
@@ -1253,21 +1326,21 @@ impl App {
             let name = if *speed == 1.0 { "Normal".to_string() } else { format!("{speed}\u{d7}") };
             Entry::Choice(name, player.speed == *speed, Pick::Speed(*speed))
         }));
-        let (state, wish) = (player.upscaling(), Wish::from_word(&self.settings.text("upscaling")));
+        let (state, wish) = (player.upscaling(), upscale::Wish::from_word(&self.settings.text("upscaling")));
         let now = match state.method {
             _ if !state.needed => "Upscaling: not needed, the video fills the screen".to_string(),
             None | Some(Method::Plain) => "Upscaling: off now".to_string(),
             Some(method) => format!("Upscaling: {} now", method_name(method)),
         };
         menu.extend([Entry::Line, Entry::Words(now)]);
-        for (choice, _) in Wish::ALL {
+        for (choice, _) in upscale::Wish::ALL {
             let words = match choice {
-                Wish::Automatic => "Automatic".to_string(),
-                Wish::Always(Method::Anime) if !state.anime4k => continue,
-                Wish::Always(Method::Nvidia) if !state.nvidia => continue,
-                Wish::Always(Method::Anime) => "Anime4K, for drawn pictures".into(),
-                Wish::Always(Method::Plain) => "Off".into(),
-                Wish::Always(method) => method_name(method).into(),
+                upscale::Wish::Automatic => "Automatic".to_string(),
+                upscale::Wish::Always(Method::Anime) if !state.anime4k => continue,
+                upscale::Wish::Always(Method::Nvidia) if !state.nvidia => continue,
+                upscale::Wish::Always(Method::Anime) => "Anime4K, for drawn pictures".into(),
+                upscale::Wish::Always(Method::Plain) => "Off".into(),
+                upscale::Wish::Always(method) => method_name(method).into(),
             };
             menu.push(Entry::Choice(words, wish == choice, Pick::Upscaling(choice)));
         }
@@ -1409,7 +1482,9 @@ impl App {
         let _ = unsafe { EnableWindow(self.host, self.is_film()) };
         set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
         let over = self.bar_covers();
-        let shown = self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
+        // a clip only has the button for its sound
+        let clip = self.player.as_ref().is_some_and(|p| p.mode == Mode::Clip);
+        let shown = clip || self.is_film() && self.slide.is_none() && (!over || self.controls_until.is_some());
         if shown {
             set_place(self.bar, HWND_TOP, self.bar_place(), self.canvas().scale);
         } else {
@@ -1425,6 +1500,9 @@ impl App {
 
     fn bar_place(&self) -> Rect {
         let place = self.current_place();
+        if !self.is_film() {
+            return Rect::new(place.right() - page::SOUND, place.bottom() - page::SOUND, page::SOUND, page::SOUND);
+        }
         let y = if self.bar_covers() { place.bottom() - page::BAR } else { place.bottom() };
         Rect::new(place.x, y, place.w, page::BAR)
     }
@@ -1688,6 +1766,10 @@ impl App {
     }
 
     pub fn mouse_left(&mut self) {
+        // the button on a clip is a window of its own, but still part of the card below it
+        if !self.is_film() && mouse_is_over(self.bar) {
+            return;
+        }
         self.mouse = (-1.0, -1.0);
         self.dirty = true;
     }
@@ -1743,6 +1825,9 @@ impl App {
     }
 
     pub fn press_bar(&mut self, x: i32, y: i32) {
+        if !self.is_film() {
+            return self.toggle_clip_sound();
+        }
         let (x, y) = self.units(x, y);
         let places = self.bar_places();
         self.show_controls();
@@ -1777,6 +1862,14 @@ impl App {
         self.draw_bar();
     }
 
+    fn toggle_clip_sound(&mut self) {
+        if let Some(player) = &mut self.player {
+            player.toggle_clip_sound();
+            self.clip_sound = player.clip_sound;
+        }
+        self.draw_bar();
+    }
+
     fn bar_places(&self) -> page::BarPlaces {
         let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
         page::bar_places(area, self.mini, self.player.as_ref().is_some_and(|p| p.intro_end().is_some()))
@@ -1784,6 +1877,9 @@ impl App {
 
     /// is the mouse on one of the player's controls?
     pub fn over_control(&self) -> bool {
+        if !self.is_film() {
+            return true;
+        }
         let p = self.bar_places();
         let all = [p.play, p.back, p.forward, p.intro, p.line, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full, p.close];
         all.iter().any(|place| place.w > 0.0 && place.holds(self.bar_mouse.0, self.bar_mouse.1))
@@ -1806,6 +1902,9 @@ impl App {
 
     pub fn move_on_bar(&mut self, x: i32, y: i32) {
         self.bar_mouse = self.units(x, y);
+        if !self.is_film() {
+            return self.draw_bar();
+        }
         if self.dragging.is_some() {
             self.drag_bar(self.bar_mouse.0, self.bar_places().line);
         } else if self.dragging_volume {
@@ -1817,6 +1916,9 @@ impl App {
     pub fn mouse_left_bar(&mut self) {
         self.bar_mouse = (-1.0, -1.0);
         self.draw_bar();
+        if !self.is_film() && !mouse_is_over(self.window) {
+            self.mouse_left();
+        }
     }
 
     /// another program took the mouse in the middle of a drag, so its end never comes
@@ -1878,7 +1980,7 @@ impl App {
                 self.show_controls();
             }
             VK_MEDIA_PLAY_PAUSE if film => self.toggle_pause(),
-            VK_SPACE | VK_RETURN if matches!(self.view, View::Title(_)) && !film => self.play(self.current, false),
+            VK_SPACE | VK_RETURN if matches!(self.view, View::Title(_)) && !film => self.click_video(),
             VK_LEFT | VK_J if film => self.skip(-SKIP),
             VK_RIGHT | VK_L if film => self.skip(SKIP),
             VK_K if film => {
@@ -2034,6 +2136,11 @@ fn method_name(method: Method) -> &'static str {
         Method::Best => "Sharp",
         Method::Plain => "Off",
     }
+}
+
+fn mouse_is_over(window: HWND) -> bool {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.is_ok() && unsafe { WindowFromPoint(at) } == window
 }
 
 fn set_place(window: HWND, order: HWND, place: Rect, scale: f32) {

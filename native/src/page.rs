@@ -25,6 +25,8 @@ const CELL: f32 = 236.0;
 /// room under a picture for a title and one quieter line
 const CAPTION: f32 = 54.0;
 pub const BAR: f32 = 52.0;
+/// the button in the corner of a clip
+pub const SOUND: f32 = 38.0;
 /// the most room a picture above the timeline takes
 pub const STILL: (f32, f32) = (240.0, 135.0);
 const STILL_EDGE: f32 = 2.0;
@@ -1108,6 +1110,11 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
     let Some(player) = &app.player else { return };
     let area = canvas.area();
     let middle = area.1 / 2.0;
+    if player.mode == Mode::Clip {
+        canvas.clear(if app.bar_mouse.0 >= 0.0 { RAISED } else { BACK });
+        let sign = if player.clip_sound { SPEAKER } else { SILENT };
+        return canvas.text(sign, Rect::new(area.0 / 2.0 - 8.0, middle - 8.0, 20.0, 20.0), icon(16), TEXT);
+    }
     let intro = player.intro_end().is_some();
     let places = bar_places(area, app.mini, intro);
     let mouse = app.bar_mouse;

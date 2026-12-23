@@ -91,6 +91,15 @@ pub fn about(id: &str, kind: Kind) -> Option<Item> {
     Some(item)
 }
 
+/// the names its trailers have on youtube, the best known first
+pub fn trailers(id: &str, kind: Kind) -> Result<Vec<String>, String> {
+    let answer = ask_site(&format!("/meta/{}/{}.json", word(kind), http::escape(id)))?;
+    let names = answer["meta"]["trailers"].as_array().into_iter().flatten().filter_map(|one| one["source"].as_str());
+    // they end up in an address
+    let proper = |name: &&str| name.len() == 11 && name.bytes().all(|one| one.is_ascii_alphanumeric() || b"-_".contains(&one));
+    Ok(names.filter(proper).map(str::to_string).collect())
+}
+
 /// every episode of a show, with what it is about. None: it can't be looked up now
 pub fn episodes(id: &str) -> Option<Vec<Value>> {
     let answer = ask_site(&format!("/meta/series/{}.json", http::escape(id))).ok()?;
