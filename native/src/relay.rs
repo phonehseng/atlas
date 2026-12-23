@@ -1,12 +1,18 @@
 //! a small web proxy on this pc whose only way out is atlas's own vpn tunnel. prowlarr and its helpers can't be tied to a
 //! network adapter the way qbittorrent can, so they are told to go through this instead. without the tunnel it answers
-//! with an error, it never falls back to the home connection
+//! with an error, it never falls back to the home connection.
+//! it is atlas's own program started once more without a window, because prowlarr and the others may go on searching after
+//! atlas is closed. it ends by itself some time after the tunnel did
 use crate::vpn;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_TIMEOUT};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+use windows::core::{PCWSTR, w};
 
 /// only programs on this pc reach it
 pub const PORT: u16 = 8797;
@@ -15,27 +21,73 @@ const LONGEST_HEAD: usize = 64 * 1024;
 const CONNECT: Duration = Duration::from_secs(15);
 /// a connection nobody uses is given up after this
 const QUIET: Duration = Duration::from_secs(180);
+/// the first word on the command line of the process that does this
+pub const ALONE: &str = "--searches";
+/// there while it runs, and set by the installer when it has to make room for a newer one
+const LEAVE: PCWSTR = w!("AtlasSearches");
+/// how often it looks whether the tunnel is still there
+const LOOK: Duration = Duration::from_secs(30);
+/// a tunnel that only lost its connection is back sooner than this
+const GONE: Duration = Duration::from_secs(30 * 60);
 
-/// true once it listens. it stays for as long as atlas is open: with the tunnel closed it leads nowhere
-pub fn start() -> bool {
-    static LISTENING: OnceLock<bool> = OnceLock::new();
-    *LISTENING.get_or_init(|| {
-        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
-            Ok(listener) => listener,
-            Err(why) => {
-                crate::log::write(&format!("the way through the vpn for searches did not open: {why}"));
-                return false;
-            }
-        };
-        std::thread::spawn(move || {
-            for client in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let _ = serve(client, vpn::private_address());
-                });
-            }
-        });
-        true
-    })
+/// true once it can be used. what is already there from before is taken as it is
+pub fn open() -> bool {
+    if runs() {
+        return true;
+    }
+    let started = std::env::current_exe().and_then(|program| {
+        Command::new(program)
+            .arg(ALONE)
+            .current_dir(std::env::temp_dir()) // so it never holds on to a folder somebody wants to delete
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+    });
+    if let Err(why) = started {
+        crate::log::write(&format!("the way through the vpn for searches did not start: {why}"));
+        return false;
+    }
+    let since = Instant::now();
+    while !runs() {
+        if since.elapsed() > Duration::from_secs(5) {
+            crate::log::write("the way through the vpn for searches did not open");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// another program could have the same port, so its name counts as well
+fn runs() -> bool {
+    let named = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, LEAVE) }.map(|event| unsafe { CloseHandle(event) }).is_ok();
+    named && TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_millis(250)).is_ok()
+}
+
+/// the process itself: answers until the tunnel has been gone for long, or until it is asked to leave
+pub fn alone() {
+    let Ok(leave) = (unsafe { CreateEventW(None, true, false, LEAVE) }) else { return };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) else { return };
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = serve(client, vpn::private_address());
+            });
+        }
+    });
+    let mut seen = Instant::now();
+    while unsafe { WaitForSingleObject(leave, LOOK.as_millis() as u32) } == WAIT_TIMEOUT {
+        if vpn::private_address().is_some() {
+            seen = Instant::now();
+        } else if seen.elapsed() > GONE {
+            return;
+        }
+    }
 }
 
 fn serve(mut client: TcpStream, tunnel: Option<Ipv4Addr>) -> Result<()> {

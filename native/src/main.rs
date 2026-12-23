@@ -78,6 +78,10 @@ fn main() -> Result<()> {
         autostart::as_admin(&words[1..], &helpers::ESSENTIAL);
         return Ok(());
     }
+    if words.first().is_some_and(|word| word == relay::ALONE) {
+        relay::alone();
+        return Ok(());
+    }
     let settings = settings::Settings::load();
     // a second start brings the open window forward; a test with its own folder is a different atlas
     let name = HSTRING::from(format!("Atlas {}", settings.folder.display()).replace('\\', "/"));

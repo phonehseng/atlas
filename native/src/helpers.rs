@@ -169,7 +169,7 @@ impl Helpers {
             return Err(Trouble::Vpn(name, !tied));
         }
         let private = self.vpn.as_ref().is_some_and(Vpn::private);
-        if private && !relay::start() {
+        if private && !relay::open() {
             return Err(Trouble::Other("Searches can't get to the VPN. Restart the PC and try again.".into()));
         }
         let mut failed = None;

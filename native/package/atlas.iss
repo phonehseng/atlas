@@ -45,5 +45,37 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{autoprograms}\Atlas"; Filename: "{app}\Atlas.exe"
 Name: "{autodesktop}\Atlas"; Filename: "{app}\Atlas.exe"
 
+[Code]
+// searches go through the vpn in a process without a window, which windows can't ask to close. this does, and gives it a
+// moment, so its file can be replaced or removed
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle; external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Event: THandle): Boolean; external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Event: THandle): Boolean; external 'CloseHandle@kernel32.dll stdcall';
+
+procedure EndSearches;
+var
+  Event: THandle;
+begin
+  Event := OpenEvent($0002, False, 'AtlasSearches'); // only the right to set it
+  if Event <> 0 then
+  begin
+    SetEvent(Event);
+    CloseHandle(Event);
+    Sleep(1000);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  EndSearches;
+  Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  EndSearches;
+  Result := True;
+end;
+
 [Run]
 Filename: "{app}\Atlas.exe"; Description: "Open Atlas"; Flags: nowait postinstall skipifsilent

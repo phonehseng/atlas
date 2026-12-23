@@ -258,6 +258,10 @@ impl Getter {
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
+        // the download programs may run all the time, and their searches wait for this
+        if self.use_vpn && crate::vpn::private_address().is_some() {
+            crate::relay::open();
+        }
         // what a crash left on, or was still being downloaded when the pc was turned off
         if !self.wanted.is_empty() || self.home.join("started.json").exists() {
             self.helpers();
