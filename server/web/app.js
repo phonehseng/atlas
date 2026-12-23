@@ -117,10 +117,15 @@ function getting() {
   const look = async () => {
     if (number !== page) return;
     try {
-      const rows = await atlas("getting");
-      box.replaceChildren(...rows.map((one) => el("div", { class: "getting" },
+      const { decides, getting: rows, asks } = await atlas("getting");
+      const answer = (one, path, words, kind = "") => el("button", { class: kind, onclick: () => atlas(path, { id: one.id }).then(look) }, words);
+      const lines = (one) => [one.size && `${one.size === 2160 ? "4K" : one.size + "p"}`, one.kind === "series" && (one.all ? "all seasons" : "season 1")].filter(Boolean).join(", ");
+      clearTimeout(timer);
+      box.replaceChildren(...asks.map((one) => el("div", { class: "getting" },
+        el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, (decides ? `${one.who} would like this` : "Waiting for an OK") + (lines(one) && ` · ${lines(one)}`))),
+        decides && answer(one, "allow", "Get it", "main"), answer(one, "refuse", decides ? "No" : "Take back"))), ...rows.map((one) => el("div", { class: "getting" },
         el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words)),
-        el("button", { onclick: () => atlas("cancel", { id: one.id }).then(look) }, "Cancel"),
+        decides && answer(one, "cancel", "Cancel"),
         one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))));
       if (count > rows.length) here = null; // something arrived
       count = rows.length;
@@ -131,14 +136,48 @@ function getting() {
   return box;
 }
 
+/** "Today", "Tomorrow" or the weekday, and past a week the date */
+function day(moment) {
+  const then = new Date(moment), midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const days = Math.floor((then - midnight) / 864e5);
+  const time = then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return (["Today", "Tomorrow"][days] || then.toLocaleDateString([], days < 7 ? { weekday: "long" } : { month: "short", day: "numeric" })) + " " + time;
+}
+
+const upcoming = (one) => el("div", { class: "card" }, el("div", { class: "art" }, image(one.art)), el("b", {}, one.show), el("small", {}, `S${one.season} E${one.episode} · ${day(one.at)}`));
+
+/** new episodes of a show come by themselves while this is on. ended shows have none, so there is nothing to press */
+function follow(item) {
+  const tvdb = Number(item.ProviderIds?.Tvdb);
+  const button = el("button", { hidden: true });
+  let on = false;
+  const paint = () => { button.textContent = on ? "✓ Following" : "Follow new episodes"; button.classList.toggle("chosen", on); };
+  if (tvdb) Promise.all([atlas(`follow?tvdb=${tvdb}`), atlas("getting")]).then(([state, { decides }]) => {
+    on = state.on;
+    paint();
+    button.hidden = !decides || (state.ended && !on);
+  }).catch(() => {});
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { await atlas("follow", { tvdb, on: !on }); on = !on; paint(); } catch { button.textContent = "That didn't work. Try again"; }
+    button.disabled = false;
+  });
+  return button;
+}
+
 async function home(number) {
+  const coming = atlas("coming").catch(() => []);
   const [carry, next, latest, have] = await Promise.all([
     list(`/UserItems/Resume?userId=${user()}&limit=12&mediaTypes=Video`), list(`/Shows/NextUp?userId=${user()}&limit=12`),
     jelly(`/Items/Latest?userId=${user()}&limit=20`), owned()]);
   const known = new Set(carry.map((item) => item.Id));
+  // sonarr may take a moment, and the page doesn't wait for it
+  const later = el("div");
+  coming.then((episodes) => later.append(...[shelf("Coming up", episodes.map(upcoming))].filter(Boolean)));
   const more = el("div", { class: "grid" });
   const end = el("div", { style: "height:1px" });
-  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", latest.map(card)),
+  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", latest.map(card)), later,
     el("h2", {}, "You could get these"), more, end)) return;
 
   // goes on for as long as somebody scrolls
@@ -198,12 +237,12 @@ async function title(number, id) {
   const label = first?.Type === "Episode" ? `${at ? "Continue" : "Play"} S${first.ParentIndexNumber} E${first.IndexNumber}` : at ? `Continue at ${minutes(at)} min` : "Play";
   show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
     el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
-      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" && keep(item)),
+      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow(item)),
       el("p", {}, item.Overview || ""))), under, rows);
 }
 
 async function wanted(number, kind, id) {
-  const [item, have, rows] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
+  const [item, have, { decides, getting: rows, asks }] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
   if (have.ids.has(id)) return void location.replace(`#/title/${have.ids.get(id)}`);
   let size = Number(kept.get("size")) || 0;
   const sizes = el("div", { class: "buttons" });
@@ -213,15 +252,17 @@ async function wanted(number, kind, id) {
   const words = el("p", { class: "soft" });
   const ask = (every) => async () => {
     try {
-      await atlas("get", { id, kind, all: every, size });
-      buttons.replaceChildren(el("b", {}, "Atlas is getting it. It shows up here when it is ready."));
+      const answer = await atlas("get", { id, kind, all: every, size });
+      buttons.replaceChildren(el("b", {}, answer === "asked" ? "Asked for. Atlas gets it once it is approved." : "Atlas is getting it. It shows up here when it is ready."));
       sizes.remove();
     } catch { words.textContent = "That didn't work. Try again in a moment."; }
   };
   const coming = rows.some((one) => one.id === id);
+  const get = decides ? "Get" : "Ask for";
+  if (!decides && asks.some((one) => one.id === id)) words.textContent = "You asked for this already. Asking again changes what you asked for.";
   const buttons = el("div", { class: "buttons" }, ...(coming ? [el("b", {}, "This is on its way already.")]
-    : kind === "movie" ? [el("button", { class: "main", onclick: ask(true) }, "Get it")]
-    : [el("button", { class: "main", onclick: ask(false) }, "Get season 1"), item.seasons > 1 && el("button", { onclick: ask(true) }, `Get all ${item.seasons} seasons`)].filter(Boolean)));
+    : kind === "movie" ? [el("button", { class: "main", onclick: ask(true) }, `${get} it`)]
+    : [el("button", { class: "main", onclick: ask(false) }, `${get} season 1`), item.seasons > 1 && el("button", { onclick: ask(true) }, `${get} all ${item.seasons} seasons`)].filter(Boolean)));
   const facts = [item.year, item.minutes && `${item.minutes} min`, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
   show(number, el("div", { class: "title" }, image(item.art) || el("div"),
     el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, !coming && sizes, words, el("p", {}, item.overview))));

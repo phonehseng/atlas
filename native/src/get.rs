@@ -512,6 +512,8 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
         title["seasonFolder"] = true.into();
         title["seriesType"] = if wanted.item.anime { "anime" } else { "standard" }.into();
         title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": true});
+        // whoever wants all of it also wants what is still to come
+        title["monitorNewItems"] = if wanted.all { "all" } else { "none" }.into();
     }
     send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added".into())
 }
@@ -542,6 +544,9 @@ fn sites_silent(server: &Server) -> bool {
 fn watch_seasons(server: &Server, number: i64, all: bool) -> Result<(), String> {
     let mut show = read(server, &format!("/api/v3/series/{number}"))?;
     show["monitored"] = true.into();
+    if all {
+        show["monitorNewItems"] = "all".into();
+    }
     let mut seasons = Vec::new();
     for season in show["seasons"].as_array_mut().into_iter().flatten() {
         let place = season["seasonNumber"].as_i64().unwrap_or(0);
@@ -634,7 +639,7 @@ fn only(like: &Value, size: i64, name: &str) -> Option<Value> {
 }
 
 /// the quality and folder most titles of this kind have; for the very first title, a sensible one
-fn usual(others: &Value, profiles: &Value, folders: &Value, anime: bool) -> Option<(i64, String)> {
+pub fn usual(others: &Value, profiles: &Value, folders: &Value, anime: bool) -> Option<(i64, String)> {
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let is_anime = |text: &Value| text.as_str().unwrap_or_default().to_lowercase().contains("anime");
     let alike: Vec<Value> = list(others).into_iter().filter(|one| (one["seriesType"] == "anime" || is_anime(&one["rootFolderPath"]) || is_anime(&one["path"])) == anime).collect();

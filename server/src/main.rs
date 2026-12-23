@@ -3,7 +3,9 @@
 // what both versions of atlas do the same way is only written once, over there. each uses a part of it
 #![allow(dead_code)]
 mod app;
+mod asks;
 mod autostart;
+mod follow;
 mod helpers;
 mod http;
 mod log;
@@ -49,7 +51,8 @@ fn main() {
         log::write(&format!("nothing can be kept in {}: {why}", home.display()));
     }
     let post = app::Post::default();
+    let asks = asks::Asks::open(home.join("asks.json"));
     let orders = get::start(home, true, post.clone());
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
-    web::serve(&format!("0.0.0.0:{port}"), post, orders);
+    web::serve(&format!("0.0.0.0:{port}"), post, orders, asks);
 }

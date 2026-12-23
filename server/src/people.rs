@@ -1,5 +1,6 @@
 //! who may use atlas: everyone with an account at jellyfin. atlas never sees a password, only the sign-in jellyfin gave
 use crate::http::Server;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -9,31 +10,46 @@ const GOOD: Duration = Duration::from_secs(300);
 /// a stranger trying one after the other doesn't fill the memory
 const MOST: usize = 500;
 
+#[derive(Clone)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// gets things without asking, and decides about what others ask for
+    pub decides: bool,
+}
+
 pub struct People {
     jellyfin: String,
-    known: Mutex<HashMap<String, Instant>>,
+    /// names that decide although they don't run jellyfin
+    deciding: Vec<String>,
+    known: Mutex<HashMap<String, (Person, Instant)>>,
 }
 
 impl People {
-    pub fn new(jellyfin: String) -> Self {
-        Self { jellyfin, known: Mutex::default() }
+    pub fn new(jellyfin: String, deciding: &str) -> Self {
+        let deciding = deciding.split(',').map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty()).collect();
+        Self { jellyfin, deciding, known: Mutex::default() }
     }
 
-    pub fn may(&self, token: &str) -> bool {
+    /// None: nobody jellyfin knows
+    pub fn who(&self, token: &str) -> Option<Person> {
         // it goes into a header, so it has to look like one of jellyfin's
         if token.is_empty() || token.len() > 200 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return false;
+            return None;
         }
-        if self.known.lock().unwrap().get(token).is_some_and(|since| since.elapsed() < GOOD) {
-            return true;
+        if let Some((person, _)) = self.known.lock().unwrap().get(token).filter(|(_, since)| since.elapsed() < GOOD) {
+            return Some(person.clone());
         }
         let server = Server { address: self.jellyfin.clone(), token: token.into(), ..Server::default() };
-        let fine = server.get("/Users/Me").is_ok();
+        let me: Value = serde_json::from_slice(&server.get("/Users/Me").ok()?).ok()?;
+        let name = me["Name"].as_str()?.to_string();
+        let decides = me["Policy"]["IsAdministrator"] == true || self.deciding.contains(&name.to_lowercase());
+        let person = Person { id: me["Id"].as_str()?.into(), name, decides };
         let mut known = self.known.lock().unwrap();
-        known.retain(|_, since| since.elapsed() < GOOD);
-        if fine && known.len() < MOST {
-            known.insert(token.into(), Instant::now());
+        known.retain(|_, (_, since)| since.elapsed() < GOOD);
+        if known.len() < MOST {
+            known.insert(token.into(), (person.clone(), Instant::now()));
         }
-        fine
+        Some(person)
     }
 }

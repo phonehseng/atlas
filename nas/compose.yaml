@@ -93,6 +93,8 @@ services:
       # jellyfin runs beside this group, so it is reached the way everyone at home reaches it
       ATLAS_JELLYFIN: "http://host.docker.internal:${JELLYFIN_PORT:-8096}"
       ATLAS_JELLYFIN_PUBLIC: "${JELLYFIN_PUBLIC:-${JELLYFIN_PORT:-8096}}"
+      # jellyfin's administrators approve what others ask for. more names that may, with commas between them
+      ATLAS_DECIDES: "${DECIDES:-}"
     extra_hosts: ["host.docker.internal:host-gateway"]
     # the one door to all of this that is open to the network
     ports: ["0.0.0.0:8700:8700"]
