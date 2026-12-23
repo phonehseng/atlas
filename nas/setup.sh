@@ -10,7 +10,9 @@ media=${1:?"which folder has the movies and shows in it?"}
 # made beforehand, because docker would make them as root
 mkdir -p data/{vpn,qbittorrent,prowlarr,radarr,sonarr,bazarr,atlas}
 # hidden, so media servers don't list what isn't finished
-mkdir -p "$media/.atlas-downloads" "$media/.atlas-bin"
+mkdir -p "$media/.atlas-downloads" "$media/.atlas-bin" "$media/.atlas-backup"
+# the settings hold the keys of the programs, which are nobody else's business
+chmod 700 "$media/.atlas-backup"
 
 if [ ! -f .env ]; then
     cat > .env <<END

@@ -52,7 +52,7 @@ things without a PC, and serves a page to watch and ask for them on. People sign
 ```
 git clone https://github.com/phonehseng/atlas && cd atlas/nas
 ./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
-./login.sh                     # the VPN login, for now only NordVPN's
+./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
 ./connect.py
 ```
 
@@ -61,7 +61,9 @@ the Jellyfin app. The download programs only answer on the NAS itself, and qBitt
 
 Everybody signs in with their Jellyfin account. Its administrators get things right away and approve what others ask for;
 `DECIDES=name` in `.env` lets more people do that. A show can be got whole, by season or by episode, and "Follow new
-episodes" fetches the ones still to come. What is deleted in Atlas stays in `.atlas-bin` beside the library for 14 days.
+episodes" fetches the ones still to come. What is deleted in Atlas stays in `.atlas-bin` beside the library for 14 days. A download that stands still for six hours is
+replaced by another copy. The settings of Atlas and its programs are copied to `.atlas-backup` every day and kept for a
+week; Sonarr, Radarr and Prowlarr take theirs back under System, Backup.
 
 #### A PC with a NAS
 

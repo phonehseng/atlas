@@ -106,6 +106,8 @@ services:
       - ./data/prowlarr:/programs/prowlarr:ro
       - ./data/radarr:/programs/radarr:ro
       - ./data/sonarr:/programs/sonarr:ro
+      # a copy of the settings every day, on the disk with the library
+      - ${MEDIA}/.atlas-backup:/backup
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

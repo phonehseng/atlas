@@ -6,11 +6,13 @@ mod adopt;
 mod app;
 mod asks;
 mod autostart;
+mod backup;
 mod follow;
 mod helpers;
 mod http;
 mod log;
 mod people;
+mod sweep;
 mod vpn;
 mod web;
 
@@ -57,6 +59,8 @@ fn main() {
     let asks = asks::Asks::open(home.join("asks.json"));
     let orders = get::start(home.clone(), true, post.clone());
     adopt::start();
+    sweep::start();
+    backup::start(home.clone());
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
     web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, home.join("tidy"));
 }
