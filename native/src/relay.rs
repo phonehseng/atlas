@@ -38,6 +38,8 @@ pub fn open() -> bool {
         return true;
     }
     let started = std::env::current_exe().and_then(|program| {
+        // a test is a program of its own, two folders below the real one
+        let program = if cfg!(test) { program.with_file_name("..").join("atlas.exe") } else { program };
         Command::new(program)
             .arg(ALONE)
             .current_dir(std::env::temp_dir()) // so it never holds on to a folder somebody wants to delete
