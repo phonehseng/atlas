@@ -123,15 +123,42 @@ function pieces(one) {
   return names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
 }
 
-/** what is on its way, kept up to date while the page is open */
-function getting() {
+/** the way to the downloads, which is only there while there are some */
+function tellComing({ getting: rows, asks }) {
+  const link = document.querySelector("#coming");
+  const many = rows.length + asks.length;
+  link.hidden = many === 0;
+  link.textContent = `On its way · ${many}`;
+}
+
+/** after something was asked for, which takes a moment to be listed */
+const comingSoon = () => setTimeout(() => atlas("getting").then(tellComing).catch(() => {}), 700);
+
+/** which part of a title is on its way, to see whether cancelling changed it */
+const what = (one) => JSON.stringify([one.all, one.parts]);
+
+/** what is on its way, kept up to date while the page is open. empty: what it says when there is nothing */
+function getting(empty = "") {
   const box = el("div");
   const number = page;
   let count = -1;
+  let sure = false; // asked whether really everything should be cancelled
+  const ending = new Map(); // what was cancelled a moment ago and may still be listed
   const look = async () => {
     if (number !== page) return;
     try {
-      const { decides, getting: rows, asks } = await atlas("getting");
+      const state = await atlas("getting");
+      const { decides, getting: rows, asks } = state;
+      tellComing(state);
+      const cancel = async (some) => {
+        sure = false;
+        for (const one of some) ending.set(one.id, what(one));
+        await Promise.all(some.map((one) => atlas("cancel", { id: one.id }).catch(() => ending.delete(one.id))));
+        look();
+      };
+      const stop = (one) => (ending.get(one.id) === what(one) ? el("span", { class: "soft" }, "Cancelling…") : el("button", { onclick: (event) => { event.target.disabled = true; cancel([one]); } }, "Cancel"));
+      const every = sure ? [el("b", {}, `Cancel all ${rows.length}?`), el("button", { class: "main", onclick: () => cancel(rows) }, "Cancel all"), el("button", { onclick: () => { sure = false; look(); } }, "Keep them")]
+        : [el("button", { onclick: () => { sure = true; look(); } }, "Cancel all")];
       const answer = (one, path, words, kind = "") => el("button", { class: kind, onclick: () => atlas(path, { id: one.id }).then(look) }, words);
       const lines = (one) => [one.kind === "series" && pieces(one), one.size && `${one.size === 2160 ? "4K" : one.size + "p"}`].filter(Boolean).join(", ");
       clearTimeout(timer);
@@ -139,8 +166,9 @@ function getting() {
         el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, (decides ? `${one.who} would like this` : "Waiting for an OK") + (lines(one) && ` · ${lines(one)}`))),
         decides && answer(one, "allow", "Get it", "main"), answer(one, "refuse", decides ? "No" : "Take back"))), ...rows.map((one) => el("div", { class: "getting" },
         el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words + (one.kind === "series" ? ` · ${pieces(one)}` : ""))),
-        decides && answer(one, "cancel", "Cancel"),
-        one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))));
+        decides && stop(one),
+        one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))),
+        ...(decides && rows.length > 1 ? [el("div", { class: "buttons" }, ...every)] : []), ...(rows.length + asks.length || !empty ? [] : [el("p", { class: "soft" }, empty)]));
       if (count > rows.length) { here = null; left.clear(); } // something arrived
       count = rows.length;
     } catch { /* the next look may work */ }
@@ -332,6 +360,45 @@ async function title(number, id) {
       el("p", {}, item.Overview || ""))), under, rows);
 }
 
+/** the picture of something that isn't here, and its trailer over it: silent with words, and its own buttons for more */
+function preview(item) {
+  const box = el("div", { class: "preview" }, image(item.art));
+  atlas(`trailers?kind=${item.kind}&id=${encodeURIComponent(item.id)}`).then(([first]) => first && box.append(el("iframe", {
+    src: `https://www.youtube-nocookie.com/embed/${first}?autoplay=1&mute=1&cc_load_policy=1&cc_lang_pref=en&playsinline=1&rel=0`, title: `Trailer of ${item.name}`,
+    // youtube only plays for a page that says where it is
+    referrerpolicy: "strict-origin-when-cross-origin", allow: "autoplay; encrypted-media; fullscreen; picture-in-picture" }))).catch(() => {});
+  return box;
+}
+
+/** the button that takes back what is on its way, or what was only asked for. then: what the page does with what is left */
+function takeBack(id, decides, then) {
+  const words = decides ? "Cancel" : "Take back";
+  const now = async () => {
+    const state = await atlas("getting");
+    return { ...state, mine: (decides ? state.getting : state.asks).filter((one) => one.id === id) };
+  };
+  const button = el("button", { onclick: async () => {
+    button.disabled = true;
+    button.textContent = "One moment…";
+    try {
+      const mine = (state) => state.mine.map(what).join();
+      const before = mine(await now());
+      await atlas(decides ? "cancel" : "refuse", { id });
+      let state = await now();
+      for (let tries = 0; tries < 30 && mine(state) === before; tries += 1) {
+        await new Promise((done) => setTimeout(done, 400));
+        state = await now();
+      }
+      tellComing(state);
+      then(state);
+    } catch {
+      button.disabled = false;
+      button.textContent = words;
+    }
+  } }, words);
+  return button;
+}
+
 async function wanted(number, kind, id) {
   const [item, have, { decides, getting: rows, asks }] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
   // a show may be here in part, so more of it can be had
@@ -342,11 +409,13 @@ async function wanted(number, kind, id) {
     el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)));
   paint();
   const words = el("p", { class: "soft" });
+  const stop = () => takeBack(id, decides, () => number === page && wanted(number, kind, id));
   const ask = (every) => async () => {
     try {
       const answer = await atlas("get", { id, kind, all: every, size });
-      buttons.replaceChildren(el("b", {}, answer === "asked" ? "Asked for. Atlas gets it once it is approved." : "Atlas is getting it. It shows up here when it is ready."));
+      buttons.replaceChildren(el("b", {}, answer === "asked" ? "Asked for. Atlas gets it once it is approved." : "Atlas is getting it. It shows up here when it is ready."), stop());
       sizes.remove();
+      comingSoon();
     } catch { words.textContent = "That didn't work. Try again in a moment."; }
   };
   if (kind === "series") {
@@ -357,23 +426,33 @@ async function wanted(number, kind, id) {
   const coming = rows.some((one) => one.id === id);
   const get = decides ? "Get" : "Ask for";
   if (!decides && asks.some((one) => one.id === id)) words.textContent = "You asked for this already. Asking again changes what you asked for.";
-  const buttons = el("div", { class: "buttons" }, ...(coming ? [el("b", {}, "This is on its way already.")]
+  const buttons = el("div", { class: "buttons" }, ...(coming ? [el("b", {}, "This is on its way already."), stop()]
     : [el("button", { class: "main", onclick: ask(true) }, `${get} it`)]));
   const facts = [item.year, item.minutes && `${item.minutes} min`, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
-  show(number, el("div", { class: "title" }, image(item.art) || el("div"),
+  show(number, el("div", { class: "title" }, preview(item),
     el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, !coming && sizes, words, el("p", {}, item.overview))));
 }
 
 /** a show: one season, one episode or everything */
 function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, size, here, mine }) {
   const get = decides ? "Get" : "Ask for";
-  const wishes = [...rows, ...asks].filter((one) => one.id === item.id);
-  const asked = new Set(wishes.flatMap((one) => (one.all ? ["all"] : one.parts?.length ? one.parts : [[1, 0]]).map(String)));
+  const parts = (rows, asks) => [...rows, ...asks].filter((one) => one.id === item.id).flatMap((one) => (one.all ? ["all"] : one.parts?.length ? one.parts : [[1, 0]]).map(String));
+  let asked = new Set(parts(rows, asks));
+  // what others only asked for isn't cancelled but answered, on the first page
+  let coming = (decides ? rows : asks).some((one) => one.id === item.id);
+  const taken = (state) => {
+    asked = new Set(parts(state.getting, state.asks));
+    coming = state.mine.length > 0;
+    words.textContent = coming ? "Cancelled. What was on its way before still is." : "Cancelled.";
+    paint();
+  };
   const send = (parts, button) => async () => {
     button().disabled = true;
     try {
       const answer = await atlas("get", { id: item.id, kind: "series", all: !parts, parts: parts || [], size: size() });
       (parts || ["all"]).forEach((part) => asked.add(String(part)));
+      coming = true;
+      comingSoon();
       words.textContent = answer === "asked" ? "Asked for. Atlas gets it once it is approved." : "Atlas is getting it. It shows up here when it is ready.";
     } catch { words.textContent = "That didn't work. Try again in a moment."; }
     paint();
@@ -397,7 +476,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
     whole.addEventListener("click", send([[season, 0]], () => whole));
     const every = el("button", { disabled: asked.has("all") }, `${get} all ${seasons.length} seasons`);
     every.addEventListener("click", send(null, () => every));
-    buttons.replaceChildren(choice, whole, ...(seasons.length > 1 ? [every] : []), following);
+    buttons.replaceChildren(choice, whole, ...(seasons.length > 1 ? [every] : []), following, ...(coming ? [takeBack(item.id, decides, taken)] : []));
     table.replaceChildren(...inside.map((one) => {
       const at = here.get(`${season}x${one.episode}`);
       const button = el("button", { disabled: Boolean(wanted(season, one.episode)) }, wanted(season, one.episode) ? "On its way" : get);
@@ -409,7 +488,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
   };
   paint();
   const facts = [item.year, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
-  show(number, el("div", { class: "title" }, image(item.art) || el("div"),
+  show(number, el("div", { class: "title" }, preview(item),
     el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, sizes, words, el("p", {}, item.overview),
       mine && el("a", { class: "button", href: `#/title/${mine}` }, "‹ What is here"))), table);
 }
@@ -478,7 +557,9 @@ async function go() {
   if (number !== page) return;
   if (!kept.get("token")) return door();
   top_.hidden = false;
-  atlas("getting").then(({ decides }) => {
+  atlas("getting").then((state) => {
+    const { decides } = state;
+    tellComing(state);
     document.querySelector("#more").hidden = !decides;
     if (decides) return tidy();
   }).catch(() => {});
@@ -495,12 +576,18 @@ async function go() {
     else if (where === "get") await wanted(number, one, two);
     else if (where === "watch") await openPlayer(one);
     else if (where === "settings") await settings(number);
+    else if (where === "downloads") show(number, el("h2", {}, "On its way"), getting("Nothing is on its way."));
     else await home(number);
   } catch (why) {
     console.error(why);
     show(number, el("p", { class: "soft", style: "margin-top:20px" }, "This page didn't load. "), el("button", { onclick: go }, "Try again"));
   }
 }
+
+// what others ask for shows up too, without a visit to another page. not while a film plays
+setInterval(() => {
+  if (kept.get("token") && !document.hidden && !location.hash.startsWith("#/watch")) atlas("getting").then(tellComing).catch(() => {});
+}, 8000);
 
 let typing = 0;
 search.addEventListener("input", () => {

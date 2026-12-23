@@ -8,13 +8,15 @@ use crate::http::Server;
 use crate::library::{Item, Kind, now};
 use crate::sources::{self, Source};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 /// how often progress is looked at while something is going on
 const LOOK: Duration = Duration::from_secs(4);
+/// a search through all seasons of a long show takes minutes. it is looked after this many times once it is cancelled
+const SEARCH_ENDS: usize = 300;
 /// subtitles and tidying up still happen after a download arrived
 const IDLE: Duration = Duration::from_secs(300);
 /// a search that found nothing by then won't find anything now
@@ -141,6 +143,18 @@ impl Stage {
     }
 }
 
+/// what sonarr looked for before it was asked for more of a show, so a cancelled request leaves nothing behind
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Before {
+    /// it didn't know the show at all
+    new: bool,
+    monitored: bool,
+    /// new seasons were wanted by themselves
+    news: bool,
+    seasons: Vec<i64>,
+    episodes: Vec<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Wanted {
     pub item: Item,
@@ -158,6 +172,10 @@ pub struct Wanted {
     tries: usize,
     /// it has a number already but is to be looked for once more
     again: bool,
+    /// only for shows, and only once sonarr was asked
+    before: Option<Before>,
+    /// the picked parts that were on their way when all of the show was asked for
+    earlier: Option<Box<Wanted>>,
 }
 
 impl Wanted {
@@ -261,24 +279,32 @@ impl Getter {
         }
     }
 
+    fn take(&mut self, id: &str) -> Option<Wanted> {
+        self.wanted.iter().position(|one| one.item.id == id).map(|at| self.wanted.remove(at))
+    }
+
     fn obey(&mut self, order: Order) {
         self.in_vain = false;
         match order {
             Order::Get(item, all, size) => {
-                self.wanted.retain(|one| one.item.id != item.id);
-                self.wanted.push(Wanted { item, stage: Stage::Starting, all, parts: Vec::new(), size, number: 0, since: now(), moved: now(), tries: 0, again: false });
+                let (before, earlier) = match self.take(&item.id) {
+                    Some(one) if !one.parts.is_empty() => (None, Some(Box::new(one))),
+                    // the same once more, so what was there before the first time counts
+                    Some(one) => (one.before, one.earlier),
+                    None => (None, None),
+                };
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all, parts: Vec::new(), size, number: 0, since: now(), moved: now(), tries: 0, again: false, before, earlier });
                 self.tell();
                 self.switch_on();
             }
             Order::Pick(item, mut parts, size) => {
                 // another episode of a show that is on its way joins the ones before
-                let before = self.wanted.iter().find(|one| one.item.id == item.id);
-                let number = before.map_or(0, |one| one.number);
-                if let Some(before) = before {
-                    parts.extend(before.parts.iter().filter(|part| !parts.contains(part)).copied().collect::<Vec<_>>());
+                let (mut number, mut before, mut earlier) = (0, None, None);
+                if let Some(one) = self.take(&item.id) {
+                    parts.extend(one.parts.iter().filter(|part| !parts.contains(part)).copied().collect::<Vec<_>>());
+                    (number, before, earlier) = (one.number, one.before, one.earlier);
                 }
-                self.wanted.retain(|one| one.item.id != item.id);
-                self.wanted.push(Wanted { item, stage: Stage::Starting, all: false, parts, size, number, since: now(), moved: now(), tries: 0, again: true });
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all: false, parts, size, number, since: now(), moved: now(), tries: 0, again: true, before, earlier });
                 self.tell();
                 self.switch_on();
             }
@@ -287,12 +313,20 @@ impl Getter {
                 self.tell_gone();
             }
             Order::Cancel(id) => {
-                if let Some(at) = self.wanted.iter().position(|one| one.item.id == id) {
-                    let one = self.wanted.remove(at);
+                if let Some(mut one) = self.take(&id) {
+                    if let Some(mut earlier) = one.earlier.take() {
+                        // picked before all of it was asked for, so only the rest is taken back
+                        if earlier.number > 0 {
+                            earlier.stage = Stage::Searching;
+                        }
+                        (earlier.since, earlier.moved) = (now(), now());
+                        self.wanted.push(*earlier);
+                    }
+                    // the programs take a moment, and nobody should have to wait for them to see that it worked
+                    self.tell();
                     if let Err(why) = self.forget(&one) {
                         crate::log::write(&format!("could not cancel: {why}"));
                     }
-                    self.tell();
                 }
             }
             Order::WithoutVpn => {
@@ -458,7 +492,7 @@ impl Getter {
             let film = self.wanted[at].item.kind == Kind::Movie;
             let Some(server) = self.server(film) else { continue };
             if self.wanted[at].number == 0 || self.wanted[at].again {
-                match ask_for(&server, &self.wanted[at]) {
+                match ask_for(&server, &mut self.wanted[at]) {
                     Ok(number) => {
                         self.wanted[at].number = number;
                         self.wanted[at].again = false;
@@ -498,22 +532,138 @@ impl Getter {
         }
         let film = one.item.kind == Kind::Movie;
         let server = self.server(film).ok_or("not set up")?;
+        if !film {
+            return forget_show(&server, one);
+        }
         for record in read(&server, "/api/v3/queue?pageSize=500")?["records"].as_array().into_iter().flatten() {
-            if record[owner(film)] == one.number {
+            if record["movieId"] == one.number {
                 server.call("DELETE", &format!("/api/v3/queue/{}?removeFromClient=true&blocklist=false", record["id"]), None)?;
             }
         }
-        let address = format!("/api/v3/{}/{}", word(film), one.number);
-        let known = read(&server, &address)?;
-        if known["hasFile"] != true && known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) == 0 {
+        let address = format!("/api/v3/movie/{}", one.number);
+        if read(&server, &address)?["hasFile"] != true {
             server.call("DELETE", &format!("{address}?deleteFiles=false"), None)?;
-        } else if !one.parts.is_empty() {
-            // the show stays, so what didn't arrive is no longer looked for
-            let missing: Vec<i64> = picked(&server, one.number, &one.parts)?.iter().filter(|episode| episode["hasFile"] != true).filter_map(|episode| episode["id"].as_i64()).collect();
-            watch_episodes(&server, &missing, false)?;
         }
         Ok(())
     }
+}
+
+fn numbers<'a>(list: impl Iterator<Item = &'a Value>, key: &str) -> Vec<i64> {
+    list.filter_map(|one| one[key].as_i64()).collect()
+}
+
+fn as_it_is(server: &Server, number: i64) -> Result<Before, String> {
+    let show = read(server, &format!("/api/v3/series/{number}"))?;
+    let episodes = read(server, &format!("/api/v3/episode?seriesId={number}"))?;
+    let on = |list: &Value, key: &str| numbers(list.as_array().into_iter().flatten().filter(|one| one["monitored"] == true), key);
+    Ok(Before {
+        new: false,
+        monitored: show["monitored"] == true,
+        news: show["monitorNewItems"] == "all",
+        seasons: on(&show["seasons"], "seasonNumber"),
+        episodes: on(&episodes, "id"),
+    })
+}
+
+/// puts a show back to how it was before it was asked for, and ends what that started
+fn forget_show(server: &Server, one: &Wanted) -> Result<(), String> {
+    let number = one.number;
+    // one from before atlas remembered this counts as new
+    let before = one.before.clone().unwrap_or(Before { new: true, ..Before::default() });
+    let address = format!("/api/v3/series/{number}");
+    let mut show = read(server, &address)?;
+    if before.new && show["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) == 0 {
+        for record in read(server, "/api/v3/queue?pageSize=1000")?["records"].as_array().into_iter().flatten().filter(|record| record["seriesId"] == number) {
+            take_out(server, record)?;
+        }
+        return server.call("DELETE", &format!("{address}?deleteFiles=false"), None).map(|_| ());
+    }
+    let episodes = read(server, &format!("/api/v3/episode?seriesId={number}"))?;
+    let keep = still_wanted(&before, one.all, &show, &episodes, &crate::library::date(now()));
+    let seasons: HashSet<i64> = episodes.as_array().into_iter().flatten().filter(|episode| episode["id"].as_i64().is_some_and(|id| keep.contains(&id))).filter_map(|episode| episode["seasonNumber"].as_i64()).collect();
+    if one.all {
+        show["monitorNewItems"] = if before.news { "all" } else { "none" }.into();
+    }
+    show["monitored"] = (before.monitored || !keep.is_empty()).into();
+    for season in show["seasons"].as_array_mut().into_iter().flatten() {
+        let place = season["seasonNumber"].as_i64().unwrap_or(0);
+        season["monitored"] = (before.seasons.contains(&place) || seasons.contains(&place)).into();
+    }
+    server.call("PUT", &address, Some(&show.to_string()))?;
+    // changing a season changes its episodes, so each of them is said again
+    let (on, off): (Vec<i64>, Vec<i64>) = numbers(episodes.as_array().into_iter().flatten(), "id").into_iter().partition(|id| keep.contains(id));
+    watch_episodes(server, &on, true)?;
+    watch_episodes(server, &off, false)?;
+    let searching = end_searches(server, number, &seasons)?;
+    end_unwanted(server, number)?;
+    if searching {
+        // sonarr doesn't stop a search that has begun, and it may still find something
+        let server = server.clone();
+        std::thread::spawn(move || {
+            for _ in 0..SEARCH_ENDS {
+                std::thread::sleep(LOOK);
+                let going = end_searches(&server, number, &seasons).unwrap_or(true);
+                if let Err(why) = end_unwanted(&server, number) {
+                    crate::log::write(&format!("a cancelled download may go on: {why}"));
+                }
+                if !going {
+                    return;
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// the episodes that are wanted without this request: those from before, and what is still to come of a followed show
+fn still_wanted(before: &Before, all: bool, show: &Value, episodes: &Value, today: &str) -> HashSet<i64> {
+    // whoever asks for all of it gets the new ones too, so only for the others it says that somebody follows it
+    let followed = !all && show["monitorNewItems"] == "all";
+    let to_come = |episode: &Value| episode["monitored"] == true && episode["airDateUtc"].as_str().is_none_or(|date| date > today);
+    let coming = episodes.as_array().into_iter().flatten().filter(|episode| followed && to_come(episode));
+    numbers(coming, "id").into_iter().chain(before.episodes.iter().copied()).collect()
+}
+
+/// takes back the searches that didn't begin yet. true: one is going on
+fn end_searches(server: &Server, number: i64, keep: &HashSet<i64>) -> Result<bool, String> {
+    let mut going = false;
+    for one in read(server, "/api/v3/command")?.as_array().into_iter().flatten().filter(|one| one["body"]["seriesId"] == number) {
+        let whole = one["name"] == "SeriesSearch";
+        let season = one["name"] == "SeasonSearch" && one["body"]["seasonNumber"].as_i64().is_some_and(|season| !keep.contains(&season));
+        if (whole || season) && one["status"] == "queued" {
+            server.call("DELETE", &format!("/api/v3/command/{}", one["id"]), None)?;
+        }
+        going |= (whole || season) && one["status"] == "started";
+    }
+    Ok(going)
+}
+
+/// ends the downloads of a show that hold nothing anybody wants
+fn end_unwanted(server: &Server, number: i64) -> Result<(), String> {
+    let episodes = read(server, &format!("/api/v3/episode?seriesId={number}"))?;
+    let wanted: HashSet<i64> = numbers(episodes.as_array().into_iter().flatten().filter(|one| one["monitored"] == true), "id").into_iter().collect();
+    let queue = read(server, "/api/v3/queue?pageSize=1000")?;
+    let mine: Vec<&Value> = queue["records"].as_array().into_iter().flatten().filter(|record| record["seriesId"] == number).collect();
+    for record in unwanted(&mine, &wanted) {
+        take_out(server, record)?;
+    }
+    Ok(())
+}
+
+/// a season comes as one download with a line for each episode. it stays when one of them is wanted
+fn unwanted<'a>(queue: &[&'a Value], wanted: &HashSet<i64>) -> Vec<&'a Value> {
+    let is_wanted = |record: &Value| record["episodeId"].as_i64().is_some_and(|id| wanted.contains(&id));
+    let stays: HashSet<&str> = queue.iter().filter(|record| is_wanted(record)).filter_map(|record| record["downloadId"].as_str()).collect();
+    let mut seen = HashSet::new();
+    queue.iter().copied().filter(|record| !is_wanted(record)).filter(|record| match record["downloadId"].as_str() {
+        // the first line takes the whole download with it
+        Some(id) => !stays.contains(id) && seen.insert(id),
+        None => true,
+    }).collect()
+}
+
+fn take_out(server: &Server, record: &Value) -> Result<(), String> {
+    server.call("DELETE", &format!("/api/v3/queue/{}?removeFromClient=true&blocklist=false&skipRedownload=true", record["id"]), None).map(|_| ())
 }
 
 fn word(film: bool) -> &'static str {
@@ -533,7 +683,7 @@ fn send(server: &Server, path: &str, value: &Value) -> Result<Value, String> {
 }
 
 /// adds the title with the quality and folder the person's other titles have. returns its number
-fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
+fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
     let film = wanted.item.kind == Kind::Movie;
     let word = word(film);
     // sonarr goes by the tvdb number, but finds a show whose number the catalogue doesn't have by this one too
@@ -546,6 +696,11 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
     if let Some(number) = title["id"].as_i64().filter(|number| *number > 0) {
         if let Err(why) = second_chance(server, film, number) {
             crate::log::write(&format!("copies given up on before stay left out: {why}"));
+        }
+        if !film && wanted.before.is_none() {
+            // one that is being added right now says that all of it is wanted
+            wait_for_episodes(server, number);
+            wanted.before = Some(as_it_is(server, number)?);
         }
         if !film && !some {
             // one it already has only looks for what is asked for now
@@ -584,6 +739,7 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
         title["monitorNewItems"] = if wanted.all { "all" } else { "none" }.into();
     }
     let number = send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added")?;
+    wanted.before = Some(Before { new: true, ..Before::default() });
     if some {
         wait_for_episodes(server, number);
         look_for_parts(server, number, &wanted.parts)?;
@@ -871,7 +1027,14 @@ fn seconds(text: &str) -> Option<u64> {
 fn to_file(one: &Wanted) -> Value {
     json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
            "art": one.item.art, "overview": one.item.overview, "all": one.all, "parts": one.parts, "size": one.size, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
-           "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None }})
+           "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None },
+           "before": one.before.as_ref().map(|before| json!({"new": before.new, "monitored": before.monitored, "news": before.news, "seasons": before.seasons, "episodes": before.episodes})),
+           "earlier": one.earlier.as_deref().map(to_file)})
+}
+
+fn before_from_file(kept: &Value) -> Option<Before> {
+    let list = |key: &str| kept[key].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+    kept.is_object().then(|| Before { new: kept["new"] == true, monitored: kept["monitored"] == true, news: kept["news"] == true, seasons: list("seasons"), episodes: list("episodes") })
 }
 
 /// [[season, episode], ...]
@@ -908,6 +1071,8 @@ fn from_file(kept: &Value) -> Option<Wanted> {
         moved: now(),
         tries: kept["tries"].as_u64().unwrap_or(0) as usize,
         again: false,
+        before: before_from_file(&kept["before"]),
+        earlier: from_file(&kept["earlier"]).map(Box::new),
     })
 }
 
@@ -926,6 +1091,65 @@ mod tests {
         assert_eq!(arrived(&[season[0].clone(), season[2].clone()], "2026-12-22"), (true, true));
         assert_eq!(arrived(&season[2..], "2026-12-22"), (false, false));
         assert_eq!(parts(&json!([[23, 0], [3, 5], ["x"]])), [(23, 0), (3, 5)]);
+    }
+
+    #[test]
+    fn cancelling_leaves_what_was_wanted_before() {
+        let episode = |id: i64, on: bool, date: &str| json!({"id": id, "monitored": on, "airDateUtc": date});
+        let episodes = json!([episode(1, true, "2005-01-01"), episode(2, true, "2026-10-01"), episode(3, true, "2027-01-08")]);
+        let before = Before { episodes: vec![2], ..Before::default() };
+        let kept = |all: bool, news: &str| {
+            let mut kept: Vec<i64> = still_wanted(&before, all, &json!({"monitorNewItems": news}), &episodes, "2026-12-22").into_iter().collect();
+            kept.sort();
+            kept
+        };
+        assert_eq!((kept(true, "all"), kept(false, "none"), kept(false, "all")), (vec![2], vec![2], vec![2, 3]));
+
+        let line = |id: i64, episode: i64, download: &str| json!({"id": id, "episodeId": episode, "downloadId": download});
+        let queue = [line(10, 1, "old season"), line(11, 4, "old season"), line(12, 2, "picked"), line(13, 5, "both"), line(14, 2, "both")];
+        let gone: Vec<i64> = numbers(unwanted(&queue.iter().collect::<Vec<_>>(), &HashSet::from([2])).into_iter(), "id");
+        assert_eq!(gone, [10]);
+    }
+
+    #[test]
+    fn a_restart_does_not_forget_what_cancelling_goes_back_to() {
+        let mut one = from_file(&json!({"id": "tt1", "name": "Show", "busy": true, "all": true})).unwrap();
+        assert!(one.before.is_none() && one.earlier.is_none());
+        one.before = Some(Before { monitored: true, seasons: vec![23], episodes: vec![7, 8], ..Before::default() });
+        one.earlier = from_file(&json!({"id": "tt1", "name": "Show", "busy": true, "parts": [[23, 0]], "number": 6})).map(Box::new);
+        let again = from_file(&to_file(&one)).unwrap();
+        assert_eq!(again.before, one.before);
+        assert_eq!(again.earlier.map(|one| (one.parts, one.number)), Some((vec![(23, 0)], 6)));
+    }
+
+    /// needs the programs of a nas, and asks for a show they don't have: ATLAS_TEST_SHOW=tt... cargo test real_cancel -- --ignored
+    #[test]
+    #[ignore]
+    #[cfg(not(windows))]
+    fn real_cancel() {
+        let home = std::env::temp_dir().join("atlas-real-cancel");
+        std::fs::create_dir_all(&home).unwrap();
+        let item = Item { id: std::env::var("ATLAS_TEST_SHOW").unwrap(), kind: Kind::Series, ..Item::default() };
+        let mut getter = Getter::new(&home, false, Post::default());
+        let server = getter.server(false).unwrap();
+        let known = || read(&server, "/api/v3/series").unwrap().as_array().unwrap().iter().find(|show| show["imdbId"] == item.id.as_str()).cloned();
+        assert!(known().is_none(), "sonarr has this one already");
+        getter.obey(Order::Pick(item.clone(), vec![(1, 1)], 0));
+        getter.look();
+        let number = known().unwrap()["id"].as_i64().unwrap();
+        let picked = as_it_is(&server, number).unwrap();
+        assert_eq!(picked.episodes.len(), 1);
+        getter.obey(Order::Get(item.clone(), true, 0));
+        getter.look();
+        assert!(as_it_is(&server, number).unwrap().episodes.len() > 1);
+        getter.obey(Order::Cancel(item.id.clone()));
+        let after = as_it_is(&server, number).unwrap();
+        println!("before {picked:?}, after {after:?}");
+        assert_eq!((after.episodes, after.news), (picked.episodes, picked.news));
+        assert_eq!(getter.wanted[0].parts, [(1, 1)]);
+        getter.obey(Order::Cancel(item.id.clone()));
+        assert!(known().is_none() && getter.wanted.is_empty());
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

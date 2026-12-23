@@ -105,8 +105,8 @@ impl Desk {
             ("Cache-Control", "no-cache"),
             ("X-Content-Type-Options", "nosniff"),
             ("Referrer-Policy", "no-referrer"),
-            // pictures and films come from jellyfin and the catalogue. code only ever from here
-            ("Content-Security-Policy", "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; frame-ancestors 'none'"),
+            // pictures and films come from jellyfin and the catalogue, trailers from youtube. code only ever from here
+            ("Content-Security-Policy", "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'"),
         ] {
             response.add_header(header(name, value));
         }
@@ -136,6 +136,10 @@ impl Desk {
             (Method::Get, "/api/episodes") => match discover::episodes(&word("id")) {
                 Some(list) => (200, list.into()),
                 None => (502, Value::Null),
+            },
+            (Method::Get, "/api/trailers") => match discover::trailers(&word("id"), kind(&word("kind"))) {
+                Ok(names) => (200, names.into()),
+                Err(_) => (502, Value::Null),
             },
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),

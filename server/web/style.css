@@ -26,6 +26,7 @@ header #back { position: absolute; left: calc(var(--edge) - 32px); width: 30px; 
 nav { display: flex; gap: 22px; color: var(--soft); font-weight: 600; flex: 1; }
 nav a:hover, nav .here { color: var(--text); }
 header input { max-width: 320px; }
+header #coming { white-space: nowrap; }
 header .quiet { padding: 8px 4px; white-space: nowrap; }
 header .quiet:hover { background: none; }
 main { padding: 0 var(--edge) 60px; }
@@ -49,6 +50,8 @@ main { padding: 0 var(--edge) 60px; }
 
 .title { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 34px; align-items: start; padding-top: 14px; }
 .title > img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; background: var(--panel); order: 2; }
+.preview { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; background: var(--panel); overflow: hidden; order: 2; }
+.preview > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; align-items: center; }
 .episode { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 16px; padding: 10px; border-radius: 12px; align-items: center; }
 .episode .soft { font-size: 13px; padding: 0 20px; }
@@ -83,7 +86,7 @@ button:disabled { opacity: .55; cursor: default; }
   .brand { margin-right: auto; }
   header input { order: 2; flex-basis: 100%; max-width: none; }
   .title { grid-template-columns: 1fr; gap: 16px; }
-  .title > img { order: 0; }
+  .title > img, .preview { order: 0; }
   .row { grid-auto-columns: 62vw; }
   .episode { grid-template-columns: 120px minmax(0, 1fr); }
   .episode > :last-child { grid-column: 2; justify-self: start; }
