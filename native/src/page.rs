@@ -1114,7 +1114,7 @@ fn room(app: &App, title: usize, size: i64) -> String {
         return String::new();
     }
     let one = format!("Season {season} takes {}", weight::words(&guide.show, size, some));
-    if all == some { one + "." } else { format!("{one}, all of it {}.", weight::words(&guide.show, size, all)) }
+    if all == some { one + "." } else { format!("{one}. All of it takes {}.", weight::words(&guide.show, size, all)) }
 }
 
 /// how many episodes are out and not here, of one season or of all

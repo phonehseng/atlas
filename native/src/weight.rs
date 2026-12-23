@@ -11,14 +11,13 @@ const ANIME: [(f64, f64); 3] = [(0.5, 1.2), (1.0, 4.0), (1.0, 4.0)];
 const EPISODE: f64 = 45.0 * 60.0;
 const ANIME_EPISODE: f64 = 24.0 * 60.0;
 
-/// for an hour of this at a resolution. 0 leaves the resolution open, so it can be anything from 1080p to 4k
+/// for an hour of this at a resolution
 fn hourly(item: &Item, size: i64) -> (f64, f64) {
     let table = if item.kind == Kind::Movie { FILM } else if item.anime { ANIME } else { SHOW };
     match size {
         720 => table[0],
         1080 => table[1],
-        2160 => table[2],
-        _ => (table[1].0, table[2].1),
+        _ => table[2],
     }
 }
 
@@ -33,8 +32,12 @@ fn hours(item: &Item) -> f64 {
     seconds / 3600.0
 }
 
-/// "about 20 to 60 GB" for so many of it. empty when it can't be told
+/// "about 20 to 60 GB" for so many of it. empty when it can't be told. 0 leaves the resolution open, so both likely ones are told
 pub fn words(item: &Item, size: i64, many: usize) -> String {
+    if size == 0 {
+        let (usual, sharp) = (words(item, 1080, many), words(item, 2160, many));
+        return if usual == sharp { usual } else { format!("{usual} in 1080p or {} in 4K", sharp.trim_start_matches("about ")) };
+    }
     let long = hours(item) * many as f64;
     if long <= 0.0 {
         return String::new();
@@ -54,7 +57,7 @@ fn round(size: f64) -> f64 {
 #[cfg_attr(windows, allow(dead_code))]
 pub fn table(item: &Item) -> Value {
     let long = hours(item);
-    [0, 720, 1080, 2160].iter().map(|size| {
+    [720, 1080, 2160].iter().map(|size| {
         let (least, most) = hourly(item, *size);
         (size.to_string(), json!([least * long, most * long]))
     }).collect::<serde_json::Map<_, _>>().into()
@@ -74,10 +77,11 @@ mod tests {
         let film = Item { kind: Kind::Movie, runtime: 7200.0, ..Item::default() };
         assert_eq!(words(&film, 2160, 1), "about 20 to 60 GB");
         assert_eq!(words(&film, 1080, 1), "about 4 to 12 GB");
-        assert_eq!(words(&film, 0, 1), "about 4 to 60 GB");
+        assert_eq!(words(&film, 0, 1), "about 4 to 12 GB in 1080p or 20 to 60 GB in 4K");
         assert_eq!(words(&Item { runtime: 0.0, ..film }, 1080, 1), "");
         let show = Item { kind: Kind::Series, each: 1500.0, anime: true, ..Item::default() };
         assert_eq!(words(&show, 2160, 12), "about 5 to 20 GB");
+        assert_eq!(words(&show, 0, 12), "about 5 to 20 GB");
         assert_eq!(words(&show, 720, 1), "about 1 GB");
         assert_eq!(words(&show, 1080, 0), "");
     }

@@ -78,6 +78,8 @@ fn guide(show: Item) -> Option<Guide> {
     // one on this pc was named after its folder, so the catalogue's own entry has to be found first
     let show = if show.missing { show } else { search(&show.name)?.into_iter().find(|other| show.is_same(other))? };
     let episodes = episodes(&show.id)?;
+    // a search leaves out where it is from and how long it is, which decide whether it is got as anime and how large it gets
+    let show = about(&show.id, show.kind).unwrap_or(show);
     Some(Guide { of, show, episodes })
 }
 
@@ -88,6 +90,9 @@ pub fn scores(title: &Item) -> Vec<String> {
         "" => search(&title.name).and_then(|list| list.into_iter().find(|other| title.is_same(other))).map(|other| other.imdb).unwrap_or_default(),
         number => number.to_string(),
     };
+    // a search doesn't say what kind of film or show it is
+    let whole = if title.genres.is_empty() && !number.is_empty() { about(&number, title.kind) } else { None };
+    let title = whole.as_ref().unwrap_or(title);
     scores::of(&number, title.kind, title.anime || title.genres.iter().any(|genre| genre == "Animation" || genre == "Anime"))
 }
 

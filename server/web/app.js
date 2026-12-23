@@ -551,6 +551,11 @@ function takeBack(id, decides, then) {
 
 /** "about 20 to 60 GB" for so many of it, or nothing when that can't be told */
 function heavy(item, size, many) {
+  if (!size) {
+    // the resolution is left open, so both likely ones are told
+    const usual = heavy(item, 1080, many), sharp = heavy(item, 2160, many);
+    return usual === sharp ? usual : `${usual} in 1080p or ${sharp.replace("about ", "")} in 4K`;
+  }
   const [least, most] = (item.weights?.[size] || [0, 0]).map((one) => {
     const all = one * many, step = all >= 100 ? 10 : all >= 20 ? 5 : 1;
     return Math.max(1, Math.round(all / step) * step);
@@ -571,7 +576,7 @@ async function wanted(number, kind, id) {
   const weigh = (some) => {
     counts = some || counts;
     room.textContent = item.kind === "movie" ? (heavy(item, size, 1) && `Takes ${heavy(item, size, 1)}, depending on the copy.`)
-      : counts?.some ? `Season ${counts.season} takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `, all of it ${heavy(item, size, counts.all)}` : ""}.` : "";
+      : counts?.some ? `Season ${counts.season} takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `. All of it takes ${heavy(item, size, counts.all)}` : ""}.` : "";
   };
   const paint = () => { weigh(); sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
     el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)), room); };
