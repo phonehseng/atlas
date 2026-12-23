@@ -38,9 +38,9 @@ pub fn state(sonarr: &Server, tvdb: i64) -> Result<Value, String> {
 
 /// only what is still to come. what was shown already is asked for on its own page
 pub fn follow(sonarr: &Server, tvdb: i64, on: bool) -> Result<(), String> {
-    let mut show = match known(sonarr, tvdb)? {
-        Some(show) => show,
-        None if on => add(sonarr, tvdb)?,
+    let (mut show, new) = match known(sonarr, tvdb)? {
+        Some(show) => (show, false),
+        None if on => (add(sonarr, tvdb)?, true),
         None => return Ok(()),
     };
     let today = date(now());
@@ -57,11 +57,12 @@ pub fn follow(sonarr: &Server, tvdb: i64, on: bool) -> Result<(), String> {
         }
     }
     // changing a season changes all of its episodes, so what each one was is put back afterwards
-    let before: Vec<i64> = list(&episodes).filter(|one| one["monitored"] == true && !to_come(one, &today)).filter_map(|one| one["id"].as_i64()).collect();
-    let past: Vec<i64> = list(&episodes).filter(|one| one["monitored"] != true && !to_come(one, &today)).filter_map(|one| one["id"].as_i64()).collect();
-    let coming: Vec<i64> = coming.iter().filter_map(|one| one["id"].as_i64()).collect();
+    // sonarr says that everything of a new one is wanted until it has sorted it, and nobody asked for the old ones
+    let wanted = |one: &&Value| one["monitored"] == true && !new;
+    let (before, past): (Vec<&Value>, Vec<&Value>) = list(&episodes).filter(|one| !to_come(one, &today)).partition(wanted);
+    let ids = |list: &[&Value]| list.iter().filter_map(|one| one["id"].as_i64()).collect::<Vec<_>>();
     sonarr.call("PUT", &format!("/api/v3/series/{}", show["id"]), Some(&show.to_string()))?;
-    for (ids, wanted) in [(before, true), (past, false), (coming, on)] {
+    for (ids, wanted) in [(ids(&before), true), (ids(&past), false), (ids(&coming), on)] {
         if !ids.is_empty() {
             sonarr.call("PUT", "/api/v3/episode/monitor", Some(&json!({"episodeIds": ids, "monitored": wanted}).to_string()))?;
         }
