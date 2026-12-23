@@ -46,6 +46,8 @@ pub struct Item {
     pub age: String,
     /// what others thought of it, out of ten; 0 when nobody said
     pub rating: f64,
+    /// its number in the catalogue everybody uses; empty when nobody told it
+    pub imdb: String,
     /// the number of the film series it is part of, like all of harry potter
     pub set: String,
     pub runtime: f64,
@@ -579,6 +581,7 @@ fn parse(data: &str) -> Option<Item> {
         overview: text("overview"),
         genres: value["genres"].as_array().into_iter().flatten().filter_map(Value::as_str).flat_map(genres).collect(),
         age: text("age"),
+        imdb: value["provider"]["Imdb"].as_str().unwrap_or_default().to_string(),
         set: value["provider"]["TmdbCollection"].as_str().unwrap_or_default().to_string(),
         rating: value["rating"].as_f64().unwrap_or(0.0),
         runtime: value["runtime"].as_f64().unwrap_or(0.0),

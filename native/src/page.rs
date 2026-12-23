@@ -928,7 +928,11 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
     let item = app.library.items[title].clone();
     canvas.text(&item.name, Rect::new(left, y, video.w, 38.0), font(28).bold(), TEXT);
     y += 42.0;
-    canvas.text(&facts(&app.library, title), Rect::new(left, y, video.w, 20.0), font(14), SOFT);
+    let mut line = facts(&app.library, title);
+    for score in app.scores.1.iter().filter(|_| app.scores.0 == app.library.items[title].id) {
+        line += &format!(" \u{b7} {score}");
+    }
+    canvas.text(&line, Rect::new(left, y, video.w, 20.0), font(14), SOFT);
     y += 34.0;
     if !app.notice.is_empty() {
         canvas.text(&app.notice.clone(), Rect::new(left, y, video.w, 22.0), font(15).bold(), ALERT);

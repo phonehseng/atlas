@@ -31,6 +31,8 @@ mod health;
 mod library;
 #[path = "../../native/src/lookup.rs"]
 mod lookup;
+#[path = "../../native/src/scores.rs"]
+mod scores;
 #[path = "../../native/src/sources.rs"]
 mod sources;
 

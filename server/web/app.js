@@ -415,6 +415,14 @@ async function find(number, text) {
 /** a file for this device, for places with bad internet */
 const keep = (item) => el("a", { class: "button", href: `${jellyfin}/Items/${item.Id}/Download?ApiKey=${kept.get("token")}`, download: "" }, "Keep on this device");
 
+/** the line under a name. what critics and fans think of it comes a moment later, and nothing waits for it */
+function factsOf(facts, id, kind, genres = []) {
+  const line = el("p", { class: "soft" }, facts.filter(Boolean).join(" · "));
+  const drawn = genres.some((genre) => genre === "Animation" || genre === "Anime");
+  if (id) atlas(`scores?id=${encodeURIComponent(id)}&kind=${kind}&drawn=${drawn}`).then((scores) => line.append(...scores.map((one) => " · " + one))).catch(() => {});
+  return line;
+}
+
 async function title(number, id) {
   const item = await jelly(`/Items/${id}?userId=${user()}`);
   const facts = [item.ProductionYear, item.RunTimeTicks && item.Type === "Movie" && `${minutes(item.RunTimeTicks)} min`, item.CommunityRating && `★ ${item.CommunityRating.toFixed(1)}`, item.OfficialRating, (item.Genres || []).slice(0, 3).join(", ")];
@@ -437,7 +445,7 @@ async function title(number, id) {
   const at = first?.UserData?.PlaybackPositionTicks;
   const label = first?.Type === "Episode" ? `${at ? "Continue" : "Play"} S${first.ParentIndexNumber} E${first.IndexNumber}` : at ? `Continue at ${minutes(at)} min` : "Play";
   show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
-    el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
+    el("div", {}, el("h1", {}, item.Name), factsOf(facts, item.ProviderIds?.Imdb, item.Type === "Movie" ? "movie" : "series", item.Genres),
       el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow({ tvdb: Number(item.ProviderIds?.Tvdb) || 0, imdb: item.ProviderIds?.Imdb }),
         item.Type === "Series" && item.ProviderIds?.Imdb && el("a", { class: "button", href: `#/get/series/${item.ProviderIds.Imdb}` }, "Get more episodes"), remove(item)),
       el("p", {}, item.Overview || ""))), under, rows);
@@ -516,7 +524,7 @@ async function wanted(number, kind, id) {
     : [el("button", { class: "main", onclick: ask(true) }, `${get} it`)]));
   const facts = [item.year, item.minutes && `${item.minutes} min`, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
   show(number, el("div", { class: "title" }, preview(item),
-    el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, !coming && sizes, words, el("p", {}, item.overview))));
+    el("div", {}, el("h1", {}, item.name), factsOf(facts, item.id, "movie", item.genres), buttons, !coming && sizes, words, el("p", {}, item.overview))));
 }
 
 /** a show: one season, one episode or everything */
@@ -575,7 +583,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
   paint();
   const facts = [item.year, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
   show(number, el("div", { class: "title" }, preview(item),
-    el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, sizes, words, el("p", {}, item.overview),
+    el("div", {}, el("h1", {}, item.name), factsOf(facts, item.id, "series", item.genres), buttons, sizes, words, el("p", {}, item.overview),
       mine && el("a", { class: "button", href: `#/title/${mine}` }, "‹ What is here"))), table);
 }
 

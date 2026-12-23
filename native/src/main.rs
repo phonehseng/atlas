@@ -25,6 +25,7 @@ mod nas;
 mod page;
 mod player;
 mod scan;
+mod scores;
 mod settings;
 mod sources;
 mod space;

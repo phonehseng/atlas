@@ -3,6 +3,7 @@
 use crate::app::{Note, Post};
 use crate::http;
 use crate::library::{Item, Kind, now};
+use crate::scores;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -78,6 +79,16 @@ fn guide(show: Item) -> Option<Guide> {
     let show = if show.missing { show } else { search(&show.name)?.into_iter().find(|other| show.is_same(other))? };
     let episodes = episodes(&show.id)?;
     Some(Guide { of, show, episodes })
+}
+
+/// what critics and fans think of it
+pub fn scores(title: &Item) -> Vec<String> {
+    let number = match title.imdb.as_str() {
+        // one that was only named after its folder has to be found in the catalogue first
+        "" => search(&title.name).and_then(|list| list.into_iter().find(|other| title.is_same(other))).map(|other| other.imdb).unwrap_or_default(),
+        number => number.to_string(),
+    };
+    scores::of(&number, title.kind, title.anime || title.genres.iter().any(|genre| genre == "Animation" || genre == "Anime"))
 }
 
 /// everything about one title. None: it can't be looked up now, or there is no such title
@@ -237,6 +248,7 @@ fn item(title: &Value) -> Option<Item> {
     let picture = if text("background").is_empty() { text("poster") } else { text("background") };
     (!name.is_empty() && title["id"].as_str()?.starts_with("tt")).then(|| Item {
         id: text("id"),
+        imdb: text("id"),
         kind,
         missing: true,
         anime: kind == Kind::Series && genres.iter().any(|g| g == "Animation") && text("country").contains("Japan"),

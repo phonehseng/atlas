@@ -210,6 +210,8 @@ pub enum Note {
     /// what a search found beyond the library, or None when there was no way to look
     Found(String, Option<Vec<Item>>),
     About(Box<Item>),
+    /// a title and what critics and fans think of it
+    Scores(String, Vec<String>),
     /// a title's id and its trailer, or that there is none
     Trailer(String, Option<Trailer>),
     Guide(Box<Guide>),
@@ -336,6 +338,8 @@ pub struct App {
     pub autostart: autostart::State,
     /// what came of looking for new episodes, or that it is on its way
     pub new_episodes: String,
+    /// what critics and fans think of the title that is open
+    pub scores: (String, Vec<String>),
     pub sources: Vec<Source>,
     /// what the last look at everything found, and how many answers are still on their way
     pub checks: Vec<Check>,
@@ -471,6 +475,7 @@ impl App {
             space: space::State::default(),
             autostart: autostart::State::default(),
             new_episodes: String::new(),
+            scores: Default::default(),
             checks: Vec::new(),
             checking: 0,
             sources: Vec::new(),
@@ -1106,6 +1111,12 @@ impl App {
         if item.missing {
             let _ = self.asks.send(Ask::About(item.id.clone(), item.kind));
         }
+        if self.scores.0 != item.id {
+            self.scores = (item.id.clone(), Vec::new());
+            // on its own, so a slow site doesn't hold up a search
+            let (item, post) = (item.clone(), self.post.clone());
+            std::thread::spawn(move || post.send(Note::Scores(item.id.clone(), crate::discover::scores(&item))));
+        }
         if clip.is_some() {
             self.player = clip;
             self.place_video();
@@ -1504,6 +1515,12 @@ impl App {
                 Note::About(item) => {
                     self.library.describe(*item);
                     self.dirty = true;
+                }
+                Note::Scores(id, words) => {
+                    if self.scores.0 == id {
+                        self.scores.1 = words;
+                        self.dirty = true;
+                    }
                 }
                 Note::Trailer(id, trailer) => self.show_trailer(&id, trailer.as_ref()),
                 Note::Guide(guide) => {

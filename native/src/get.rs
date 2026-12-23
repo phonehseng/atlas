@@ -129,7 +129,8 @@ pub enum Stage {
     /// waits until the person connected the vpn with this name; true: they may also go without
     Vpn(String, bool),
     Starting,
-    Searching,
+    /// how many episodes were looked for already and how many there are; 0 of 0 until that is known, and for films
+    Searching(usize, usize),
     /// how far, from 0 to 1, and the seconds left when known
     Downloading(f32, Option<u64>),
     Adding,
@@ -155,7 +156,7 @@ pub enum Why {
 impl Stage {
     /// closing now would interrupt it
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Vpn(..) | Self::Starting | Self::Searching | Self::Downloading(..) | Self::Adding | Self::Far(..))
+        matches!(self, Self::Vpn(..) | Self::Starting | Self::Searching(..) | Self::Downloading(..) | Self::Adding | Self::Far(..))
     }
 
     pub fn words(&self) -> String {
@@ -164,7 +165,8 @@ impl Stage {
             Self::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, so nobody can see what you download.".into(),
             Self::Vpn(name, _) => format!("Connect {name} and this starts by itself."),
             Self::Starting => "Getting ready\u{2026}".into(),
-            Self::Searching => "Looking for it\u{2026}".into(),
+            Self::Searching(done, all) if *done > 0 => format!("Looking for it. {done} of {all} episodes checked so far."),
+            Self::Searching(..) => "Looking for it\u{2026}".into(),
             Self::Downloading(share, left) => {
                 let left = match left {
                     Some(seconds) if *seconds >= 5400 => format!(" · about {} hours left", (seconds + 1800) / 3600),
@@ -233,6 +235,7 @@ impl Wanted {
         let name = text("name");
         let item = Item {
             id: text("id"),
+            imdb: text("id"),
             kind: if row["kind"] == "movie" { Kind::Movie } else { Kind::Series },
             missing: true,
             sort_name: name.to_lowercase(),
@@ -332,6 +335,7 @@ impl Getter {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.try_again();
+            self.notice_moving();
             if self.busy() {
                 self.keep_protected();
                 // cut short by closing: the programs may not be there, which says nothing about the titles
@@ -365,6 +369,36 @@ impl Getter {
         if due {
             self.tell();
             self.switch_on();
+        }
+    }
+
+    /// something in the queue can start to move without atlas: a search took longer, or sonarr came across it by itself
+    fn notice_moving(&mut self) {
+        let waits = |one: &Wanted| matches!(one.stage, Stage::Waiting(..)) && one.number > 0;
+        // closed programs don't fetch anything
+        if self.closing || !self.wanted.iter().any(waits) || !self.helpers.as_ref().is_some_and(Helpers::awake) {
+            return;
+        }
+        let mut moving = false;
+        for film in [true, false] {
+            if !self.wanted.iter().any(|one| waits(one) && (one.item.kind == Kind::Movie) == film) {
+                continue;
+            }
+            let Some(server) = self.server(film) else { continue };
+            let queue = read(&server, "/api/v3/queue?pageSize=500").unwrap_or_default();
+            let commands = read(&server, "/api/v3/command").unwrap_or_default();
+            for one in self.wanted.iter_mut().filter(|one| waits(one) && (one.item.kind == Kind::Movie) == film) {
+                let comes = queue["records"].as_array().into_iter().flatten().any(|record| record[owner(film)] == one.number);
+                if comes || is_searched(&commands, film, one.number, &[]) {
+                    one.stage = Stage::Searching(0, 0);
+                    one.since = now();
+                    one.moved = now();
+                    moving = true;
+                }
+            }
+        }
+        if moving {
+            self.tell();
         }
     }
 
@@ -406,7 +440,7 @@ impl Getter {
                     if let Some(mut earlier) = one.earlier.take() {
                         // picked before all of it was asked for, so only the rest is taken back
                         if earlier.number > 0 {
-                            earlier.stage = Stage::Searching;
+                            earlier.stage = Stage::Searching(0, 0);
                         }
                         (earlier.since, earlier.moved) = (now(), now());
                         self.wanted.push(*earlier);
@@ -645,7 +679,7 @@ impl Getter {
                     Ok(number) => {
                         self.wanted[at].number = number;
                         self.wanted[at].again = false;
-                        self.wanted[at].stage = Stage::Searching;
+                        self.wanted[at].stage = Stage::Searching(0, 0);
                         self.wanted[at].since = now();
                     }
                     Err(why) => {
@@ -868,6 +902,10 @@ fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
             // it may have been added a moment ago, by following it
             wait_for_episodes(server, number);
             look_for_parts(server, number, &wanted.parts)?;
+            return Ok(number);
+        }
+        // a second search for the same would only make both slower
+        if is_searched(&read(server, "/api/v3/command")?, film, number, &[]) {
             return Ok(number);
         }
         let command = if film { json!({"name": "MoviesSearch", "movieIds": [number]}) } else { json!({"name": "SeriesSearch", "seriesId": number}) };
@@ -1176,6 +1214,9 @@ fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
     }
     if !wanted.parts.is_empty() {
         let Ok(episodes) = picked(server, wanted.number, &wanted.parts) else { return };
+        if now() - wanted.since >= search_time() && still_searched(server, wanted, &episodes) {
+            return;
+        }
         let (any, every) = arrived(&episodes, &crate::library::date(now()));
         // some of a season may have come alone, and the rest of it is still looked for
         if every || any && now() - wanted.since >= search_time() {
@@ -1189,11 +1230,42 @@ fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
     let here = known["hasFile"] == true || known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) > 0;
     // a show with some episodes may still be looking for the others
     let searching = now() - wanted.since < if here { 20.0 } else { search_time() };
+    if !searching && !(film && here) {
+        let episodes = if film { Value::Null } else { read(server, &format!("/api/v3/episode?seriesId={}", wanted.number)).unwrap_or_default() };
+        let asked: Vec<Value> = episodes.as_array().into_iter().flatten().filter(|one| one["monitored"] == true && one["hasFile"] != true).cloned().collect();
+        if still_searched(server, wanted, &asked) {
+            return;
+        }
+    }
     if here && (film || !searching) {
         wanted.stage = Stage::Done;
     } else if !searching {
         wanted.wait(if sites_silent(server) { Why::NoAnswer } else { Why::Nowhere });
     }
+}
+
+/// a long show takes hours, because its episodes are looked for one after the other. says how far that is
+fn still_searched(server: &Server, wanted: &mut Wanted, episodes: &[Value]) -> bool {
+    let film = wanted.item.kind == Kind::Movie;
+    let ids: Vec<i64> = numbers(episodes.iter(), "id");
+    let commands = read(server, "/api/v3/command").unwrap_or_default();
+    if !is_searched(&commands, film, wanted.number, &ids) {
+        return false;
+    }
+    let done = episodes.iter().filter(|one| one["lastSearchTime"].as_str().is_some_and(|at| at >= crate::library::date(wanted.since).as_str())).count();
+    wanted.stage = Stage::Searching(done, episodes.len());
+    true
+}
+
+/// whether sonarr or radarr is looking for this title now, or is about to. `episodes`: a search that only names these counts too
+fn is_searched(commands: &Value, film: bool, number: i64, episodes: &[i64]) -> bool {
+    let holds = |list: &Value, wanted: &[i64]| list.as_array().into_iter().flatten().filter_map(Value::as_i64).any(|id| wanted.contains(&id));
+    commands.as_array().into_iter().flatten().any(|one| {
+        let body = &one["body"];
+        one["name"].as_str().is_some_and(|name| name.ends_with("Search"))
+            && (one["status"] == "queued" || one["status"] == "started")
+            && if film { holds(&body["movieIds"], &[number]) } else { body["seriesId"] == number || holds(&body["episodeIds"], episodes) }
+    })
 }
 
 /// all of a title's downloads as one
@@ -1432,5 +1504,20 @@ mod tests {
         assert_eq!(usual(&others, &profiles, &folders, true), Some((8, "D:\\Anime".into())));
         assert_eq!(usual(&json!([]), &profiles, &folders, false), Some((4, "D:\\TV".into())));
         assert_eq!(usual(&json!([]), &profiles, &json!([]), false), None);
+    }
+
+    #[test]
+    fn a_long_search_is_noticed() {
+        let commands = json!([
+            {"name": "MissingEpisodeSearch", "status": "started", "body": {"seriesId": 22}},
+            {"name": "EpisodeSearch", "status": "queued", "body": {"episodeIds": [5, 6]}},
+            {"name": "SeriesSearch", "status": "completed", "body": {"seriesId": 30}},
+            {"name": "RefreshSeries", "status": "started", "body": {"seriesId": 31}},
+            {"name": "MoviesSearch", "status": "started", "body": {"movieIds": [7]}},
+        ]);
+        assert!(is_searched(&commands, false, 22, &[]) && is_searched(&commands, false, 40, &[6]) && is_searched(&commands, true, 7, &[]));
+        assert!(!is_searched(&commands, false, 30, &[]) && !is_searched(&commands, false, 31, &[]) && !is_searched(&commands, true, 22, &[]) && !is_searched(&commands, false, 7, &[8]));
+        assert_eq!(Stage::Searching(19, 89).words(), "Looking for it. 19 of 89 episodes checked so far.");
+        assert_eq!(Stage::Searching(0, 89).words(), "Looking for it\u{2026}");
     }
 }

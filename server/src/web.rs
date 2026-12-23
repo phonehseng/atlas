@@ -10,6 +10,7 @@ use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::library::{Item, Kind};
 use crate::people::{People, Person};
+use crate::scores;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::sync::Arc;
@@ -140,6 +141,8 @@ impl Desk {
                 Some(list) => (200, list.into()),
                 None => (502, Value::Null),
             },
+            // what is here already is only known by its number, and whether it is drawn
+            (Method::Get, "/api/scores") => (200, scores::of(&word("id"), kind(&word("kind")), word("drawn") == "true").into()),
             (Method::Get, "/api/trailers") => match discover::trailers(&word("id"), kind(&word("kind"))) {
                 Ok(names) => (200, names.into()),
                 Err(_) => (502, Value::Null),
