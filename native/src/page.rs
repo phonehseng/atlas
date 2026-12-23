@@ -1029,7 +1029,7 @@ pub struct BarPlaces {
     pub forward: Rect,
     pub intro: Rect,
     pub line: Rect,
-    /// where you are and how long it is, or the name of what the mouse is on
+    /// where you are, how long it is and its resolution, or the name of what the mouse is on
     pub words: Rect,
     pub speaker: Rect,
     pub volume: Rect,
@@ -1072,7 +1072,8 @@ pub fn bar_places((width, height): (f32, f32), small: bool, intro: bool) -> BarP
     let tracks = from_right(42.0, if small { NEVER } else { 0.0 });
     let volume = from_right(80.0, if small { NEVER } else { 700.0 + taken });
     let speaker = from_right(34.0, if small { NEVER } else { 460.0 });
-    let words = from_right(150.0, if small { NEVER } else { 580.0 + taken });
+    // the resolution only gets room where the timeline stays long enough
+    let words = from_right(if width < 740.0 + taken { 150.0 } else if width < 860.0 + taken { 195.0 } else { 250.0 }, if small { NEVER } else { 580.0 + taken });
     let line = Rect::new(left + 12.0, 0.0, (right - left - 28.0).max(0.0), height);
     BarPlaces { play, back, forward, intro, line, words, speaker, volume, tracks, options, mini, full, close }
 }
@@ -1153,7 +1154,17 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
         name.to_string()
     } else {
         let speed = if player.speed == 1.0 { String::new() } else { format!(" \u{b7} {}\u{d7}", player.speed) };
-        format!("{} / {}{speed}", clock(player.duration * share as f64), clock(player.duration))
+        let mut told = format!("{} / {}{speed}", clock(player.duration * share as f64), clock(player.duration));
+        // as much about the picture as fits
+        for whole in [true, false] {
+            let Some(resolution) = player.upscaling().resolution(whole) else { break };
+            let longer = format!("{told} \u{b7} {resolution}");
+            if canvas.measure(&longer, font(13), 1000.0).0 <= places.words.w - 4.0 {
+                told = longer;
+                break;
+            }
+        }
+        told
     };
     canvas.text(&words, Rect::new(places.words.x + 2.0, middle - 9.0, places.words.w - 4.0, 20.0), font(13), SOFT);
 

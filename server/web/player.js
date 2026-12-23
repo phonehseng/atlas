@@ -49,12 +49,21 @@ async function openPlayer(id) {
   await playing.start((item.UserData?.PlaybackPositionTicks || 0) / 1e7);
 }
 
+/** what people call a size. a wide film has no black bars in its file, so 1920 x 800 is 1080p as well */
+const resolution = (width, height) => {
+  const names = { 4320: "8K", 2160: "4K" };
+  const lines = Math.max(height, (width * 9) / 16);
+  const near = [4320, 2160, 1440, 1080, 720, 576, 480, 360].find((full) => Math.abs(lines / full - 1) < 0.08);
+  return names[near] || `${near || Math.round(lines)}p`;
+};
+
 class Player {
   constructor(item, segments, after) {
     Object.assign(this, { item, segments, after, sound: null, words: null, hls: null, source: null, closed: false });
     this.video = el("video", { playsInline: true, crossOrigin: "anonymous" });
     this.line = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Place in the film", oninput: () => this.seek(Number(this.line.value)) });
     this.time = el("span");
+    this.size = el("span", { title: "Resolution of what is playing now" });
     this.stop = el("button", { onclick: () => this.toggle(), "aria-label": "Play or pause" }, "Pause");
     this.say = el("div", { class: "say", hidden: true });
     this.jump = el("button", { class: "main next", hidden: true });
@@ -68,12 +77,14 @@ class Player {
     this.box = el("div", { id: "watch" }, this.video, this.say,
       el("div", { class: "over", onclick: (event) => event.target === event.currentTarget && this.toggle() },
         el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"), el("b", {}, name)),
-        el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time,
+        el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time, this.size,
           el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, el("button", { onclick: () => this.full() }, "Full screen"))), this.jump);
     document.body.append(this.box);
 
     const on = (what, does) => this.video.addEventListener(what, does);
     on("timeupdate", () => this.tick());
+    // also comes when jellyfin sends another quality
+    on("resize", () => { this.size.textContent = this.video.videoWidth ? "· " + resolution(this.video.videoWidth, this.video.videoHeight) : ""; });
     on("play", () => { this.stop.textContent = "Pause"; this.report("Progress"); });
     on("pause", () => { this.stop.textContent = "Play"; this.wake(); this.report("Progress"); });
     on("waiting", () => this.tell("Loading…"));

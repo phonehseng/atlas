@@ -82,6 +82,33 @@ pub struct State {
     pub needed: bool,
     pub nvidia: bool,
     pub anime4k: bool,
+    /// width and height of the video, and how much larger it is shown; zero while unknown
+    video: (f64, f64),
+    scale: f64,
+}
+
+impl State {
+    /// the video's resolution. `whole`: also what it is sharpened to if it is, like "1080p → 4K"
+    pub fn resolution(&self, whole: bool) -> Option<String> {
+        let (width, height) = self.video;
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let own = resolution(width, height);
+        let shown = resolution(width * self.scale, height * self.scale);
+        let sharpened = self.method.is_some_and(|method| method != Method::Plain) && self.scale > WORTH_IT && shown != own;
+        Some(if whole && sharpened { format!("{own} \u{2192} {shown}") } else { own })
+    }
+}
+
+/// what people call a size. a wide film has no black bars in its file, so 1920 x 800 is 1080p as well, and cinemas
+/// use a slightly wider 4k
+fn resolution(width: f64, height: f64) -> String {
+    const NAMES: [(f64, &str); 8] =
+        [(4320.0, "8K"), (2160.0, "4K"), (1440.0, "1440p"), (1080.0, "1080p"), (720.0, "720p"), (576.0, "576p"), (480.0, "480p"), (360.0, "360p")];
+    let lines = height.max(width * 9.0 / 16.0);
+    let near = NAMES.iter().find(|(full, _)| (lines / full - 1.0).abs() < 0.08);
+    near.map_or_else(|| format!("{lines:.0}p"), |(_, name)| name.to_string())
 }
 
 /// what mpv says about the video and the place it is shown in
@@ -162,6 +189,8 @@ impl Upscaler {
             needed: self.scale().is_some_and(|scale| scale > WORTH_IT),
             nvidia: self.rtx,
             anime4k: !self.files.is_empty(),
+            video: self.facts.video,
+            scale: self.scale().unwrap_or(0.0),
         }
     }
 
@@ -319,6 +348,27 @@ fn files() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolutions_are_called_what_people_call_them() {
+        for (width, height, name) in [
+            (3840.0, 1600.0, "4K"), (4096.0, 2160.0, "4K"), (1920.0, 1080.0, "1080p"), (1920.0, 800.0, "1080p"), (1440.0, 1080.0, "1080p"),
+            (1280.0, 534.0, "720p"), (720.0, 576.0, "576p"), (720.0, 480.0, "480p"), (1600.0, 900.0, "900p"),
+        ] {
+            assert_eq!(resolution(width, height), name, "{width} x {height}");
+        }
+    }
+
+    #[test]
+    fn sharpening_is_only_named_when_it_happens() {
+        let state = |method, scale| State { method, video: (1920.0, 800.0), scale, ..State::default() };
+        assert_eq!(State::default().resolution(true), None);
+        assert_eq!(state(None, 2.0).resolution(true).unwrap(), "1080p");
+        assert_eq!(state(Some(Method::Plain), 2.0).resolution(true).unwrap(), "1080p");
+        assert_eq!(state(Some(Method::Nvidia), 2.0).resolution(true).unwrap(), "1080p \u{2192} 4K");
+        assert_eq!(state(Some(Method::Nvidia), 2.0).resolution(false).unwrap(), "1080p");
+        assert_eq!(state(Some(Method::Nvidia), 1.0).resolution(true).unwrap(), "1080p");
+    }
 
     #[test]
     fn a_choice_is_kept_whatever_the_video_is() {
