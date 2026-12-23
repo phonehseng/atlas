@@ -382,7 +382,7 @@ fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     y += 56.0;
     let wide = usable.min(640.0);
     for (n, (name, about, view)) in [
-        ("Your NAS", "Play what is on it, and let it do the downloading.", View::Nas),
+        ("Your NAS", "Connect to it, and choose where downloads go.", View::Nas),
         ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
         ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
         ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
@@ -416,12 +416,35 @@ fn nas(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let state = app.nas_state.clone();
     if let Some((name, person)) = &state.known {
         let words = if state.reachable {
-            format!("Connected to {name} as {person}. Everything on it plays here, and what you get is downloaded there.")
+            format!("Connected to {name} as {person}. Everything on it plays here.")
         } else {
             format!("Connected to {name} as {person}, but it can't be reached now. What you keep on this PC still plays, and the rest comes back with the NAS.")
         };
         say(canvas, &mut y, &words, font(15).wrap(), 0xdcdce2);
         say(canvas, &mut y, "Going somewhere with slow internet? Open a movie or a season and press Keep on this PC.", font(15).wrap(), SOFT);
+        y += 6.0;
+        canvas.text("New downloads go to", Rect::new(left, y, wide, 28.0), font(20).bold(), TEXT);
+        y += 40.0;
+        let here = app.settings.flag("get_here", false);
+        for (n, (name, about, to_here)) in [
+            ("Your NAS", "It downloads by itself, even while this PC is off.", false),
+            ("This PC", "Plays without the NAS, for example on a laptop you take along.", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = Rect::new(left, y, wide, 64.0);
+            let glow = app.glow(GLOW_SETTING + 300 + n as u64, row.holds(app.mouse.0, app.mouse.1));
+            canvas.round(row, ROUND, if here == to_here { RAISED } else { mix(PANEL, RAISED, glow) });
+            canvas.text(name, Rect::new(left + 20.0, y + 11.0, wide - 80.0, 22.0), font(15).bold(), TEXT);
+            canvas.text(about, Rect::new(left + 20.0, y + 33.0, wide - 80.0, 20.0), font(13), SOFT);
+            if here == to_here {
+                canvas.text(DONE, Rect::new(row.right() - 40.0, y + 23.0, 20.0, 20.0), icon(16), ACCENT);
+            }
+            app.zones.push((row, Do::GetHere(to_here)));
+            y += 74.0;
+        }
+        y += 8.0;
         quiet_button(app, canvas, left - 16.0, y, "Disconnect", Do::NasLeave);
         return 0.0;
     }

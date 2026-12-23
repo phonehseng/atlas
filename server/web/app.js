@@ -5,10 +5,13 @@ const main = document.querySelector("main");
 const top_ = document.querySelector("header");
 const search = document.querySelector("#search");
 
-/** what this browser remembers */
+/** what this browser remembers. a sign-in is only for now, until the browser closes, unless the person wants it kept */
 const kept = {
-  get: (key) => localStorage.getItem("atlas." + key) || "",
-  set: (key, value) => (value ? localStorage.setItem("atlas." + key, value) : localStorage.removeItem("atlas." + key)),
+  get: (key) => sessionStorage.getItem("atlas." + key) || localStorage.getItem("atlas." + key) || "",
+  set: (key, value, forNow = false) => {
+    for (const store of [sessionStorage, localStorage]) store.removeItem("atlas." + key);
+    if (value) (forNow ? sessionStorage : localStorage).setItem("atlas." + key, value);
+  },
 };
 if (!kept.get("device")) kept.set("device", Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, "0")).join(""));
 
@@ -297,6 +300,17 @@ async function tidy() {
 }
 
 async function settings(number) {
+  const code = el("input", { inputmode: "numeric", maxlength: "7", placeholder: "Code", "aria-label": "Code", autocomplete: "off" });
+  const pc = el("section", { style: "max-width:640px" }, el("h1", {}, "Connect a PC"),
+    el("p", {}, "In Atlas on the PC, open Settings, then Your NAS, and press Find my NAS. It shows a code. Type it here."),
+    el("form", { class: "buttons", onsubmit: (event) => {
+      event.preventDefault();
+      const digits = code.value.replace(/\D/g, "");
+      if (digits.length === 6) location.hash = "#/connect/" + digits; else code.focus();
+    } }, code, el("button", { class: "main" }, "Next")));
+  const { decides } = await atlas("getting");
+  // deleting is for those who may decide about the library
+  if (!decides) return show(number, pc);
   let { since } = await atlas("tidy");
   const button = el("button", { onclick: async () => {
     button.disabled = true;
@@ -307,7 +321,7 @@ async function settings(number) {
   const words = el("p", { class: "soft" });
   const paint = () => { button.textContent = since ? "Turn off" : "Turn on"; button.className = since ? "" : "main"; };
   paint();
-  show(number, el("div", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
+  show(number, pc, el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
     el("div", { class: "buttons" }, button), words));
@@ -536,21 +550,23 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
 function door() {
   const name = el("input", { placeholder: "Name", autocomplete: "username", required: true, "aria-label": "Name" });
   const password = el("input", { type: "password", placeholder: "Password", autocomplete: "current-password", "aria-label": "Password" });
+  const stay = el("input", { type: "checkbox" });
   const words = el("p", { class: "alert", role: "alert" });
   const enter = async (event) => {
     event.preventDefault();
     words.textContent = "";
     try {
       const answer = await jelly("/Users/AuthenticateByName", { Username: name.value, Pw: password.value });
-      kept.set("token", answer.AccessToken);
-      kept.set("user", answer.User.Id);
+      kept.set("token", answer.AccessToken, !stay.checked);
+      kept.set("user", answer.User.Id, !stay.checked);
       go();
     } catch (why) {
       words.textContent = why.status === 401 ? "That name or password isn't right." : "Jellyfin isn't answering. Try again in a moment.";
     }
   };
   top_.hidden = true;
-  main.replaceChildren(el("form", { class: "door", onsubmit: enter }, el("h1", {}, "Atlas"), el("p", { class: "soft" }, "Sign in with your Jellyfin account."), name, password, el("button", { class: "main" }, "Sign in"), words));
+  main.replaceChildren(el("form", { class: "door", onsubmit: enter }, el("h1", {}, "Atlas"), el("p", { class: "soft" }, "Sign in with your Jellyfin account."), name, password,
+    el("label", { class: "stay" }, stay, "Stay signed in on this device"), el("button", { class: "main" }, "Sign in"), words));
   name.focus();
 }
 
@@ -617,7 +633,6 @@ async function go() {
   atlas("getting").then((state) => {
     const { decides } = state;
     tellComing(state);
-    document.querySelector("#more").hidden = !decides;
     if (decides) return tidy();
   }).catch(() => {});
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);

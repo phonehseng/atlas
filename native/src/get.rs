@@ -835,6 +835,8 @@ fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
     let profiles = read(server, "/api/v3/qualityprofile")?;
     let folders = read(server, "/api/v3/rootfolder")?;
     let (profile, folder) = usual(&others, &profiles, &folders, wanted.item.anime).ok_or("it has no folder or quality yet")?;
+    // whoever has a nas and still gets something here wants it on this pc, not in a folder the nas shares
+    let folder = if crate::nas::known() && is_shared(&folder) { own_folder(server, &folders, wanted.item.anime, film)? } else { folder };
     title["qualityProfileId"] = if wanted.size > 0 { sized(server, &profiles, profile, wanted.size)? } else { profile }.into();
     title["rootFolderPath"] = folder.into();
     title["monitored"] = true.into();
@@ -1077,6 +1079,35 @@ pub fn usual(others: &Value, profiles: &Value, folders: &Value, anime: bool) -> 
     Some((profile, folder.to_string()))
 }
 
+fn is_shared(folder: &str) -> bool {
+    folder.starts_with("\\\\")
+}
+
+/// a folder of the program that is on a disk of this pc. true: it is there already, false: it goes beside the others
+fn on_disk(folders: &Value, anime: bool, film: bool) -> Option<(String, bool)> {
+    let paths: Vec<&str> = folders.as_array()?.iter().filter_map(|one| one["path"].as_str()).filter(|path| !is_shared(path)).collect();
+    if let Some(path) = paths.iter().find(|path| path.to_lowercase().contains("anime") == anime) {
+        return Some((path.to_string(), true));
+    }
+    let (above, _) = paths.first()?.trim_end_matches('\\').rsplit_once('\\')?;
+    let name = match (anime, film) {
+        (false, true) => "Movies",
+        (false, false) => "TV Shows",
+        (true, true) => "Anime Movies",
+        (true, false) => "Anime",
+    };
+    Some((format!("{above}\\{name}"), false))
+}
+
+fn own_folder(server: &Server, folders: &Value, anime: bool, film: bool) -> Result<String, String> {
+    let (folder, known) = on_disk(folders, anime, film).ok_or("there is no folder on this pc for it")?;
+    if !known {
+        std::fs::create_dir_all(&folder).map_err(|why| why.to_string())?;
+        send(server, "/api/v3/rootfolder", &json!({"path": folder}))?;
+    }
+    Ok(folder)
+}
+
 /// where a title is on its way into the library
 fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
     let film = wanted.item.kind == Kind::Movie;
@@ -1199,6 +1230,14 @@ fn from_file(kept: &Value) -> Option<Wanted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_comes_to_this_pc_never_lands_in_a_shared_folder() {
+        let folders = json!([{"path": "D:\\Media\\Anime Movies"}, {"path": "\\\\nas\\Media\\Movies"}]);
+        assert_eq!(on_disk(&folders, false, true), Some(("D:\\Media\\Movies".into(), false)));
+        assert_eq!(on_disk(&folders, true, true), Some(("D:\\Media\\Anime Movies".into(), true)));
+        assert_eq!(on_disk(&json!([{"path": "\\\\nas\\Media\\Movies"}]), false, true), None);
+    }
 
     #[test]
     fn a_picked_episode_is_only_that_one() {

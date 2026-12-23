@@ -143,6 +143,8 @@ pub enum Do {
     NasConnect(Option<String>),
     NasStop,
     NasLeave,
+    /// with a nas: whether new downloads come to this pc instead
+    GetHere(bool),
     /// its page in the browser
     NasPage(String),
     DeleteWatched(bool),
@@ -606,6 +608,7 @@ impl App {
             Do::NasConnect(place) => self.ask_nas(nas::Ask::Connect(place.unwrap_or_else(|| self.nas_address.clone()))),
             Do::NasStop => self.ask_nas(nas::Ask::Stop),
             Do::NasLeave => self.ask_nas(nas::Ask::Leave),
+            Do::GetHere(here) => self.settings.set("get_here", here.into()),
             Do::NasPage(page) => open_page(&page),
             Do::SetUp => set_up(),
             Do::Provider(which) => {
@@ -649,9 +652,15 @@ impl App {
         let _ = self.nas.send(ask);
     }
 
-    /// with a nas everything is got there, and this pc only finishes what it had begun
+    /// with a nas, new things are got there unless the person wants them here. what is on its way already stays where it is
     fn order(&self, order: Order) {
-        let here = matches!(&order, Order::Cancel(id) if self.getting.iter().any(|one| one.item.id == *id));
+        let id = match &order {
+            Order::Get(item, ..) | Order::Pick(item, ..) => &item.id,
+            Order::Cancel(id) => id,
+            _ => "",
+        };
+        let on_its_way = |list: &[Wanted]| list.iter().any(|one| one.item.id == id);
+        let here = on_its_way(&self.getting) || !on_its_way(&self.nas_getting) && self.settings.flag("get_here", false);
         if nas::known() && !here {
             self.ask_nas(nas::Ask::Order(order));
         } else {

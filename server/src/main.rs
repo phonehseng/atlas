@@ -11,6 +11,7 @@ mod follow;
 mod helpers;
 mod http;
 mod log;
+mod nas;
 mod people;
 mod sweep;
 mod vpn;

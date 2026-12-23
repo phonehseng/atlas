@@ -165,7 +165,7 @@ impl Desk {
                     return if done.is_ok() || !self.tidy.exists() { (200, Value::Bool(true)) } else { (500, Value::Null) };
                 }
                 if path == "/api/delete" {
-                    return delete(&wish, person);
+                    return delete(&wish);
                 }
                 if path == "/api/follow" {
                     let (tvdb, imdb, on) = (wish["tvdb"].as_i64().unwrap_or(0), wish["imdb"].as_str().unwrap_or_default(), wish["on"] == true);
@@ -182,7 +182,8 @@ impl Desk {
                     let size = asked["size"].as_i64().filter(|size| [720, 1080, 2160].contains(size)).unwrap_or(0);
                     let all = asked["all"] == true;
                     let parts: Vec<_> = get::parts(&asked["parts"]).into_iter().filter(|(season, episode)| *season > 0 && *episode >= 0).take(MOST_PARTS).collect();
-                    crate::log::write(&format!("{} {}: {} ({})", person.name, if person.decides { "gets" } else { "asks for" }, item.name, item.year));
+                    // who wants what is nobody else's business, so the log doesn't say
+                    crate::log::write(if person.decides { "something new is wanted" } else { "somebody asks for something" });
                     if !person.decides {
                         let mut ask = show(&item);
                         ask["all"] = all.into();
@@ -230,7 +231,7 @@ impl Desk {
 }
 
 /// true: radarr or sonarr has it, and deleted it unless this was only a question. false: they don't know it
-fn delete(wish: &Value, person: &Person) -> (u16, Value) {
+fn delete(wish: &Value) -> (u16, Value) {
     let film = wish["type"] == "Movie";
     let part = wish["season"].as_i64().zip(wish["episode"].as_i64());
     if !film && part.is_none() && wish["type"] != "Series" {
@@ -242,7 +243,7 @@ fn delete(wish: &Value, person: &Person) -> (u16, Value) {
     let answer = if wish["ask"] == true {
         gone::known(server, &gone).map(|title| title.is_some())
     } else {
-        crate::log::write(&format!("{} deletes {}", person.name, wish["name"].as_str().unwrap_or("something").chars().take(120).collect::<String>().replace(char::is_control, " ")));
+        crate::log::write("somebody deletes something");
         gone::remove(server, helpers.server("qbittorrent"), &gone, true)
     };
     match answer {
