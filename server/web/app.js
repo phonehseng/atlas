@@ -549,19 +549,26 @@ function takeBack(id, decides, then) {
   return button;
 }
 
-/** "about 20 to 60 GB" for so many of it, or nothing when that can't be told */
-function heavy(item, size, many) {
+/** "about 20 to 60 GB" for so many seconds of it, or nothing when that can't be told */
+function heavy(item, size, seconds) {
   if (!size) {
     // the resolution is left open, so both likely ones are told
-    const usual = heavy(item, 1080, many), sharp = heavy(item, 2160, many);
+    const usual = heavy(item, 1080, seconds), sharp = heavy(item, 2160, seconds);
     return usual === sharp ? usual : `${usual} in 1080p or ${sharp.replace("about ", "")} in 4K`;
   }
   const [least, most] = (item.weights?.[size] || [0, 0]).map((one) => {
-    const all = one * many, step = all >= 100 ? 10 : all >= 20 ? 5 : 1;
+    const all = one * seconds / 3600, step = all >= 100 ? 10 : all >= 20 ? 5 : 1;
     return Math.max(1, Math.round(all / step) * step);
   });
-  if (!item.weights?.[size]?.[1]) return "";
+  if (!seconds || !item.weights?.[size]) return "";
   return least === most ? `about ${most} GB` : `about ${least} to ${most} GB`;
+}
+
+/** "2 h 47 min", or "13 hours" for more than anybody watches at once */
+function lasts(seconds) {
+  const minutes = Math.round(seconds / 60), hours = Math.floor(minutes / 60);
+  if (hours >= 10) return `${Math.round(seconds / 3600)} hours`;
+  return [hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(" ") || "0 min";
 }
 
 async function wanted(number, kind, id) {
@@ -571,12 +578,12 @@ async function wanted(number, kind, id) {
   let size = Number(kept.get("size")) || 0;
   const sizes = el("div", { class: "buttons" });
   const room = el("span", { class: "soft room" });
-  // a show says how many episodes of the season and of all of it are to be had
+  // a show says how many seconds of the season and of all of it are to be had
   let counts = null;
   const weigh = (some) => {
     counts = some || counts;
-    room.textContent = item.kind === "movie" ? (heavy(item, size, 1) && `Takes ${heavy(item, size, 1)}, depending on the copy.`)
-      : counts?.some ? `Season ${counts.season} takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `. All of it takes ${heavy(item, size, counts.all)}` : ""}.` : "";
+    room.textContent = item.kind === "movie" ? (heavy(item, size, item.seconds) && `${lasts(item.seconds)} long, which takes ${heavy(item, size, item.seconds)}, depending on the copy.`)
+      : counts?.some ? `Season ${counts.season} is ${lasts(counts.some)} long and takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `. All of it takes ${heavy(item, size, counts.all)}` : ""}.` : "";
   };
   const paint = () => { weigh(); sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
     el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)), room); };
@@ -644,7 +651,7 @@ function pickParts(number, item, { decides, rows, asks, sizes, weigh, words, epi
   const paint = () => {
     const season = Number(choice.value);
     const inside = episodes.filter((one) => one.season === season);
-    const missing = (list) => list.filter((one) => shown(one) && !here.has(`${one.season}x${one.episode}`)).length;
+    const missing = (list) => list.filter((one) => shown(one) && !here.has(`${one.season}x${one.episode}`)).reduce((all, one) => all + (one.long || item.seconds), 0);
     weigh({ season, some: missing(inside), all: missing(episodes) });
     const all = inside.length > 0 && inside.filter(shown).every((one) => here.has(`${season}x${one.episode}`)) && inside.some(shown);
     const whole = el("button", { class: "main", disabled: all || wanted(season) }, all ? `Season ${season} is here` : wanted(season) ? "On its way" : `${get} season ${season}`);

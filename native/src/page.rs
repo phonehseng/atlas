@@ -1104,25 +1104,26 @@ fn sizes(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), t
 fn room(app: &App, title: usize, size: i64) -> String {
     let item = &app.library.items[title];
     if item.kind == Kind::Movie {
-        let words = weight::words(item, size, 1);
-        return if words.is_empty() { words } else { format!("Takes {words}, depending on the copy.") };
+        let words = weight::words(item, size, item.runtime);
+        return if words.is_empty() { words } else { format!("{} long, which takes {words}, depending on the copy.", weight::lasts(item.runtime)) };
     }
     let Some(guide) = app.guide(title) else { return String::new() };
     let season = app.season.max(1);
     let (all, some) = (missing(app, title, guide, None), missing(app, title, guide, Some(season)));
-    if some == 0 || all == 0 {
+    if some <= 0.0 {
         return String::new();
     }
-    let one = format!("Season {season} takes {}", weight::words(&guide.show, size, some));
+    let one = format!("Season {season} is {} long and takes {}", weight::lasts(some), weight::words(&guide.show, size, some));
     if all == some { one + "." } else { format!("{one}. All of it takes {}.", weight::words(&guide.show, size, all)) }
 }
 
-/// how many episodes are out and not here, of one season or of all
-fn missing(app: &App, title: usize, guide: &Guide, season: Option<i64>) -> usize {
+/// how many seconds the episodes last that are out and not here, of one season or of all
+fn missing(app: &App, title: usize, guide: &Guide, season: Option<i64>) -> f64 {
     let here: Vec<(i64, i64)> = app.library.episodes(title).iter().map(|one| (app.library.items[*one].season, app.library.items[*one].episode)).collect();
     let out = guide.episodes.iter().filter(|one| came_out(one));
-    let places = out.filter_map(|one| Some((one["season"].as_i64()?, one["episode"].as_i64()?)));
-    places.filter(|place| season.is_none_or(|season| place.0 == season) && !here.contains(place)).count()
+    let usual = weight::length(&guide.show);
+    let parts = out.filter_map(|one| Some(((one["season"].as_i64()?, one["episode"].as_i64()?), one["long"].as_f64().filter(|long| *long > 0.0).unwrap_or(usual))));
+    parts.filter(|(place, _)| season.is_none_or(|season| place.0 == season) && !here.contains(place)).map(|(_, long)| long).sum()
 }
 
 fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f32 {

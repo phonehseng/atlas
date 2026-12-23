@@ -21,24 +21,34 @@ fn hourly(item: &Item, size: i64) -> (f64, f64) {
     }
 }
 
-/// how long one of it is, in hours. 0: a film nobody knows the length of
-fn hours(item: &Item) -> f64 {
-    let seconds = match item.kind {
+/// how many seconds one of it lasts: a film, or an ordinary episode. 0: a film nobody knows the length of
+pub fn length(item: &Item) -> f64 {
+    match item.kind {
         Kind::Movie => item.runtime,
         _ if item.each > 0.0 => item.each,
         _ if item.anime => ANIME_EPISODE,
         _ => EPISODE,
-    };
-    seconds / 3600.0
+    }
 }
 
-/// "about 20 to 60 GB" for so many of it. empty when it can't be told. 0 leaves the resolution open, so both likely ones are told
-pub fn words(item: &Item, size: i64, many: usize) -> String {
+/// "2 h 47 min", or "13 hours" for more than anybody watches at once
+pub fn lasts(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round() as i64;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, _) if hours >= 10 => format!("{:.0} hours", seconds / 3600.0),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// "about 20 to 60 GB" for so many seconds of it. empty when it can't be told. 0 leaves the resolution open, so both likely ones are told
+pub fn words(item: &Item, size: i64, seconds: f64) -> String {
     if size == 0 {
-        let (usual, sharp) = (words(item, 1080, many), words(item, 2160, many));
+        let (usual, sharp) = (words(item, 1080, seconds), words(item, 2160, seconds));
         return if usual == sharp { usual } else { format!("{usual} in 1080p or {} in 4K", sharp.trim_start_matches("about ")) };
     }
-    let long = hours(item) * many as f64;
+    let long = seconds / 3600.0;
     if long <= 0.0 {
         return String::new();
     }
@@ -53,13 +63,12 @@ fn round(size: f64) -> f64 {
     ((size / step).round() * step).max(1.0)
 }
 
-/// for one of it at every choice, in gigabytes, for a page that counts the episodes itself
+/// for an hour of it at every choice, in gigabytes, for a page that adds up the episodes itself
 #[cfg_attr(windows, allow(dead_code))]
 pub fn table(item: &Item) -> Value {
-    let long = hours(item);
     [720, 1080, 2160].iter().map(|size| {
         let (least, most) = hourly(item, *size);
-        (size.to_string(), json!([least * long, most * long]))
+        (size.to_string(), json!([least, most]))
     }).collect::<serde_json::Map<_, _>>().into()
 }
 
@@ -75,15 +84,22 @@ mod tests {
     #[test]
     fn a_range_that_doesnt_look_exact() {
         let film = Item { kind: Kind::Movie, runtime: 7200.0, ..Item::default() };
-        assert_eq!(words(&film, 2160, 1), "about 20 to 60 GB");
-        assert_eq!(words(&film, 1080, 1), "about 4 to 12 GB");
-        assert_eq!(words(&film, 0, 1), "about 4 to 12 GB in 1080p or 20 to 60 GB in 4K");
-        assert_eq!(words(&Item { runtime: 0.0, ..film }, 1080, 1), "");
+        assert_eq!(words(&film, 2160, length(&film)), "about 20 to 60 GB");
+        assert_eq!(words(&film, 1080, 7200.0), "about 4 to 12 GB");
+        assert_eq!(words(&film, 0, 7200.0), "about 4 to 12 GB in 1080p or 20 to 60 GB in 4K");
+        // twice as long is twice as large
+        assert_eq!(words(&film, 1080, 14400.0), "about 8 to 25 GB");
+        assert_eq!(words(&film, 1080, length(&Item { runtime: 0.0, ..film.clone() })), "");
         let show = Item { kind: Kind::Series, each: 1500.0, anime: true, ..Item::default() };
-        assert_eq!(words(&show, 2160, 12), "about 5 to 20 GB");
-        assert_eq!(words(&show, 0, 12), "about 5 to 20 GB");
-        assert_eq!(words(&show, 720, 1), "about 1 GB");
-        assert_eq!(words(&show, 1080, 0), "");
+        assert_eq!(words(&show, 2160, 12.0 * length(&show)), "about 5 to 20 GB");
+        assert_eq!(words(&show, 0, 18000.0), "about 5 to 20 GB");
+        assert_eq!(words(&show, 720, 1500.0), "about 1 GB");
+        assert_eq!(words(&show, 1080, 0.0), "");
+    }
+
+    #[test]
+    fn lengths_in_words() {
+        assert_eq!([2820.0, 7200.0, 10020.0, 46800.0].map(lasts), ["47 min", "2 h", "2 h 47 min", "13 hours"]);
     }
 
     #[test]

@@ -106,6 +106,6 @@ The app is in [native](native), the guided setup in [internal](internal). The ol
 ## Credits
 
 [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) play the videos. Descriptions come from
-[TVmaze](https://www.tvmaze.com) (CC BY-SA) and [Cinemeta](https://www.stremio.com).
+[TVmaze](https://www.tvmaze.com) (CC BY-SA) and [Cinemeta](https://www.stremio.com), episode lengths from the list [Sonarr](https://sonarr.tv) goes by.
 [Anime4K](https://github.com/bloc97/Anime4K) (MIT) sharpens drawn pictures. Atlas is licensed under the
 [GPL-3.0](LICENSE).

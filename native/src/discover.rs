@@ -5,6 +5,7 @@ use crate::http;
 use crate::library::{Item, Kind, now};
 use crate::scores;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -119,6 +120,7 @@ pub fn trailers(id: &str, kind: Kind) -> Result<Vec<String>, String> {
 /// every episode of a show, with what it is about. None: it can't be looked up now
 pub fn episodes(id: &str) -> Option<Vec<Value>> {
     let answer = ask_site(&format!("/meta/series/{}.json", http::escape(id))).ok()?;
+    let lengths = lengths(&answer["meta"]["tvdb_id"]);
     let mut list: Vec<Value> = answer["meta"]["videos"]
         .as_array()?
         .iter()
@@ -126,12 +128,26 @@ pub fn episodes(id: &str) -> Option<Vec<Value>> {
             let (season, number) = (one["season"].as_i64()?, one["episode"].as_i64().or(one["number"].as_i64())?);
             let text = |a: &str, b: &str| one[a].as_str().or(one[b].as_str()).unwrap_or_default().to_string();
             (season > 0 && number > 0).then(|| {
-                json!({"season": season, "episode": number, "name": text("name", "title"), "overview": text("overview", "description"), "at": text("released", "firstAired"), "art": text("thumbnail", "")})
+                json!({"season": season, "episode": number, "name": text("name", "title"), "overview": text("overview", "description"), "at": text("released", "firstAired"), "art": text("thumbnail", ""),
+                       "long": lengths.get(&(season, number)).copied().unwrap_or(0.0)})
             })
         })
         .collect();
     list.sort_by_key(|one| (one["season"].as_i64(), one["episode"].as_i64()));
     Some(list)
+}
+
+/// how many seconds each episode of a show lasts, by season and number. the catalogue only has one length for all of them,
+/// but a finale can be twice as long. it is the list sonarr goes by. empty when it can't be told
+fn lengths(tvdb: &Value) -> HashMap<(i64, i64), f64> {
+    let Some(number) = tvdb.as_i64().or_else(|| tvdb.as_str()?.parse().ok()) else { return HashMap::new() };
+    let answer = http::fetch(&format!("https://skyhook.sonarr.tv/v1/tvdb/shows/en/{number}")).unwrap_or_default();
+    lengths_in(&serde_json::from_slice(&answer).unwrap_or_default())
+}
+
+fn lengths_in(show: &Value) -> HashMap<(i64, i64), f64> {
+    let episodes = show["episodes"].as_array().into_iter().flatten();
+    episodes.filter_map(|one| Some(((one["seasonNumber"].as_i64()?, one["episodeNumber"].as_i64()?), one["runtime"].as_f64()? * 60.0))).collect()
 }
 
 fn ask_site(path: &str) -> Result<Value, String> {
@@ -274,6 +290,21 @@ fn item(title: &Value) -> Option<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_finale_is_known() {
+        let show = json!({"episodes": [{"seasonNumber": 4, "episodeNumber": 8, "runtime": 87}, {"seasonNumber": 4, "episodeNumber": 9, "runtime": 142}, {"seasonNumber": 5, "episodeNumber": 1}]});
+        assert_eq!(lengths_in(&show), HashMap::from([((4, 8), 5220.0), ((4, 9), 8520.0)]));
+        assert!(lengths_in(&Value::Null).is_empty());
+    }
+
+    #[test]
+    #[ignore = "asks the internet"]
+    fn finds_the_length_of_every_episode() {
+        let episodes = episodes("tt4574334").unwrap();
+        let of = |season: i64, number: i64| episodes.iter().find(|one| one["season"] == season && one["episode"] == number).unwrap()["long"].as_f64().unwrap();
+        assert!(of(4, 9) > 1.5 * of(4, 3), "{} and {}", of(4, 9), of(4, 3));
+    }
 
     #[test]
     fn every_genre_has_its_turn_before_going_deeper() {

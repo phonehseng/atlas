@@ -294,7 +294,7 @@ fn kind(word: &str) -> Kind {
 fn show(item: &Item) -> Value {
     json!({"id": item.id, "kind": if item.kind == Kind::Movie { "movie" } else { "series" }, "name": item.name, "year": item.year,
            "overview": item.overview, "genres": item.genres, "rating": item.rating, "minutes": (item.runtime / 60.0).round(),
-           "seasons": item.seasons, "art": item.art, "weights": weight::table(item)})
+           "seasons": item.seasons, "art": item.art, "seconds": weight::length(item), "weights": weight::table(item)})
 }
 
 fn row(one: &Wanted) -> Value {
