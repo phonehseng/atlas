@@ -49,6 +49,9 @@ main { padding: 0 var(--edge) 60px; }
 .title > img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; background: var(--panel); order: 2; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; align-items: center; }
 .episode { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 16px; padding: 10px; border-radius: 12px; align-items: center; }
+.episode .soft { font-size: 13px; padding: 0 20px; }
+button:disabled { opacity: .55; cursor: default; }
+.choice { font: inherit; font-weight: 600; color: var(--text); background: var(--raised); border: 0; border-radius: 21px; padding: 10px 16px; }
 .episode:hover { background: var(--panel); }
 .episode p { margin: 4px 0 0; font-size: 13px; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
@@ -79,6 +82,6 @@ main { padding: 0 var(--edge) 60px; }
   .title > img { order: 0; }
   .row { grid-auto-columns: 62vw; }
   .episode { grid-template-columns: 120px minmax(0, 1fr); }
-  .episode .button { grid-column: 2; justify-self: start; }
+  .episode > :last-child { grid-column: 2; justify-self: start; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

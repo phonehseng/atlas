@@ -3,7 +3,7 @@ use crate::app::Post;
 use crate::asks::Asks;
 use crate::discover;
 use crate::follow;
-use crate::get::{Order, Stage, Wanted};
+use crate::get::{self, Order, Stage, Wanted};
 use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::library::{Item, Kind};
@@ -19,6 +19,8 @@ use tiny_http::{Header, Method, Request, Response};
 const HANDS: usize = 8;
 /// a request is a few words, never more
 const LONGEST: u64 = 16 * 1024;
+/// seasons and episodes in one wish
+const MOST_PARTS: usize = 200;
 
 /// path, kind, content. part of the program, so there is nothing to install beside it
 const FILES: [(&str, &str, &str); 6] = [
@@ -128,6 +130,10 @@ impl Desk {
                 let asks = self.asks.seen_by(if person.decides { None } else { Some(&person.id) });
                 (200, json!({"decides": person.decides, "getting": self.post.getting().iter().map(row).collect::<Vec<_>>(), "asks": asks}))
             }
+            (Method::Get, "/api/episodes") => match discover::episodes(&word("id")) {
+                Some(list) => (200, list.into()),
+                None => (502, Value::Null),
+            },
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, word("tvdb").parse().unwrap_or(0))),
             (Method::Post, "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
@@ -157,15 +163,17 @@ impl Desk {
                     let Some(item) = discover::about(id, kind(asked["kind"].as_str().unwrap_or_default())) else { return (404, Value::Null) };
                     let size = asked["size"].as_i64().filter(|size| [720, 1080, 2160].contains(size)).unwrap_or(0);
                     let all = asked["all"] == true;
+                    let parts: Vec<_> = get::parts(&asked["parts"]).into_iter().filter(|(season, episode)| *season > 0 && *episode >= 0).take(MOST_PARTS).collect();
                     crate::log::write(&format!("{} {}: {} ({})", person.name, if person.decides { "gets" } else { "asks for" }, item.name, item.year));
                     if !person.decides {
                         let mut ask = show(&item);
                         ask["all"] = all.into();
                         ask["size"] = size.into();
+                        ask["parts"] = json!(parts);
                         return if self.asks.add(ask, &person.id, &person.name) { (200, "asked".into()) } else { (429, Value::Null) };
                     }
                     self.asks.take(id, None); // it is coming, so nobody has to decide about it any more
-                    Order::Get(item, all, size)
+                    if item.kind == Kind::Series && !parts.is_empty() { Order::Pick(item, parts, size) } else { Order::Get(item, all, size) }
                 };
                 match self.orders.lock().unwrap().send(order) {
                     Ok(()) => (200, Value::Bool(true)),
@@ -218,5 +226,8 @@ fn row(one: &Wanted) -> Value {
     let mut row = show(&one.item);
     row["words"] = one.stage.words().into();
     row["share"] = share.into();
+    row["all"] = one.all.into();
+    row["size"] = one.size.into();
+    row["parts"] = json!(one.parts);
     row
 }

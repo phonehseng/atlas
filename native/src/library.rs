@@ -52,6 +52,14 @@ pub struct Item {
     pub wide_art: String,
 }
 
+impl Item {
+    /// the same film or show, going by its name and year
+    pub fn is_same(&self, other: &Item) -> bool {
+        let close = self.year == 0 || other.year == 0 || (self.year - other.year).abs() <= 1;
+        close && self.kind == other.kind && simple(&self.name) == simple(&other.name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Watched {
     pub played: bool,
@@ -172,9 +180,7 @@ impl Library {
 
     /// this film or show on this pc, whatever its id is there
     fn owned(&self, item: &Item) -> Option<usize> {
-        let name = simple(&item.name);
-        let close = |other: &Item| item.year == 0 || other.year == 0 || (item.year - other.year).abs() <= 1;
-        self.items.iter().position(|other| !other.missing && other.kind == item.kind && close(other) && simple(&other.name) == name)
+        self.items.iter().position(|other| !other.missing && other.is_same(item))
     }
 
     /// takes in titles that may not be on this pc and says where each one is now. they are added at the end and never

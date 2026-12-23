@@ -109,6 +109,14 @@ function show(number, ...inside) {
   return true;
 }
 
+/** which parts of a show somebody wants, in words */
+function pieces(one) {
+  if (one.all) return "all seasons";
+  if (!one.parts?.length) return "season 1";
+  const names = one.parts.map(([season, episode]) => (episode ? `S${season} E${episode}` : `season ${season}`));
+  return names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+}
+
 /** what is on its way, kept up to date while the page is open */
 function getting() {
   const box = el("div");
@@ -119,12 +127,12 @@ function getting() {
     try {
       const { decides, getting: rows, asks } = await atlas("getting");
       const answer = (one, path, words, kind = "") => el("button", { class: kind, onclick: () => atlas(path, { id: one.id }).then(look) }, words);
-      const lines = (one) => [one.size && `${one.size === 2160 ? "4K" : one.size + "p"}`, one.kind === "series" && (one.all ? "all seasons" : "season 1")].filter(Boolean).join(", ");
+      const lines = (one) => [one.kind === "series" && pieces(one), one.size && `${one.size === 2160 ? "4K" : one.size + "p"}`].filter(Boolean).join(", ");
       clearTimeout(timer);
       box.replaceChildren(...asks.map((one) => el("div", { class: "getting" },
         el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, (decides ? `${one.who} would like this` : "Waiting for an OK") + (lines(one) && ` · ${lines(one)}`))),
         decides && answer(one, "allow", "Get it", "main"), answer(one, "refuse", decides ? "No" : "Take back"))), ...rows.map((one) => el("div", { class: "getting" },
-        el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words)),
+        el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words + (one.kind === "series" ? ` · ${pieces(one)}` : ""))),
         decides && answer(one, "cancel", "Cancel"),
         one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))));
       if (count > rows.length) here = null; // something arrived
@@ -237,13 +245,15 @@ async function title(number, id) {
   const label = first?.Type === "Episode" ? `${at ? "Continue" : "Play"} S${first.ParentIndexNumber} E${first.IndexNumber}` : at ? `Continue at ${minutes(at)} min` : "Play";
   show(number, el("div", { class: "title" }, image(picture(item, 1100)) || el("div"),
     el("div", {}, el("h1", {}, item.Name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")),
-      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow(item)),
+      el("div", { class: "buttons" }, first && el("a", { class: "button main", href: `#/watch/${first.Id}` }, label), item.Type === "Movie" ? keep(item) : follow(item),
+        item.Type === "Series" && item.ProviderIds?.Imdb && el("a", { class: "button", href: `#/get/series/${item.ProviderIds.Imdb}` }, "Get more episodes")),
       el("p", {}, item.Overview || ""))), under, rows);
 }
 
 async function wanted(number, kind, id) {
   const [item, have, { decides, getting: rows, asks }] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
-  if (have.ids.has(id)) return void location.replace(`#/title/${have.ids.get(id)}`);
+  // a show may be here in part, so more of it can be had
+  if (kind === "movie" && have.ids.has(id)) return void location.replace(`#/title/${have.ids.get(id)}`);
   let size = Number(kept.get("size")) || 0;
   const sizes = el("div", { class: "buttons" });
   const paint = () => sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
@@ -257,15 +267,68 @@ async function wanted(number, kind, id) {
       sizes.remove();
     } catch { words.textContent = "That didn't work. Try again in a moment."; }
   };
+  if (kind === "series") {
+    const mine = have.ids.get(id);
+    const [episodes, here_] = await Promise.all([atlas(`episodes?id=${encodeURIComponent(id)}`).catch(() => []), mine ? list(`/Shows/${mine}/Episodes?userId=${user()}`) : []]);
+    return pickParts(number, item, { decides, rows, asks, sizes, words, episodes, size: () => size, here: new Map(here_.map((one) => [`${one.ParentIndexNumber}x${one.IndexNumber}`, one.Id])), mine });
+  }
   const coming = rows.some((one) => one.id === id);
   const get = decides ? "Get" : "Ask for";
   if (!decides && asks.some((one) => one.id === id)) words.textContent = "You asked for this already. Asking again changes what you asked for.";
   const buttons = el("div", { class: "buttons" }, ...(coming ? [el("b", {}, "This is on its way already.")]
-    : kind === "movie" ? [el("button", { class: "main", onclick: ask(true) }, `${get} it`)]
-    : [el("button", { class: "main", onclick: ask(false) }, `${get} season 1`), item.seasons > 1 && el("button", { onclick: ask(true) }, `${get} all ${item.seasons} seasons`)].filter(Boolean)));
+    : [el("button", { class: "main", onclick: ask(true) }, `${get} it`)]));
   const facts = [item.year, item.minutes && `${item.minutes} min`, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
   show(number, el("div", { class: "title" }, image(item.art) || el("div"),
     el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, !coming && sizes, words, el("p", {}, item.overview))));
+}
+
+/** a show: one season, one episode or everything */
+function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, size, here, mine }) {
+  const get = decides ? "Get" : "Ask for";
+  const wishes = [...rows, ...asks].filter((one) => one.id === item.id);
+  const asked = new Set(wishes.flatMap((one) => (one.all ? ["all"] : one.parts?.length ? one.parts : [[1, 0]]).map(String)));
+  const send = (parts, button) => async () => {
+    button().disabled = true;
+    try {
+      const answer = await atlas("get", { id: item.id, kind: "series", all: !parts, parts: parts || [], size: size() });
+      (parts || ["all"]).forEach((part) => asked.add(String(part)));
+      words.textContent = answer === "asked" ? "Asked for. Atlas gets it once it is approved." : "Atlas is getting it. It shows up here when it is ready.";
+    } catch { words.textContent = "That didn't work. Try again in a moment."; }
+    paint();
+  };
+  const seasons = [...new Set(episodes.map((one) => one.season))];
+  const shown = (one) => one.at && new Date(one.at) <= new Date();
+  // a season that was only announced can't be had yet
+  const latest = Math.max(1, ...episodes.filter(shown).map((one) => one.season));
+  const choice = el("select", { class: "choice", "aria-label": "Season", onchange: () => paint() },
+    ...(seasons.length ? seasons : [1]).map((season) => el("option", { value: season }, `Season ${season}${season === latest && seasons.length > 1 ? " (latest)" : ""}`)));
+  const buttons = el("div", { class: "buttons" });
+  const table = el("div");
+  const wanted = (season, episode) => asked.has("all") || asked.has(`${season},0`) || (episode && asked.has(`${season},${episode}`));
+
+  const paint = () => {
+    const season = Number(choice.value);
+    const inside = episodes.filter((one) => one.season === season);
+    const all = inside.length > 0 && inside.filter(shown).every((one) => here.has(`${season}x${one.episode}`)) && inside.some(shown);
+    const whole = el("button", { class: "main", disabled: all || wanted(season) }, all ? `Season ${season} is here` : wanted(season) ? "On its way" : `${get} season ${season}`);
+    whole.addEventListener("click", send([[season, 0]], () => whole));
+    const every = el("button", { disabled: asked.has("all") }, `${get} all ${seasons.length} seasons`);
+    every.addEventListener("click", send(null, () => every));
+    buttons.replaceChildren(choice, whole, ...(seasons.length > 1 ? [every] : []));
+    table.replaceChildren(...inside.map((one) => {
+      const at = here.get(`${season}x${one.episode}`);
+      const button = el("button", { disabled: Boolean(wanted(season, one.episode)) }, wanted(season, one.episode) ? "On its way" : get);
+      button.addEventListener("click", send([[season, one.episode]], () => button));
+      return el("div", { class: at ? "episode" : "episode missing" }, el("div", { class: "card" }, el("div", { class: "art" }, image(one.art))),
+        el("div", {}, el("b", {}, `${one.episode}. ${one.name}`), el("p", {}, one.overview)),
+        at ? el("a", { class: "button", href: `#/watch/${at}` }, "Play") : shown(one) ? button : el("span", { class: "soft" }, one.at ? day(one.at) : "Not out yet"));
+    }));
+  };
+  paint();
+  const facts = [item.year, item.rating && `★ ${item.rating}`, item.genres.slice(0, 3).join(", ")];
+  show(number, el("div", { class: "title" }, image(item.art) || el("div"),
+    el("div", {}, el("h1", {}, item.name), el("p", { class: "soft" }, facts.filter(Boolean).join(" · ")), buttons, sizes, words, el("p", {}, item.overview),
+      mine && el("a", { class: "button", href: `#/title/${mine}` }, "‹ What is here"))), table);
 }
 
 function door() {

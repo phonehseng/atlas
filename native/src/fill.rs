@@ -13,13 +13,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::core::HSTRING;
 
 /// files arrive in bursts, and a big one is still being written when it appears
 const SETTLE: Duration = Duration::from_secs(4);
 /// while something couldn't be reached
 const AGAIN: u32 = 20 * 60 * 1000;
+/// even when every folder is watched: a watch that breaks says nothing, and looking takes a moment
+const ANYWAY: u32 = 30 * 60 * 1000;
+/// when a folder isn't watched
+const SOON: u32 = 60 * 1000;
 /// a title nobody knew may be known later
 const ASK_AGAIN: f64 = 14.0 * 86_400.0;
 /// windows waits for 64 things at once
@@ -32,6 +36,8 @@ pub const EMPTY_SHOWS: &str = "DELETE FROM items WHERE type = 'Series' AND id NO
 struct Wishes {
     folders: Vec<PathBuf>,
     folders_changed: bool,
+    /// something was added, whether or not a watch noticed
+    look: bool,
     segments: Vec<String>,
 }
 
@@ -82,6 +88,12 @@ impl Keeper {
         self.poke();
     }
 
+    /// something new is in the folders
+    pub fn look(&self) {
+        self.wishes.lock().unwrap().look = true;
+        self.poke();
+    }
+
     /// asks for the credits of an episode
     pub fn segments(&self, id: &str) {
         self.wishes.lock().unwrap().segments.push(id.to_string());
@@ -118,7 +130,11 @@ impl Worker {
                 .collect();
             let complete = self.everything(&folders);
             self.post.send(Note::Looked);
-            self.wait(&watches, if complete { INFINITE } else { AGAIN });
+            let watched = !folders.is_empty() && watches.len() == folders.len().min(MOST_FOLDERS);
+            if !watched {
+                crate::log::write(&format!("{} of {} folders are watched", watches.len(), folders.len()));
+            }
+            self.wait(&watches, if !watched { SOON } else if complete { ANYWAY } else { AGAIN });
             for watch in watches {
                 let _ = unsafe { FindCloseChangeNotification(watch) };
             }
@@ -129,10 +145,13 @@ impl Worker {
     fn wait(&self, watches: &[HANDLE], patience: u32) {
         let handles: Vec<HANDLE> = [HANDLE(self.wake as *mut _)].into_iter().chain(watches.iter().copied()).collect();
         while unsafe { WaitForMultipleObjects(&handles, false, patience) } == WAIT_OBJECT_0 {
-            let (segments, folders_changed) = {
+            let (segments, folders_changed, look) = {
                 let mut wishes = self.wishes.lock().unwrap();
-                (std::mem::take(&mut wishes.segments), std::mem::take(&mut wishes.folders_changed))
+                (std::mem::take(&mut wishes.segments), std::mem::take(&mut wishes.folders_changed), std::mem::take(&mut wishes.look))
             };
+            if look {
+                break; // after the pause below, for a file that is only just there
+            }
             if folders_changed {
                 return;
             }
@@ -185,7 +204,11 @@ impl Worker {
     /// the folders the person chose, and the ones a server's library is in
     fn folders(&self) -> Vec<PathBuf> {
         let mut folders = self.wishes.lock().unwrap().folders.clone();
-        for (title, path) in self.titles().unwrap_or_default() {
+        let titles = self.titles().unwrap_or_else(|error| {
+            crate::log::write(&format!("the folders aren't known: {error}"));
+            Vec::new()
+        });
+        for (title, path) in titles {
             if let Some(root) = library_folder(&title, Path::new(&path))
                 && !folders.iter().any(|known| root.starts_with(known))
             {

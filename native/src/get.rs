@@ -47,6 +47,8 @@ pub enum Order {
     /// a title, for a show whether to get all of it or only the first season, and how many lines the picture should have
     /// (0: what the other titles have)
     Get(Item, bool, i64),
+    /// only these parts of a show, and the lines the picture should have
+    Pick(Item, Vec<Part>, i64),
     /// changed their mind
     Cancel(String),
     /// this person downloads without a vpn
@@ -62,6 +64,9 @@ pub enum Order {
     /// the window is wanted again after all
     Stay,
 }
+
+/// a season and one of its episodes. 0 as the episode: the whole season
+pub type Part = (i64, i64);
 
 pub enum Change {
     Show,
@@ -137,6 +142,8 @@ pub struct Wanted {
     pub item: Item,
     pub stage: Stage,
     pub all: bool,
+    /// only these, when there are any
+    pub parts: Vec<Part>,
     /// the lines the picture should have; 0 leaves it to what the other titles have
     pub size: i64,
     /// its number in sonarr or radarr; 0 until it is asked for
@@ -251,7 +258,19 @@ impl Getter {
         match order {
             Order::Get(item, all, size) => {
                 self.wanted.retain(|one| one.item.id != item.id);
-                self.wanted.push(Wanted { item, stage: Stage::Starting, all, size, number: 0, since: now(), moved: now(), tries: 0, again: false });
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all, parts: Vec::new(), size, number: 0, since: now(), moved: now(), tries: 0, again: false });
+                self.tell();
+                self.switch_on();
+            }
+            Order::Pick(item, mut parts, size) => {
+                // another episode of a show that is on its way joins the ones before
+                let before = self.wanted.iter().find(|one| one.item.id == item.id);
+                let number = before.map_or(0, |one| one.number);
+                if let Some(before) = before {
+                    parts.extend(before.parts.iter().filter(|part| !parts.contains(part)).copied().collect::<Vec<_>>());
+                }
+                self.wanted.retain(|one| one.item.id != item.id);
+                self.wanted.push(Wanted { item, stage: Stage::Starting, all: false, parts, size, number, since: now(), moved: now(), tries: 0, again: true });
                 self.tell();
                 self.switch_on();
             }
@@ -456,6 +475,10 @@ impl Getter {
         let known = read(&server, &address)?;
         if known["hasFile"] != true && known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) == 0 {
             server.call("DELETE", &format!("{address}?deleteFiles=false"), None)?;
+        } else if !one.parts.is_empty() {
+            // the show stays, so what didn't arrive is no longer looked for
+            let missing: Vec<i64> = picked(&server, one.number, &one.parts)?.iter().filter(|episode| episode["hasFile"] != true).filter_map(|episode| episode["id"].as_i64()).collect();
+            watch_episodes(&server, &missing, false)?;
         }
         Ok(())
     }
@@ -481,19 +504,30 @@ fn send(server: &Server, path: &str, value: &Value) -> Result<Value, String> {
 fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
     let film = wanted.item.kind == Kind::Movie;
     let word = word(film);
-    let term = if film { format!("imdb:{}", wanted.item.id) } else { format!("tvdb:{}", discover::tvdb(&wanted.item.id)?) };
+    // sonarr goes by the tvdb number, but finds a show whose number the catalogue doesn't have by this one too
+    let imdb = format!("imdb:{}", wanted.item.id);
+    let term = if film { imdb } else { discover::tvdb(&wanted.item.id).map_or(imdb, |number| format!("tvdb:{number}")) };
     let found = read(server, &format!("/api/v3/{word}/lookup?term={term}"))?;
     let mut title = found.get(0).cloned().ok_or("it is not known there")?;
-    let all = if film || wanted.all { "all" } else { "firstSeason" };
+    let some = !wanted.parts.is_empty();
+    let all = if some { "none" } else if film || wanted.all { "all" } else { "firstSeason" };
     if let Some(number) = title["id"].as_i64().filter(|number| *number > 0) {
         if let Err(why) = second_chance(server, film, number) {
             crate::log::write(&format!("copies given up on before stay left out: {why}"));
         }
-        if !film {
+        if !film && !some {
             // one it already has only looks for what is asked for now
             watch_seasons(server, number, wanted.all)?;
         }
+        // it is here already, and nobody asked for another resolution: searching would download it a second time
+        if film && wanted.size == 0 && title["hasFile"] == true {
+            return Ok(number);
+        }
         change_size(server, word, number, wanted)?;
+        if some {
+            look_for_parts(server, number, &wanted.parts)?;
+            return Ok(number);
+        }
         let command = if film { json!({"name": "MoviesSearch", "movieIds": [number]}) } else { json!({"name": "SeriesSearch", "seriesId": number}) };
         send(server, "/api/v3/command", &command)?;
         return Ok(number);
@@ -511,11 +545,85 @@ fn ask_for(server: &Server, wanted: &Wanted) -> Result<i64, String> {
     } else {
         title["seasonFolder"] = true.into();
         title["seriesType"] = if wanted.item.anime { "anime" } else { "standard" }.into();
-        title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": true});
+        title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": !some});
         // whoever wants all of it also wants what is still to come
         title["monitorNewItems"] = if wanted.all { "all" } else { "none" }.into();
     }
-    send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added".into())
+    let number = send(server, &format!("/api/v3/{word}"), &title)?["id"].as_i64().ok_or("it was not added")?;
+    if some {
+        wait_for_episodes(server, number);
+        look_for_parts(server, number, &wanted.parts)?;
+    }
+    Ok(number)
+}
+
+/// a show is there at once, but its episodes only when sonarr has read about them and sorted out which are wanted
+fn wait_for_episodes(server: &Server, number: i64) {
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(500));
+        let commands = read(server, "/api/v3/command").unwrap_or_default();
+        let reading = commands.as_array().into_iter().flatten().any(|one| {
+            one["name"] == "RefreshSeries" && ["queued", "started"].iter().any(|status| one["status"] == *status)
+        });
+        let there = read(server, &format!("/api/v3/episode?seriesId={number}")).is_ok_and(|list| list.as_array().is_some_and(|list| !list.is_empty()));
+        if there && !reading {
+            return;
+        }
+    }
+}
+
+/// the episodes these parts stand for
+fn picked(server: &Server, number: i64, parts: &[Part]) -> Result<Vec<Value>, String> {
+    let episodes = read(server, &format!("/api/v3/episode?seriesId={number}"))?;
+    Ok(episodes.as_array().into_iter().flatten().filter(|episode| holds(parts, episode)).cloned().collect())
+}
+
+fn holds(parts: &[Part], episode: &Value) -> bool {
+    let place = |key: &str| episode[key].as_i64().unwrap_or(-1);
+    parts.iter().any(|(season, number)| *season == place("seasonNumber") && (*number == 0 || *number == place("episodeNumber")))
+}
+
+fn watch_episodes(server: &Server, episodes: &[i64], on: bool) -> Result<(), String> {
+    if !episodes.is_empty() {
+        server.call("PUT", "/api/v3/episode/monitor", Some(&json!({"episodeIds": episodes, "monitored": on}).to_string()))?;
+    }
+    Ok(())
+}
+
+/// wants these parts and looks for them now. everything else about the show stays as it is
+fn look_for_parts(server: &Server, number: i64, parts: &[Part]) -> Result<(), String> {
+    let episodes = picked(server, number, parts)?;
+    let missing: Vec<&Value> = episodes.iter().filter(|episode| episode["hasFile"] != true).collect();
+    if episodes.is_empty() {
+        return Err("there is no such episode".into());
+    }
+    let path = format!("/api/v3/series/{number}");
+    let mut show = read(server, &path)?;
+    if show["monitored"] != true {
+        show["monitored"] = true.into();
+        server.call("PUT", &path, Some(&show.to_string()))?;
+    }
+    let ids = |list: &[&Value]| list.iter().filter_map(|episode| episode["id"].as_i64()).collect::<Vec<_>>();
+    watch_episodes(server, &ids(&missing), true)?;
+    // a season is often shared as one piece, which only a search for the season finds
+    let (seasons, single): (Vec<Part>, Vec<Part>) = parts.iter().partition(|(_, episode)| *episode == 0);
+    for (season, _) in &seasons {
+        if missing.iter().any(|episode| episode["seasonNumber"] == *season) {
+            send(server, "/api/v3/command", &json!({"name": "SeasonSearch", "seriesId": number, "seasonNumber": season}))?;
+        }
+    }
+    let single: Vec<&Value> = missing.into_iter().filter(|episode| holds(&single, episode) && !holds(&seasons, episode)).collect();
+    if !single.is_empty() {
+        send(server, "/api/v3/command", &json!({"name": "EpisodeSearch", "episodeIds": ids(&single)}))?;
+    }
+    Ok(())
+}
+
+/// how much of what was picked is here: nothing, some, or everything that was shown already
+fn arrived(episodes: &[Value], today: &str) -> (bool, bool) {
+    let mut shown = episodes.iter().filter(|episode| episode["hasFile"] == true || episode["airDateUtc"].as_str().is_some_and(|date| date <= today)).peekable();
+    let any = episodes.iter().any(|episode| episode["hasFile"] == true);
+    (any, shown.peek().is_some() && shown.all(|episode| episode["hasFile"] == true))
 }
 
 /// programs that tidy up block each copy that didn't start within half an hour, and for good. after a few bad days
@@ -682,6 +790,17 @@ fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
         }
         return;
     }
+    if !wanted.parts.is_empty() {
+        let Ok(episodes) = picked(server, wanted.number, &wanted.parts) else { return };
+        let (any, every) = arrived(&episodes, &crate::library::date(now()));
+        // some of a season may have come alone, and the rest of it is still looked for
+        if every || any && now() - wanted.since >= search_time() {
+            wanted.stage = Stage::Done;
+        } else if now() - wanted.since >= search_time() {
+            wanted.wait(if sites_silent(server) { Why::NoAnswer } else { Why::Nowhere });
+        }
+        return;
+    }
     let Ok(known) = read(server, &format!("/api/v3/{}/{}", word(film), wanted.number)) else { return };
     let here = known["hasFile"] == true || known["statistics"]["episodeFileCount"].as_i64().unwrap_or(0) > 0;
     // a show with some episodes may still be looking for the others
@@ -717,8 +836,13 @@ fn seconds(text: &str) -> Option<u64> {
 
 fn to_file(one: &Wanted) -> Value {
     json!({"id": one.item.id, "film": one.item.kind == Kind::Movie, "name": one.item.name, "year": one.item.year, "anime": one.item.anime,
-           "art": one.item.art, "overview": one.item.overview, "all": one.all, "size": one.size, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
+           "art": one.item.art, "overview": one.item.overview, "all": one.all, "parts": one.parts, "size": one.size, "number": one.number, "busy": one.stage.busy(), "tries": one.tries,
            "next": if let Stage::Waiting(at, _) = one.stage { Some(at) } else { None }})
+}
+
+/// [[season, episode], ...]
+pub fn parts(list: &Value) -> Vec<Part> {
+    list.as_array().into_iter().flatten().filter_map(|part| Some((part[0].as_i64()?, part[1].as_i64()?))).collect()
 }
 
 fn from_file(kept: &Value) -> Option<Wanted> {
@@ -743,6 +867,7 @@ fn from_file(kept: &Value) -> Option<Wanted> {
         item,
         stage: next.map_or(Stage::Starting, |at| Stage::Waiting(at, Why::Nowhere)),
         all: kept["all"] == true,
+        parts: parts(&kept["parts"]),
         size: kept["size"].as_i64().unwrap_or(0),
         number: kept["number"].as_i64().unwrap_or(0),
         since: now(),
@@ -755,6 +880,19 @@ fn from_file(kept: &Value) -> Option<Wanted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_episode_is_only_that_one() {
+        let one = |season: i64, number: i64, here: bool, date: &str| json!({"seasonNumber": season, "episodeNumber": number, "hasFile": here, "airDateUtc": date});
+        assert!(holds(&[(3, 5)], &one(3, 5, false, "")) && !holds(&[(3, 5)], &one(3, 6, false, "")) && !holds(&[(3, 5)], &one(5, 3, false, "")));
+        assert!(holds(&[(23, 0)], &one(23, 9, false, "")) && !holds(&[(23, 0)], &one(22, 9, false, "")) && !holds(&[], &one(1, 1, false, "")));
+        let season = [one(1, 1, true, "2026-01-01"), one(1, 2, false, "2026-01-08"), one(1, 3, false, "2027-01-01")];
+        assert_eq!(arrived(&season, "2026-12-22"), (true, false));
+        // what comes next year doesn't keep it waiting
+        assert_eq!(arrived(&[season[0].clone(), season[2].clone()], "2026-12-22"), (true, true));
+        assert_eq!(arrived(&season[2..], "2026-12-22"), (false, false));
+        assert_eq!(parts(&json!([[23, 0], [3, 5], ["x"]])), [(23, 0), (3, 5)]);
+    }
 
     #[test]
     fn reads_the_time_left() {

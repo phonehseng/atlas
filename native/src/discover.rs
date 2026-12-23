@@ -26,6 +26,8 @@ pub enum Ask {
     More(usize, Vec<String>),
     /// everything about one title
     About(String, Kind),
+    /// every episode there is of this show, which may be on this pc
+    Episodes(Item),
 }
 
 pub fn start(home: PathBuf, post: Post) -> Sender<Ask> {
@@ -52,8 +54,30 @@ fn work(file: &PathBuf, asks: &Receiver<Ask>, post: &Post) {
                     post.send(Note::About(Box::new(item)));
                 }
             }
+            Ask::Episodes(show) => {
+                if let Some(guide) = guide(show) {
+                    post.send(Note::Guide(Box::new(guide)));
+                }
+            }
         }
     }
+}
+
+/// what there is of a show, whether or not it is on this pc
+pub struct Guide {
+    /// its id in the library
+    pub of: String,
+    /// the show as the catalogue knows it, which is how it is asked for
+    pub show: Item,
+    pub episodes: Vec<Value>,
+}
+
+fn guide(show: Item) -> Option<Guide> {
+    let of = show.id.clone();
+    // one on this pc was named after its folder, so the catalogue's own entry has to be found first
+    let show = if show.missing { show } else { search(&show.name)?.into_iter().find(|other| show.is_same(other))? };
+    let episodes = episodes(&show.id)?;
+    Some(Guide { of, show, episodes })
 }
 
 /// everything about one title. None: it can't be looked up now, or there is no such title
@@ -65,6 +89,24 @@ pub fn about(id: &str, kind: Kind) -> Option<Item> {
     seasons.dedup();
     item.seasons = seasons.len() as i64;
     Some(item)
+}
+
+/// every episode of a show, with what it is about. None: it can't be looked up now
+pub fn episodes(id: &str) -> Option<Vec<Value>> {
+    let answer = ask_site(&format!("/meta/series/{}.json", http::escape(id))).ok()?;
+    let mut list: Vec<Value> = answer["meta"]["videos"]
+        .as_array()?
+        .iter()
+        .filter_map(|one| {
+            let (season, number) = (one["season"].as_i64()?, one["episode"].as_i64().or(one["number"].as_i64())?);
+            let text = |a: &str, b: &str| one[a].as_str().or(one[b].as_str()).unwrap_or_default().to_string();
+            (season > 0 && number > 0).then(|| {
+                json!({"season": season, "episode": number, "name": text("name", "title"), "overview": text("overview", "description"), "at": text("released", "firstAired"), "art": text("thumbnail", "")})
+            })
+        })
+        .collect();
+    list.sort_by_key(|one| (one["season"].as_i64(), one["episode"].as_i64()));
+    Some(list)
 }
 
 fn ask_site(path: &str) -> Result<Value, String> {

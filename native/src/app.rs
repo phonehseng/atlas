@@ -1,7 +1,7 @@
 //! the window's state and what clicks, keys and the video do to it
 use crate::art::{Art, Pixels};
 use crate::autostart;
-use crate::discover::Ask;
+use crate::discover::{Ask, Guide};
 use crate::fill::Keeper;
 use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Stage, Wanted};
@@ -109,6 +109,10 @@ pub enum Do {
     Folder,
     /// download a title; for a show, all of it or only the first season
     Get(usize, bool),
+    /// a season of the show on this page and one of its episodes, 0 for the whole season
+    Pick(i64, i64),
+    /// looks for the same again
+    Again(usize),
     Cancel(usize),
     /// the lines the picture of the next download should have, 0 for the usual
     Size(i64),
@@ -139,6 +143,7 @@ pub enum Note {
     /// what a search found beyond the library, or None when there was no way to look
     Found(String, Option<Vec<Item>>),
     About(Box<Item>),
+    Guide(Box<Guide>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
     Closed,
@@ -259,6 +264,8 @@ pub struct App {
     /// the film or episode a watch page is about
     pub current: usize,
     pub season: i64,
+    /// every episode there is of the show that was opened last
+    guide: Option<Box<Guide>>,
     pub query: String,
     pub notice: String,
     pub scroll: f32,
@@ -350,6 +357,7 @@ impl App {
             back: Vec::new(),
             current: 0,
             season: 1,
+            guide: None,
             query: String::new(),
             notice: String::new(),
             scroll: 0.0,
@@ -408,17 +416,32 @@ impl App {
             Do::Get(title, all) => {
                 let _ = self.orders.send(Order::Get(self.library.items[title].clone(), all, self.size()));
             }
+            Do::Pick(season, episode) => {
+                if let View::Title(title) = self.view
+                    && let Some(guide) = self.guide(title)
+                {
+                    let _ = self.orders.send(Order::Pick(guide.show.clone(), vec![(season, episode)], self.size()));
+                }
+            }
+            Do::Again(title) => {
+                if let Some(one) = self.wanted(title).cloned() {
+                    let order = if one.parts.is_empty() { Order::Get(one.item, one.all, self.size()) } else { Order::Pick(one.item, one.parts, self.size()) };
+                    let _ = self.orders.send(order);
+                }
+            }
             Do::Size(size) => {
                 self.settings.set("download_size", size.into());
                 // one that nobody had is looked for right away in the other resolution
                 if let View::Title(title) = self.view
-                    && let Some(all) = self.wanted(title).filter(|one| matches!(one.stage, Stage::Waiting(..)) && one.size != size).map(|one| one.all)
+                    && self.wanted(title).is_some_and(|one| matches!(one.stage, Stage::Waiting(..)) && one.size != size)
                 {
-                    self.act(Do::Get(title, all));
+                    self.act(Do::Again(title));
                 }
             }
             Do::Cancel(title) => {
-                let _ = self.orders.send(Order::Cancel(self.library.items[title].id.clone()));
+                if let Some(id) = self.wanted(title).map(|one| one.item.id.clone()) {
+                    let _ = self.orders.send(Order::Cancel(id));
+                }
             }
             Do::OnlyWhenNeeded(on) => {
                 self.asking = true;
@@ -499,7 +522,23 @@ impl App {
     }
 
     pub fn wanted(&self, title: usize) -> Option<&Wanted> {
-        self.getting.iter().find(|one| one.item.id == self.library.items[title].id)
+        // more of a show that is here is asked for under the name the catalogue has for it
+        let other = self.guide(title).map(|guide| &guide.show.id);
+        self.getting.iter().find(|one| one.item.id == self.library.items[title].id || Some(&one.item.id) == other)
+    }
+
+    /// every episode there is of this show, once that is known
+    pub fn guide(&self, title: usize) -> Option<&Guide> {
+        self.guide.as_deref().filter(|guide| guide.of == self.library.items[title].id)
+    }
+
+    fn read_guide(&self) {
+        if let View::Title(title) = self.view
+            && self.library.items[title].kind == Kind::Series
+            && self.guide(title).is_none()
+        {
+            let _ = self.asks.send(Ask::Episodes(self.library.items[title].clone()));
+        }
     }
 
     /// the names of what closing would interrupt. what only waits for its turn or for the vpn goes on next time anyway
@@ -561,6 +600,7 @@ impl App {
             self.season = self.library.items[self.current].season;
         }
         self.view = view;
+        self.read_guide();
         self.scroll = scroll;
         self.scroll_to = scroll;
         self.dirty = true;
@@ -803,6 +843,10 @@ impl App {
                     self.dirty = true;
                 }
                 Note::Getting(list) => {
+                    // one that is no longer on its way has usually arrived
+                    if self.getting.iter().any(|old| !list.iter().any(|one| one.item.id == old.item.id)) {
+                        self.keeper.look();
+                    }
                     self.library.add_missing(list.iter().map(|one| one.item.clone()).collect());
                     self.getting = list;
                     self.dirty = true;
@@ -842,6 +886,10 @@ impl App {
                 }
                 Note::About(item) => {
                     self.library.describe(*item);
+                    self.dirty = true;
+                }
+                Note::Guide(guide) => {
+                    self.guide = Some(guide);
                     self.dirty = true;
                 }
                 Note::Segments(id, data) => {
@@ -929,6 +977,8 @@ impl App {
         {
             self.current = self.entry(title);
         }
+        // one that just arrived has another id now
+        self.read_guide();
     }
 
     pub fn use_folder(&mut self, folder: String) {

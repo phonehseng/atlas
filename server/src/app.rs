@@ -10,6 +10,7 @@ pub enum Note {
     More(Option<Vec<Item>>),
     Found(String, Option<Vec<Item>>),
     About(Box<Item>),
+    Guide(Box<crate::discover::Guide>),
     Getting(Vec<Wanted>),
     Closed,
     Autostart(autostart::State),
