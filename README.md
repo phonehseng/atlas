@@ -53,6 +53,7 @@ things without a PC, and serves a page to watch and ask for them on. People sign
 git clone https://github.com/phonehseng/atlas && cd atlas/nas
 ./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
 ./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
+./update.sh                    # later on: updates everything and removes the old versions
 ./connect.py
 ```
 
