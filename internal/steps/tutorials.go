@@ -44,7 +44,8 @@ to allow them on networks: click <b>Allow</b> so phones and TVs can connect.</p>
 		After: `<p>Everything this computer needs is in place. Next, choose where the media server keeps its files, then which parts you want.</p>`},
 
 	"folders": {Intro: `
-<p>Everything lives in one folder, so it's easy to back up or move:</p>
+{{if win}}<p>Pick one folder and everything goes inside it, like below. If you have movies or shows already, or want them on another
+drive, open <b>Use other folders</b> and pick a place for each.</p>{{else}}<p>Everything lives in one folder, so it's easy to back up or move:</p>{{end}}
 <pre>{{.Root}}
 ├─ data
 │  ├─ media        Movies, TV Shows, Anime, Anime Movies   ← Jellyfin shows these
@@ -53,9 +54,9 @@ to allow them on networks: click <b>Allow</b> so phones and TVs can connect.</p>
 ├─ config          each app's settings and database
 {{if win}}├─ apps         the programs themselves
 └─ logs          background-app output{{else}}└─ docker-compose.yml   the containers{{end}}</pre>
-<p>Downloads and the library sit on the same drive on purpose: finished downloads are <i>hardlinked</i> into the library,
+<p>Downloads and the library are best on the same drive: finished downloads are <i>hardlinked</i> into the library,
 which is instant and uses no extra space while a torrent keeps seeding.</p>`,
-		After: `<p>Folders are ready. Your library is in <code>{{media}}</code>.</p>`},
+		After: `<p>Folders are ready. Your movies are in <code>{{movies}}</code> and your shows in <code>{{shows}}</code>.</p>`},
 
 	"choose": {Intro: `
 <p>Pick the parts of the stack you want. Each card says what that part is for and roughly what it takes; ticking one also adds what
@@ -356,10 +357,12 @@ func RenderGuide(id string, st *core.Stack, root string) (intro, after string) {
 			}
 			return fmt.Sprintf("http://<this computer's Tailscale name>:%d", st.Port(id))
 		},
-		"tsip":  func() string { return orDefault(st.Opt("tailscale_ip"), "100.x.y.z") },
-		"media": func() string { return filepath.Join(st.DataDir(), "media") },
-		"drop":  st.DropDir,
-		"watch": func() string { return filepath.Join(st.DownloadsDir(), "watch") },
+		"tsip":   func() string { return orDefault(st.Opt("tailscale_ip"), "100.x.y.z") },
+		"movies": func() string { return st.MediaDir("movies") },
+		"shows":  func() string { return st.MediaDir("tv") },
+		"media":  func() string { return filepath.Join(st.DataDir(), "media") },
+		"drop":   st.DropDir,
+		"watch":  func() string { return filepath.Join(st.DownloadsDir(), "watch") },
 	}
 	render := func(s string) string {
 		if s == "" {

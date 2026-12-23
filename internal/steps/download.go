@@ -285,8 +285,8 @@ func runQbittorrent(c *Ctx) error {
 		"queueing_enabled": true, "max_active_downloads": 10, "max_active_torrents": 20, "max_active_uploads": 10,
 		// one that hardly moves doesn't hold up the others
 		"dont_count_slow_torrents": true, "slow_torrent_dl_rate_threshold": 50, "slow_torrent_ul_rate_threshold": 10, "slow_torrent_inactive_timer": 120,
-		"scan_dirs":                core.M{in(filepath.Join(dl, "watch")): 1},
-		"upnp":                     false, "file_log_enabled": true,
+		"scan_dirs": core.M{in(filepath.Join(dl, "watch")): 1},
+		"upnp":      false, "file_log_enabled": true,
 	}
 	if c.Pass() == "" {
 		delete(prefs, "web_ui_username")

@@ -20,11 +20,13 @@ import (
 type Field struct {
 	Name     string   `json:"name"`
 	Label    string   `json:"label"`
-	Type     string   `json:"type"` // text | password | select | checkbox | info
+	Type     string   `json:"type"` // text | password | select | checkbox | info | folder
 	Help     string   `json:"help,omitempty"`
 	Options  []Option `json:"options,omitempty"`
 	Default  string   `json:"default,omitempty"`
 	Required bool     `json:"required,omitempty"`
+	Hint     string   `json:"hint,omitempty"` // shown in the empty box
+	More     bool     `json:"more,omitempty"` // for the few who want it: folded away under the others
 }
 
 // Option is a select choice.

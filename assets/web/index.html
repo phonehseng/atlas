@@ -18,7 +18,7 @@
   code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: var(--panel-2); border-radius: 5px; }
   code { padding: 1px 5px; word-break: break-all; }
   pre { padding: 10px 12px; overflow-x: auto; line-height: 1.45; }
-  .layout { display: grid; grid-template-columns: 270px 1fr; min-height: 100vh; }
+  .layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 100vh; }
   nav { background: var(--side); border-right: 1px solid var(--line); padding: 16px 10px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; padding: 0 8px 4px; }
   .brand i { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); display: inline-grid; place-items: center; }
@@ -47,13 +47,21 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
   .guide p:first-child { margin-top: 0; } .guide p:last-child { margin-bottom: 0; }
   .guide ul.apps li { margin-bottom: 3px; }
-  .todo { border-left: 4px solid var(--warn); padding: 8px 12px; background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 6px; }
+  p.todo { border-left: 4px solid var(--warn); padding: 8px 12px; background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 6px; }
   form .f { margin-bottom: 14px; }
   label.l { display: block; font-weight: 600; margin-bottom: 5px; }
   .help { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
   input[type=text], input[type=password], select { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
           background: var(--panel); color: var(--text); font: inherit; }
   input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); border-color: var(--accent); }
+  .pick { display: flex; gap: 8px; } .pick input { flex: 1; min-width: 0; }
+  details.more { margin-bottom: 14px; } details.more summary { cursor: pointer; font-weight: 600; margin-bottom: 12px; }
+  dialog { width: min(560px, 92vw); border: 1px solid var(--line); border-radius: 12px; padding: 18px; background: var(--panel); color: var(--text); }
+  dialog::backdrop { background: rgb(0 0 0 / .5); }
+  .dirs { height: 300px; overflow-y: auto; margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+  .dirs button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+  .dirs button:hover, .dirs button:focus-visible { background: var(--panel-2); }
+  .dirs p { color: var(--muted); padding: 0 10px; }
   .check { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
   .check input { margin-top: 3px; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -109,7 +117,7 @@
   .total { margin-top: 14px; color: var(--muted); font-size: 13px; }
   .banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   @media (max-width: 760px) {
-    .layout { grid-template-columns: 1fr; }
+    .layout { grid-template-columns: minmax(0, 1fr); }
     nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
     main { padding: 18px 16px 40px; }
   }
@@ -173,7 +181,7 @@ function renderNav() {
 }
 
 function field(f) {
-  const id = "f-" + f.name, v = f.default ?? "";
+  const id = "f-" + f.name, v = (f.type === "folder" ? typed[f.name] : null) ?? f.default ?? "";
   if (f.type === "components") {
     if (!chooser || chooser.saved !== v) { chooserInit(v); chooser.saved = v; }
     return `<div id="chooser">${renderChooser()}</div>`;
@@ -186,11 +194,52 @@ function field(f) {
     input = `<select id="${id}" name="${f.name}">` + (f.options || []).map(o =>
       `<option value="${esc(o.value)}" ${o.value === v ? "selected" : ""}>${esc(o.label)}</option>`).join("") + `</select>`;
     if (!(f.options || []).length) input = `<select id="${id}" name="${f.name}" disabled><option>Nothing found - press Refresh</option></select>`;
+  } else if (f.type === "folder") {
+    input = `<div class="pick"><input type="text" id="${id}" name="${f.name}" value="${esc(v)}" placeholder="${esc(f.hint || "")}" autocomplete="off" spellcheck="false">
+      <button class="b" type="button" data-pick="${id}" aria-label="Browse for: ${esc(f.label)}">Browse…</button></div>`;
   } else {
     input = `<input type="${f.type === "password" ? "password" : "text"}" id="${id}" name="${f.name}" value="${esc(v)}"
       ${f.type === "password" ? 'autocomplete="new-password"' : 'autocomplete="off"'} spellcheck="false">`;
   }
   return `<div class="f" data-field="${f.name}"><label class="l" for="${id}">${esc(f.label)}</label>${input}${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}</div>`;
+}
+
+// folders that were picked but refused, so only the wrong one has to be changed
+let typed = {};
+
+// the folder chooser: walks through this computer's folders until one is taken
+async function pickFolder(input) {
+  const box = document.createElement("dialog");
+  box.innerHTML = `<label class="l" for="where">Choose a folder</label><input type="text" id="where" spellcheck="false" autocomplete="off">
+    <div class="help">To make a new folder, add its name at the end.</div><div class="dirs"></div>
+    <div class="btns"><button class="b p" type="button" data-do="take">Use this folder</button><button class="b" type="button" data-do="no">Cancel</button></div>`;
+  document.body.append(box);
+  const where = box.querySelector("#where"), dirs = box.querySelector(".dirs"), take = box.querySelector("[data-do=take]");
+  const show = async path => {
+    let answer;
+    try { answer = await api("/api/folders?path=" + encodeURIComponent(path)); }
+    catch (e) {
+      // a folder that isn't there yet, or can't be opened: start from the drives instead
+      if (path && !dirs.children.length) return show("");
+      dirs.innerHTML = `<p>${esc(e.message)}</p><button type="button" data-to="">All drives</button>`;
+      return;
+    }
+    where.value = answer.path;
+    take.disabled = !answer.path;
+    dirs.innerHTML = (answer.path ? `<button type="button" data-to="${esc(answer.up)}">↑ ${answer.up ? "Up" : "All drives"}</button>` : "") +
+      answer.folders.map(f => `<button type="button" data-to="${esc(f.path)}">${esc(f.name)}</button>`).join("") + (answer.folders.length ? "" : "<p>No folders in here.</p>");
+    dirs.scrollTop = 0;
+  };
+  where.oninput = () => { take.disabled = !where.value.trim(); };
+  box.onclick = e => {
+    const to = e.target.closest("[data-to]"), act = e.target.closest("[data-do]");
+    if (to) show(to.dataset.to);
+    if (act && act.dataset.do === "take") input.value = where.value.trim();
+    if (act) box.close();
+  };
+  box.onclose = () => { box.remove(); input.focus(); };
+  box.showModal();
+  await show(input.value.trim());
 }
 
 function renderStep() {
@@ -215,7 +264,8 @@ function renderStep() {
   const fields = (s.fields || []).slice();
   if (s.password) fields.push({ name: "__password", label: "Your admin password", type: "password",
     help: "Setup was restarted, so it needs your admin password again for this step." });
-  h += `<div class="card"><form id="form" onsubmit="return false">${fields.map(field).join("")}<div class="btns">`;
+  const more = fields.filter(f => f.more);
+  h += `<div class="card"><form id="form" onsubmit="return false">${fields.filter(f => !f.more).map(field).join("")}${more.length ? `<details class="more" ${more.some(f => typed[f.name] || f.default) ? "open" : ""}><summary>Use other folders</summary>${more.map(field).join("")}</details>` : ""}<div class="btns">`;
   const label = s.status === "done" ? "Run again" : (s.button || "Continue");
   h += `<button class="b ${s.status === "done" ? "" : "p"}" id="run" ${busy || s.blocked ? "disabled" : ""}>${esc(label)}</button>`;
   if (s.optional && s.status !== "done" && s.status !== "skipped") h += `<button class="b" id="skip" ${busy ? "disabled" : ""}>Skip</button>`;
@@ -238,6 +288,7 @@ function renderStep() {
   $("#main").innerHTML = h;
   if (running) replayLog();
   $("#run").onclick = () => run(s);
+  document.querySelectorAll("[data-pick]").forEach(b => { b.onclick = () => pickFolder(document.getElementById(b.dataset.pick)); });
   if ($("#selfupd")) $("#selfupd").onclick = selfUpdate;
   if ($("#skip")) $("#skip").onclick = () => skip(s);
   if ($("#refresh")) $("#refresh").onclick = () => { lastError = ""; load(true); };
@@ -256,6 +307,7 @@ function values() {
 
 async function run(s) {
   lastError = "";
+  typed = values();
   const pw = $("#f-__password");
   try {
     const r = await api("/api/run", { step: s.id, values: values(), password: pw ? pw.value : "" });

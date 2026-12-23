@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/run", s.api(s.handleRun))
 	mux.HandleFunc("POST /api/skip", s.api(s.handleSkip))
 	mux.HandleFunc("GET /api/job", s.api(s.handleJob))
+	mux.HandleFunc("GET /api/folders", s.api(s.handleFolders))
 	mux.HandleFunc("POST /api/self-update", s.api(s.handleSelfUpdate))
 	mux.HandleFunc("POST /api/quit", s.api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, core.M{"ok": true})

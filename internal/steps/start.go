@@ -3,6 +3,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -143,8 +144,28 @@ func folderFields(c *Ctx) []Field {
 	if def == "" {
 		def = platform.DefaultRoot()
 	}
-	return []Field{{Name: "root", Label: "Folder for the media server", Type: "text", Default: def, Required: true,
-		Help: "Movies, shows, downloads and every app's settings go in here. Pick a drive with lots of free space - 4K films are 40-80 GB each."}}
+	fields := []Field{{Name: "root", Label: "Folder for the media server", Type: "folder", Default: def, Required: true,
+		Help: "Movies, shows, downloads and every app's settings go in here. Pick a drive with lots of free space - 4K films are often 20-60 GB each."}}
+	if runtime.GOOS != "windows" {
+		return fields // the containers see one folder, so everything has to be inside it
+	}
+	for _, one := range ownFolders {
+		f := Field{Name: one.key, Label: one.label, Type: "folder", Help: one.help, Hint: "Inside the folder above", More: true}
+		if c.St != nil {
+			f.Default = c.St.Folders[one.key]
+		}
+		fields = append(fields, f)
+	}
+	return fields
+}
+
+// ownFolders can be somewhere else than the main folder, for whoever has a library already or a second drive.
+var ownFolders = []struct{ key, label, help string }{
+	{"movies", "Movies", "You can pick a folder that has movies in it already."},
+	{"tv", "TV shows", ""},
+	{"anime", "Anime", ""},
+	{"anime_movies", "Anime movies", ""},
+	{"downloads", "Downloads", "Best on the same drive as your movies and shows: a finished download is then ready at once and takes its room only once."},
 }
 
 func runFolders(c *Ctx) error {
@@ -163,6 +184,19 @@ func runFolders(c *Ctx) error {
 			c.J.Info("Found an earlier setup in %s - continuing it", root)
 		} else {
 			st = core.New(root)
+		}
+	}
+	if !st.Docker() {
+		picked := map[string]string{}
+		for _, one := range ownFolders {
+			picked[one.key] = c.In[one.key]
+		}
+		before := st.Folders
+		if err := st.PickFolders(picked); err != nil {
+			return core.UserAction(err.Error())
+		}
+		if len(st.Deployed) > 0 && !maps.Equal(before, st.Folders) {
+			c.J.Warn("The folders changed. What is in the old ones stays there. Run the steps for Jellyfin, Sonarr, Radarr and qBittorrent again so they use the new ones")
 		}
 	}
 	st.PortOffset = c.Def.PortOffset
@@ -190,7 +224,13 @@ func runFolders(c *Ctx) error {
 		return err
 	}
 	c.SetStack(st)
-	c.J.OK("Library folders are in %s", filepath.Join(st.DataDir(), "media"))
+	for _, l := range core.Libraries {
+		c.J.OK("%s: %s", l.Folder, st.MediaDir(l.Key))
+		if !strings.EqualFold(filepath.VolumeName(st.MediaDir(l.Key)), filepath.VolumeName(st.DownloadsDir())) {
+			c.J.Info("That is another drive than the downloads, so each finished one is copied there and takes its room twice while it is shared")
+		}
+	}
+	c.J.OK("Downloads: %s", st.DownloadsDir())
 	return nil
 }
 

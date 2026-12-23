@@ -26,9 +26,9 @@ WizardStyle=modern dark
 Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
-; nothing to decide, so nothing is asked
+; asks where to put atlas the first time, and nothing else
 DisableWelcomePage=yes
-DisableDirPage=yes
+DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 CloseApplications=yes
