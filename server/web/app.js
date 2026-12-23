@@ -362,11 +362,14 @@ async function title(number, id) {
 
 /** the picture of something that isn't here, and its trailer over it: silent with words, and its own buttons for more */
 function preview(item) {
-  const box = el("div", { class: "preview" }, image(item.art));
-  atlas(`trailers?kind=${item.kind}&id=${encodeURIComponent(item.id)}`).then(([first]) => first && box.append(el("iframe", {
+  const box = el("div", { class: "preview loading" }, image(item.art), el("span", { role: "status" }, "Loading trailer…"));
+  const words = box.querySelector("span");
+  const ready = () => { box.classList.remove("loading"); words.remove(); };
+  atlas(`trailers?kind=${item.kind}&id=${encodeURIComponent(item.id)}`).then(([first]) => (first ? box.append(el("iframe", {
+    onload: ready,
     src: `https://www.youtube-nocookie.com/embed/${first}?autoplay=1&mute=1&cc_load_policy=1&cc_lang_pref=en&playsinline=1&rel=0`, title: `Trailer of ${item.name}`,
     // youtube only plays for a page that says where it is
-    referrerpolicy: "strict-origin-when-cross-origin", allow: "autoplay; encrypted-media; fullscreen; picture-in-picture" }))).catch(() => {});
+    referrerpolicy: "strict-origin-when-cross-origin", allow: "autoplay; encrypted-media; fullscreen; picture-in-picture" })) : ready())).catch(ready);
   return box;
 }
 

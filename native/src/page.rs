@@ -36,6 +36,8 @@ const ROUND: f32 = 10.0;
 const SIDE_ROW: f32 = 92.0;
 /// seconds a picture takes to fade in, and a page
 const FADE: f32 = 0.22;
+/// seconds the line of something that loads takes to cross its picture
+const SWEEP: f32 = 1.4;
 /// how strong the picture of a title is that isn't on this pc
 const FAINT_ART: f32 = 0.35;
 const TURN: f32 = 0.16;
@@ -173,6 +175,23 @@ pub fn card_picture(card: Rect) -> Rect {
     Rect { h: card.h - CARD_WORDS, ..card }
 }
 
+/// a preview takes a few seconds to come, and a picture that only stands there looks as if nothing happened
+fn preview_state(app: &mut App, canvas: &mut Canvas, picture: Rect, index: usize) {
+    let Some((words, coming)) = app.preview_words(index) else { return };
+    let wide = canvas.measure(words, font(13).bold(), 300.0).0;
+    let pill = Rect::new(picture.x + 12.0, picture.bottom() - 40.0, wide + 24.0, 28.0);
+    canvas.shade(pill, 14.0, 0.75);
+    canvas.text(words, Rect::new(pill.x + 12.0, pill.y + 5.0, wide + 2.0, 18.0), font(13).bold(), TEXT);
+    if coming {
+        // nobody knows how long it takes, so the line runs across instead of filling up
+        let part = picture.w * 0.3;
+        let at = app.shown_since.elapsed().as_secs_f32() / SWEEP % 1.0 * (picture.w + part) - part;
+        let (from, to) = (at.max(0.0), (at + part).min(picture.w));
+        canvas.fill(Rect::new(picture.x + from, picture.bottom() - 3.0, to - from, 3.0), ACCENT);
+    }
+    app.moving = true;
+}
+
 /// is it worth watching? a clip, the facts, and what it's about
 fn card(app: &mut App, canvas: &mut Canvas) {
     let Some(peek) = &app.peek else { return };
@@ -199,6 +218,8 @@ fn card(app: &mut App, canvas: &mut Canvas) {
     if age < 1.0 {
         return;
     }
+    let clip = app.entry(title);
+    preview_state(app, canvas, picture, clip);
     let item = &app.library.items[title];
     let (x, wide) = (goal.x + 16.0, goal.w - 32.0);
     let mut y = picture.bottom() + 13.0;
@@ -729,6 +750,9 @@ fn watch(app: &mut App, canvas: &mut Canvas, area: (f32, f32), title: usize) -> 
         app.moving |= age < FADE;
     }
     app.zones.push((video, Do::Video));
+    if !film {
+        preview_state(app, canvas, video, current);
+    }
 
     let mut y = video.bottom() + if film { BAR } else { 0.0 } + 18.0;
     let item = app.library.items[title].clone();
@@ -1167,6 +1191,8 @@ pub fn draw_bar(app: &App, canvas: &mut Canvas) {
         clock(player.duration * ((mouse.0 - line.x) / line.w) as f64)
     } else if let Some((_, name)) = named.iter().find(|(place, _)| over(*place)) {
         name.to_string()
+    } else if !player.showing {
+        "Loading\u{2026}".into()
     } else {
         let speed = if player.speed == 1.0 { String::new() } else { format!(" \u{b7} {}\u{d7}", player.speed) };
         let mut told = format!("{} / {}{speed}", clock(player.duration * share as f64), clock(player.duration));

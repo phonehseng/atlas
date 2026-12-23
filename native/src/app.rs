@@ -58,6 +58,8 @@ pub const HIDE_TIMER: usize = 2;
 /// runs only while another window covers this one
 pub const COVERED_TIMER: usize = 3;
 pub const PEEK_TIMER: usize = 4;
+/// how long a picture says that there is no trailer
+const NO_TRAILER: Duration = Duration::from_secs(3);
 /// the line in the search bar that shows where letters go
 pub const CARET_TIMER: usize = 5;
 /// how long the mouse rests on a title before its preview opens: passing over it on the way elsewhere shouldn't
@@ -153,8 +155,8 @@ pub enum Note {
     /// what a search found beyond the library, or None when there was no way to look
     Found(String, Option<Vec<Item>>),
     About(Box<Item>),
-    /// a title's id and its trailer
-    Trailer(String, Trailer),
+    /// a title's id and its trailer, or that there is none
+    Trailer(String, Option<Trailer>),
     Guide(Box<Guide>),
     /// everything being downloaded, whenever something about it changes
     Getting(Vec<Wanted>),
@@ -241,6 +243,8 @@ pub struct App {
     trailers: Sender<Wish>,
     /// the sound of clips, until atlas is closed
     clip_sound: bool,
+    /// the title whose trailer is being fetched, since when, and whether there turned out to be none
+    seeking: Option<(String, Instant, bool)>,
     /// the last title whose trailer was found a second time
     found_again: String,
     orders: Sender<Order>,
@@ -362,6 +366,7 @@ impl App {
             asks,
             trailers,
             clip_sound: false,
+            seeking: None,
             found_again: String::new(),
             orders,
             getting: Vec::new(),
@@ -853,13 +858,37 @@ impl App {
         }
     }
 
-    fn ask_for_trailer(&self, index: usize) {
+    fn ask_for_trailer(&mut self, index: usize) {
         let item = &self.library.items[index];
+        // opening a title from its card asks again, while the first answer is still on its way
+        if !self.seeking.as_ref().is_some_and(|(id, _, none)| *id == item.id && !none) {
+            self.seeking = Some((item.id.clone(), Instant::now(), false));
+        }
+        self.dirty = true;
         let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: false });
     }
 
+    /// what the picture of this title says while its preview isn't there yet, and whether it is still coming
+    pub fn preview_words(&self, index: usize) -> Option<(&'static str, bool)> {
+        let item = &self.library.items[index];
+        if let Some(player) = self.player.as_ref().filter(|player| player.item == index && player.mode == Mode::Clip) {
+            return (!player.showing).then_some((if player.trailer { "Loading trailer\u{2026}" } else { "Loading preview\u{2026}" }, true));
+        }
+        match self.seeking.as_ref().filter(|one| item.missing && one.0 == item.id)? {
+            (_, _, false) => Some(("Loading trailer\u{2026}", true)),
+            (_, since, true) => (since.elapsed() < NO_TRAILER).then_some(("No trailer found", false)),
+        }
+    }
+
     /// it took a moment to find, so somebody may be elsewhere by now
-    fn show_trailer(&mut self, id: &str, trailer: &Trailer) {
+    fn show_trailer(&mut self, id: &str, trailer: Option<&Trailer>) {
+        let Some(trailer) = trailer else {
+            if let Some(seeking) = self.seeking.as_mut().filter(|one| one.0 == id) {
+                *seeking = (id.to_string(), Instant::now(), true);
+                self.dirty = true;
+            }
+            return;
+        };
         let title = match (&self.peek, &self.view) {
             (Some(peek), _) => peek.title,
             (None, View::Title(_)) => self.current,
@@ -1075,7 +1104,7 @@ impl App {
                     self.library.describe(*item);
                     self.dirty = true;
                 }
-                Note::Trailer(id, trailer) => self.show_trailer(&id, &trailer),
+                Note::Trailer(id, trailer) => self.show_trailer(&id, trailer.as_ref()),
                 Note::Guide(guide) => {
                     self.guide = Some(guide);
                     self.dirty = true;
@@ -1186,6 +1215,9 @@ impl App {
     fn video_event(&mut self, event: Event) {
         let Some(player) = &mut self.player else { return };
         let clip = player.mode == Mode::Clip;
+        if matches!(event, Event::Showing) {
+            self.seeking = None;
+        }
         let only_moved = matches!(event, Event::Position(_));
         let in_intro = player.intro_end().is_some();
         let then = player.event(&mut self.library, event);
@@ -1207,6 +1239,7 @@ impl App {
                 let item = &self.library.items[player.item];
                 crate::log::write(&format!("the clip of {} couldn't be played", item.name));
                 // now and then the site names a place that turns out to be closed
+                self.seeking = player.trailer.then(|| (item.id.clone(), Instant::now(), self.found_again == item.id));
                 if player.trailer && self.found_again != item.id {
                     self.found_again = item.id.clone();
                     let _ = self.trailers.send(Wish { id: item.id.clone(), kind: item.kind, again: true });

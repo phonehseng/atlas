@@ -71,9 +71,7 @@ fn work(home: &Path, wishes: &Receiver<Wish>, post: &Post) {
                 found.ok()
             }
         };
-        if let Some(trailer) = trailer {
-            post.send(Note::Trailer(id, trailer));
-        }
+        post.send(Note::Trailer(id, trailer));
     }
 }
 
