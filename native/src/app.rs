@@ -1,19 +1,21 @@
 //! the window's state and what clicks, keys and the video do to it
 use crate::art::{Art, Pixels};
 use crate::autostart;
+use crate::checkup;
 use crate::discover::{Ask, Guide};
 use crate::fill::Keeper;
 use crate::frames::{self, Frame, Spot};
 use crate::get::{Change, Order, Stage, Wanted};
 use crate::gone::Gone;
 use crate::gfx::{Canvas, Factories, Rect};
+use crate::health::Check;
 use crate::keep::{self, Keep};
 use crate::library::{Item, Kind, Library, Shelf};
 use crate::menu::{Entry, Pick};
 use crate::mpv::Event;
 use crate::nas;
 use crate::page;
-use crate::player::{Mode, Player, Then, Tracks, wanted_track};
+use crate::player::{Mode, Player, SUBTITLE_SIZES, Then, Tracks, wanted_track};
 use crate::settings::Settings;
 use crate::sources::Source;
 use crate::space::{self, Candidate, Saver};
@@ -43,6 +45,8 @@ pub const WM_NOTE: u32 = WM_APP + 1;
 pub const WM_TRACKS: u32 = WM_APP + 2;
 /// open windows' folder picker, for the same reason
 pub const WM_FOLDER: u32 = WM_APP + 3;
+/// with it: the folder is for copies from the nas
+pub const KEPT: usize = 1;
 /// the download programs are closed, so the app can end
 pub const WM_CLOSED: u32 = WM_APP + 4;
 /// open windows' save or open dialog for the list of sources (wparam: 1 to save)
@@ -72,6 +76,11 @@ const CONTROLS_STAY: Duration = Duration::from_millis(2500);
 const INTRO_STAY: Duration = Duration::from_secs(6);
 /// the click that closes a menu also reaches the picture behind it, where it would pause
 const AFTER_MENU: Duration = Duration::from_millis(250);
+/// the choices about playing, by their names in the settings
+const WATCHING: [&str; 10] =
+    ["fullscreen_on_play", "autoplay_next", "skip_intros", "credits_mini", "previews", "subtitles", "sub_size", "sound_language", "upscaling", "hwdec"];
+/// the others that say something to a person who helps
+const ELSEWHERE: [&str; 6] = ["download_size", "get_here", "use_vpn", "vpn_whole_pc", "save_space", "delete_watched"];
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const SKIP: f64 = 10.0;
 /// the genres a page that goes on takes turns with
@@ -104,10 +113,33 @@ pub enum View {
     /// the vpn only downloads use
     Vpn,
     Settings,
+    /// where the films and shows are
+    Folders,
+    /// everything about playing
+    Watching,
+    /// how sharp downloads are, and the way to the pages about them
+    Downloads,
+    /// what works and what doesn't
+    Fix,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    /// one of the choices in the settings, by its name there
+    Choose(&'static str, Value),
+    /// a language for subtitles, empty for none at all, or None for what fits the video
+    Subtitles(Option<String>),
+    /// everything about playing back to how it was
+    UsualWatching,
+    RemoveFolder(String),
+    LookAgain,
+    /// true: asks for a folder for copies from the nas. false: any with room
+    KeepFolder(bool),
+    /// true: opens the download programs for it
+    CheckUp(bool),
+    RestartPrograms,
+    FreshPictures,
+    Report,
     Go(View),
     /// to the page before this one, where it was left
     Back,
@@ -206,6 +238,8 @@ pub enum Note {
     Autostart(autostart::State),
     /// what came of looking for new episodes
     NewEpisodes(String),
+    /// a part of what was looked at, and how it is
+    Checkup(Vec<Check>),
     /// the vpn was set up, or why not
     Tunnel(Option<String>),
     /// the sites, and a sentence when something is to be said
@@ -303,6 +337,9 @@ pub struct App {
     /// what came of looking for new episodes, or that it is on its way
     pub new_episodes: String,
     pub sources: Vec<Source>,
+    /// what the last look at everything found, and how many answers are still on their way
+    pub checks: Vec<Check>,
+    pub checking: u8,
     /// waiting for the list of sources to change
     pub asking: bool,
     /// the vpn that is being set up, and what went wrong with it
@@ -434,6 +471,8 @@ impl App {
             space: space::State::default(),
             autostart: autostart::State::default(),
             new_episodes: String::new(),
+            checks: Vec::new(),
+            checking: 0,
             sources: Vec::new(),
             asking: false,
             provider: None,
@@ -504,6 +543,56 @@ impl App {
         self.dirty = true;
         match action {
             Do::Go(view) => self.go(view),
+            Do::Choose(key, value) => self.choose(key, value),
+            Do::Subtitles(language) => {
+                let mut choice = self.settings.map("subtitles");
+                match language {
+                    None => choice.clear(),
+                    Some(name) => {
+                        choice.insert("on".into(), (!name.is_empty()).into());
+                        // turned off, the language is kept for when they come back on
+                        if !name.is_empty() {
+                            choice.insert("name".into(), name.into());
+                        }
+                    }
+                }
+                self.settings.set("subtitles", choice.into());
+            }
+            Do::UsualWatching => {
+                self.settings.forget(&WATCHING);
+                for (key, usual) in [("sub_size", 1.0.into()), ("sound_language", "".into()), ("upscaling", "auto".into()), ("hwdec", true.into())] {
+                    self.choose(key, usual);
+                }
+            }
+            Do::RemoveFolder(folder) => {
+                let rest: Vec<Value> = self.settings.list("library_folders").into_iter().filter(|one| one != folder.as_str()).collect();
+                self.settings.set("library_folders", rest.into());
+                self.keeper.leave_folder(folder.into(), self.settings.folders());
+            }
+            Do::LookAgain => {
+                self.notice = "Looking\u{2026} New videos show up by themselves.".into();
+                self.keeper.look();
+            }
+            Do::KeepFolder(true) => {
+                let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(KEPT), LPARAM(0)) };
+            }
+            Do::KeepFolder(false) => self.keep_in(None),
+            Do::CheckUp(open) => self.check_up(Order::Checkup(open)),
+            Do::RestartPrograms if !self.downloading().is_empty() => {
+                self.notice = "Something is being downloaded. Wait until it is done, then try again.".into();
+                self.scroll_to = 0.0;
+            }
+            Do::RestartPrograms => self.check_up(Order::Restart),
+            Do::FreshPictures => {
+                self.notice = "Looking up every title. The pictures show up one after the other.".into();
+                self.scroll_to = 0.0;
+                self.art.retry();
+                self.keeper.look_up_again();
+            }
+            Do::Report => {
+                self.report();
+                self.scroll_to = 0.0;
+            }
             Do::Back => self.go_back(),
             Do::Search => {
                 self.go(View::Search);
@@ -646,6 +735,82 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(self.window), WM_FOLDER, WPARAM(0), LPARAM(0)) };
             }
         }
+    }
+
+    /// keeps it, and tells a video that is open
+    fn choose(&mut self, key: &'static str, value: Value) {
+        self.settings.set(key, value.clone());
+        let Some(player) = &mut self.player else { return };
+        match key {
+            "sub_size" => player.set_subtitle_size(value.as_f64().unwrap_or(1.0)),
+            "sound_language" => player.prefer_sound(value.as_str().unwrap_or_default()),
+            "upscaling" => player.choose_upscaling(upscale::Wish::from_word(value.as_str().unwrap_or_default())),
+            "hwdec" => player.use_graphics_card(value != false),
+            _ => {}
+        }
+    }
+
+    pub fn keep_in(&mut self, folder: Option<String>) {
+        self.settings.set("keep_folder", folder.clone().unwrap_or_default().into());
+        self.keep.use_folder(folder.map(Into::into));
+        self.dirty = true;
+    }
+
+    /// new things are got by the nas, so the programs on this pc don't matter
+    pub fn checks_nas(&self) -> bool {
+        nas::known() && !self.settings.flag("get_here", false)
+    }
+
+    /// looks at everything. `programs` is what to do with the download programs meanwhile
+    fn check_up(&mut self, programs: Order) {
+        if self.checking > 0 {
+            return;
+        }
+        self.notice.clear();
+        self.checks.clear();
+        self.checking = 1;
+        let here = !self.checks_nas();
+        if here {
+            self.checking += 1;
+            let _ = self.orders.send(programs);
+        }
+        let files = || self.library.items.iter().filter(|item| !item.missing && item.kind != Kind::Series);
+        let mut disks: Vec<PathBuf> = files().filter_map(|item| checkup::disk_of(&item.path)).collect();
+        disks.sort();
+        disks.dedup();
+        let facts = checkup::Facts {
+            folders: self.settings.folders(),
+            disks,
+            videos: files().count(),
+            nas: self.nas_state.known.as_ref().map(|(name, _)| (name.clone(), self.nas_state.reachable)),
+            downloads: here,
+            use_vpn: self.settings.flag("use_vpn", true),
+            plays: crate::mpv::is_there(),
+        };
+        checkup::start(facts, self.post.clone());
+    }
+
+    /// a text file that opens right away, so the person sees what is in it before giving it to anybody
+    fn report(&mut self) {
+        let mut private: Vec<String> = ["USERPROFILE", "USERNAME", "COMPUTERNAME"].iter().filter_map(|name| std::env::var(name).ok()).collect();
+        private.extend([self.settings.text("user_name"), self.nas_address.clone()]);
+        private.extend(self.nas_state.known.iter().flat_map(|(name, person)| [name.clone(), person.clone()]));
+        let choices: Vec<(&str, String)> = WATCHING.iter().chain(&ELSEWHERE).filter_map(|key| self.settings.value(key).map(|value| (*key, value.to_string()))).collect();
+        let log = std::fs::read_to_string(self.settings.folder.join("logs").join("atlas.log")).unwrap_or_default();
+        let text = checkup::report(&self.checks, &choices, &log, &private);
+        // a test has no business on somebody's desktop
+        let place = if cfg!(debug_assertions) { None } else { checkup::desktop() };
+        let file = place.unwrap_or_else(|| self.settings.folder.clone()).join("Atlas report.txt");
+        self.notice = match std::fs::write(&file, text) {
+            Ok(()) => {
+                open_page(&file.to_string_lossy());
+                format!("Saved as {}. Names, addresses and passwords aren't in it. Titles you watched or got can be, so read it before you send it.", file.display())
+            }
+            Err(why) => {
+                crate::log::write(&format!("the report wasn't saved: {why}"));
+                "The report couldn't be saved.".into()
+            }
+        };
     }
 
     fn ask_nas(&self, ask: nas::Ask) {
@@ -851,6 +1016,8 @@ impl App {
         self.show(view, 0.0);
         match self.view {
             View::Sources => self.change_sources(Change::Show),
+            View::Fix => self.check_up(Order::Checkup(false)),
+            View::Folders => self.notice.clear(),
             View::Vpn => {
                 self.tunnel = tunnel::private_name();
                 self.own_vpn = vpn::Vpn::own_program();
@@ -871,6 +1038,10 @@ impl App {
         if let Some((view, scroll)) = self.back.pop() {
             self.leave_page();
             self.show(view, scroll);
+            // somebody comes back from the page where it can be fixed
+            if self.view == View::Fix {
+                self.check_up(Order::Checkup(false));
+            }
         }
     }
 
@@ -1308,6 +1479,11 @@ impl App {
                     self.autostart = state;
                     self.dirty = true;
                 }
+                Note::Checkup(list) => {
+                    self.checks.extend(list);
+                    self.checking = self.checking.saturating_sub(1);
+                    self.dirty = true;
+                }
                 Note::NewEpisodes(words) => {
                     self.new_episodes = words;
                     self.dirty = true;
@@ -1444,6 +1620,7 @@ impl App {
             self.seeking = None;
         }
         let only_moved = matches!(event, Event::Position(_));
+        player.small_credits = self.settings.flag("credits_mini", true);
         let in_intro = player.intro_end().is_some();
         let then = player.event(&mut self.library, event);
         let intro_began = !in_intro && player.intro_end().is_some();
@@ -1477,7 +1654,14 @@ impl App {
             }
         }
         self.place_video();
-        if intro_began && then == Then::Nothing {
+        let skips = intro_began && self.settings.flag("skip_intros", false);
+        if skips
+            && let Some(player) = self.player.as_mut().filter(|player| !player.intro_skipped)
+            && let Some(end) = player.intro_end()
+        {
+            player.intro_skipped = true;
+            player.seek(end);
+        } else if intro_began && then == Then::Nothing {
             self.show_controls();
             self.controls_until = Some(Instant::now() + INTRO_STAY);
         }
@@ -1554,8 +1738,8 @@ impl App {
         menu.extend(of_kind("sub"));
         menu.push(Entry::Choice("Open a subtitle file\u{2026}".into(), false, Pick::SubtitleFile));
         if shown {
-            let size = |name: &str, size: f64| Entry::Choice(name.into(), player.subtitle_size == size, Pick::SubtitleSize(size));
-            menu.push(Entry::More("Size".into(), vec![size("Small", 0.75), size("Normal", 1.0), size("Large", 1.35), size("Very large", 1.75)]));
+            let sizes = SUBTITLE_SIZES.iter().map(|(name, size)| Entry::Choice((*name).into(), player.subtitle_size == *size, Pick::SubtitleSize(*size)));
+            menu.push(Entry::More("Size".into(), sizes.collect()));
             let delay = player.subtitle_delay;
             let now = match delay {
                 0.0 => "As in the file".into(),
@@ -2402,7 +2586,7 @@ impl App {
     }
 }
 
-fn method_name(method: Method) -> &'static str {
+pub fn method_name(method: Method) -> &'static str {
     match method {
         Method::Anime => "Anime4K",
         Method::Nvidia => "NVIDIA super resolution",

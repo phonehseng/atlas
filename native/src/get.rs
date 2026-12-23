@@ -3,6 +3,7 @@
 use crate::app::{Note, Post};
 use crate::discover;
 use crate::gone::{self, Gone};
+use crate::health::{self, Check, Fix};
 use crate::helpers::{Helpers, Trouble};
 use crate::http::Server;
 use crate::library::{Item, Kind, now};
@@ -46,12 +47,21 @@ const NEW: f64 = 90.0;
 /// why a page can't do its work now, as a sentence for the person
 fn trouble(why: Trouble) -> String {
     match why {
-        Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
+        Trouble::Missing => "Atlas needs a few free programs first. Set them up under Settings, Downloads.".into(),
         Trouble::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Try again in a moment.".into(),
-        Trouble::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, under Settings. Then try again.".into(),
+        Trouble::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, under Settings, Downloads. Then try again.".into(),
         Trouble::Vpn(name, _) => format!("Connect {name} first, then try again."),
         Trouble::Other(why) => why,
     }
+}
+
+fn broken(why: Trouble) -> Check {
+    let (words, fix) = match why {
+        Trouble::Missing => ("They aren't set up yet. Atlas plays what you have without them, and needs them to download.".into(), Fix::Programs),
+        Trouble::Vpn(..) => (trouble(why), Fix::Vpn),
+        Trouble::Other(why) => (why, Fix::Restart),
+    };
+    Check::bad("Download programs", words, fix)
 }
 
 /// the numbers of the episodes that came out on this day or later
@@ -87,6 +97,12 @@ pub enum Order {
     /// look for the newest episodes of every followed show, once
     #[cfg_attr(not(windows), allow(dead_code))]
     LookNow,
+    /// whether the programs can do their work. true: opens them for that
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Checkup(bool),
+    /// closes the programs and opens them again
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Restart,
     /// the sites downloads come from
     Sources(Change),
     /// the vpn was set up anew, so it is looked for again
@@ -437,6 +453,19 @@ impl Getter {
                 self.last_busy = Instant::now();
                 self.post.send(Note::NewEpisodes(words));
             }
+            Order::Checkup(open) => {
+                let list = self.check_up(open);
+                self.last_busy = Instant::now();
+                self.post.send(Note::Checkup(list));
+            }
+            Order::Restart => {
+                let list = match self.helpers().restart() {
+                    Ok(()) => health::programs(self.helpers()),
+                    Err(why) => vec![broken(why)],
+                };
+                self.last_busy = Instant::now();
+                self.post.send(Note::Checkup(list));
+            }
             Order::Sources(change) => {
                 let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
                 self.post.send(Note::Sources(list, words));
@@ -469,6 +498,20 @@ impl Getter {
         let answer = server.call("POST", "/api/v3/command", Some(&json!({"name": "EpisodeSearch", "episodeIds": new}).to_string())).map_err(failed)?;
         self.looking = serde_json::from_slice::<Value>(&answer).ok().and_then(|one| one["id"].as_i64());
         Ok(words)
+    }
+
+    fn check_up(&mut self, open: bool) -> Vec<Check> {
+        if open && let Err(why) = self.helpers().start() {
+            return vec![broken(why)];
+        }
+        let helpers = self.helpers();
+        if !helpers.complete() {
+            return vec![broken(Trouble::Missing)];
+        }
+        if !helpers.awake() {
+            return vec![Check::good("Download programs", "Ready. They are closed until you get something.")];
+        }
+        health::programs(helpers)
     }
 
     /// the programs stay open until sonarr is through with it

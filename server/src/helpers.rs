@@ -52,6 +52,16 @@ impl Helpers {
         if self.complete() { Ok(()) } else { Err(Trouble::Missing) }
     }
 
+    /// always on
+    pub fn awake(&self) -> bool {
+        true
+    }
+
+    /// their containers are docker's to restart
+    pub fn restart(&mut self) -> Result<(), Trouble> {
+        self.start()
+    }
+
     /// none was started by atlas, so none is closed by it
     pub fn any_ours(&self) -> bool {
         false

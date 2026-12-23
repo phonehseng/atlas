@@ -415,6 +415,28 @@ impl Helpers {
         self.save_ours();
     }
 
+    /// they all run now, whoever started them
+    pub fn awake(&self) -> bool {
+        ESSENTIAL.iter().all(|id| self.parts.iter().any(|part| part.id == *id && part.listens()))
+    }
+
+    /// closes them and opens them again, also the ones that always run. those keep running afterwards
+    pub fn restart(&mut self) -> Result<(), Trouble> {
+        let before: Vec<(bool, bool)> = self.parts.iter().map(|part| (part.running(), part.ours)).collect();
+        for (part, (running, _)) in self.parts.iter_mut().zip(&before) {
+            part.ours = *running && part.may_stop();
+        }
+        self.stop();
+        let answer = self.start();
+        for (part, (running, ours)) in self.parts.iter_mut().zip(&before) {
+            if *running {
+                part.ours = *ours;
+            }
+        }
+        self.save_ours();
+        answer
+    }
+
     /// after a crash atlas still knows what it started, unless windows started everything anew since
     fn remember_ours(&mut self) {
         let kept: Value = std::fs::read(&self.memory).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();

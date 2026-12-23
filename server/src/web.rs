@@ -5,6 +5,7 @@ use crate::discover;
 use crate::follow;
 use crate::get::{self, Order, Stage, Wanted};
 use crate::gone::{self, Gone};
+use crate::health;
 use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::library::{Item, Kind};
@@ -143,6 +144,11 @@ impl Desk {
                 Ok(names) => (200, names.into()),
                 Err(_) => (502, Value::Null),
             },
+            // the page shows this under its settings, and atlas on a pc among its own checks
+            (Method::Get, "/api/health") if person.decides => {
+                let list = health::programs(&Helpers::find(std::path::Path::new(""), true));
+                (200, list.iter().map(|one| json!({"name": one.name, "words": one.words, "good": one.good})).collect())
+            }
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),
             (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),

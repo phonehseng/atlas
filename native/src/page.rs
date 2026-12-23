@@ -1,4 +1,6 @@
 //! what the window shows: dark, quiet pages of pictures, and a watch page with the list beside the video
+mod prefs;
+
 use crate::app::{App, Do, View};
 use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
@@ -61,6 +63,7 @@ const ADD: &str = "\u{e710}";
 const FOLDER: &str = "\u{e8b7}";
 const DONE: &str = "\u{e73e}";
 const BIN: &str = "\u{e74d}";
+const WARNING: &str = "\u{e7ba}";
 const MINI: &str = "\u{ee49}";
 const LARGER: &str = "\u{ee47}";
 const CLOSE: &str = "\u{e711}";
@@ -150,7 +153,11 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         View::Programs => programs(app, canvas, area),
         View::Vpn => vpn(app, canvas, area),
         View::Nas => nas(app, canvas, area),
-        View::Settings => settings(app, canvas, area),
+        View::Settings => prefs::settings(app, canvas, area),
+        View::Folders => prefs::folders(app, canvas, area),
+        View::Watching => prefs::watching(app, canvas, area),
+        View::Downloads => prefs::downloads(app, canvas, area),
+        View::Fix => prefs::fix(app, canvas, area),
     };
     app.deepest = (height - area.1).max(0.0);
     let age = app.shown_since.elapsed().as_secs_f32();
@@ -374,32 +381,31 @@ fn go_on(app: &mut App, canvas: &mut Canvas, place: Rect) -> f32 {
     place.y + 22.0
 }
 
-/// what a person sets once and forgets
-fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
-    let (left, usable) = column(area.0);
-    let mut y = TOP + 8.0;
-    canvas.text("Settings", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
-    y += 56.0;
-    let wide = usable.min(640.0);
-    for (n, (name, about, view)) in [
-        ("Your NAS", "Connect to it, and choose where downloads go.", View::Nas),
-        ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
-        ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
-        ("Download programs", "Whether they always run, or only while Atlas needs them.", View::Programs),
-        ("Save space", "Makes what you have watched smaller, or deletes it.", View::Space),
+/// with a nas: whether new things are downloaded there or here
+fn where_to(app: &mut App, canvas: &mut Canvas, (left, mut y, wide): (f32, f32, f32)) -> f32 {
+    y += 6.0;
+    canvas.text("New downloads go to", Rect::new(left, y, wide, 28.0), font(20).bold(), TEXT);
+    y += 40.0;
+    let here = app.settings.flag("get_here", false);
+    for (n, (name, about, to_here)) in [
+        ("Your NAS", "It downloads by itself, even while this PC is off.", false),
+        ("This PC", "Plays without the NAS, for example on a laptop you take along.", true),
     ]
     .into_iter()
     .enumerate()
     {
-        let row = Rect::new(left, y, wide, 68.0);
-        let glow = app.glow(GLOW_SETTING + n as u64, row.holds(app.mouse.0, app.mouse.1));
-        canvas.round(row, ROUND, mix(PANEL, RAISED, glow));
-        canvas.text(name, Rect::new(left + 20.0, y + 13.0, wide - 40.0, 22.0), font(15).bold(), TEXT);
-        canvas.text(about, Rect::new(left + 20.0, y + 35.0, wide - 40.0, 20.0), font(13), SOFT);
-        app.zones.push((row, Do::Go(view)));
-        y += 78.0;
+        let row = Rect::new(left, y, wide, 64.0);
+        let glow = app.glow(GLOW_SETTING + 300 + n as u64, row.holds(app.mouse.0, app.mouse.1));
+        canvas.round(row, ROUND, if here == to_here { RAISED } else { mix(PANEL, RAISED, glow) });
+        canvas.text(name, Rect::new(left + 20.0, y + 11.0, wide - 80.0, 22.0), font(15).bold(), TEXT);
+        canvas.text(about, Rect::new(left + 20.0, y + 33.0, wide - 80.0, 20.0), font(13), SOFT);
+        if here == to_here {
+            canvas.text(DONE, Rect::new(row.right() - 40.0, y + 23.0, 20.0, 20.0), icon(16), ACCENT);
+        }
+        app.zones.push((row, Do::GetHere(to_here)));
+        y += 74.0;
     }
-    y + EDGE
+    y
 }
 
 /// atlas on a nas: finding it, letting this pc in, and leaving it again
@@ -422,28 +428,7 @@ fn nas(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         };
         say(canvas, &mut y, &words, font(15).wrap(), 0xdcdce2);
         say(canvas, &mut y, "Going somewhere with slow internet? Open a movie or a season and press Keep on this PC.", font(15).wrap(), SOFT);
-        y += 6.0;
-        canvas.text("New downloads go to", Rect::new(left, y, wide, 28.0), font(20).bold(), TEXT);
-        y += 40.0;
-        let here = app.settings.flag("get_here", false);
-        for (n, (name, about, to_here)) in [
-            ("Your NAS", "It downloads by itself, even while this PC is off.", false),
-            ("This PC", "Plays without the NAS, for example on a laptop you take along.", true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let row = Rect::new(left, y, wide, 64.0);
-            let glow = app.glow(GLOW_SETTING + 300 + n as u64, row.holds(app.mouse.0, app.mouse.1));
-            canvas.round(row, ROUND, if here == to_here { RAISED } else { mix(PANEL, RAISED, glow) });
-            canvas.text(name, Rect::new(left + 20.0, y + 11.0, wide - 80.0, 22.0), font(15).bold(), TEXT);
-            canvas.text(about, Rect::new(left + 20.0, y + 33.0, wide - 80.0, 20.0), font(13), SOFT);
-            if here == to_here {
-                canvas.text(DONE, Rect::new(row.right() - 40.0, y + 23.0, 20.0, 20.0), icon(16), ACCENT);
-            }
-            app.zones.push((row, Do::GetHere(to_here)));
-            y += 74.0;
-        }
+        y = where_to(app, canvas, (left, y, wide));
         y += 8.0;
         quiet_button(app, canvas, left - 16.0, y, "Disconnect", Do::NasLeave);
         return 0.0;

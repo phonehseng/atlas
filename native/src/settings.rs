@@ -20,6 +20,11 @@ impl Settings {
         Self { folder, values }
     }
 
+    /// None: nobody ever chose
+    pub fn value(&self, key: &str) -> Option<&Value> {
+        self.values.get(key).filter(|value| !value.is_null())
+    }
+
     pub fn text(&self, key: &str) -> String {
         self.values.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
     }
@@ -53,6 +58,13 @@ impl Settings {
     pub fn set_secret(&mut self, key: &str, secret: &str) {
         let sealed = if secret.is_empty() { None } else { protect(secret) };
         self.set(key, sealed.map(|sealed| encode_base64(&sealed)).unwrap_or_default().into());
+    }
+
+    /// back to how it is for somebody who never chose anything
+    pub fn forget(&mut self, keys: &[&str]) {
+        for key in keys {
+            self.set(key, Value::Null);
+        }
     }
 
     /// changes one value and leaves everything else in the file alone, also what another version put there

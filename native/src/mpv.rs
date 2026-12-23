@@ -448,6 +448,11 @@ fn text(value: &str) -> CString {
     CString::new(value.replace('\0', "")).unwrap_or_default()
 }
 
+/// the part that plays videos is where it should be
+pub fn is_there() -> bool {
+    dll_path().exists()
+}
+
 fn dll_path() -> std::path::PathBuf {
     let beside = std::env::current_exe().unwrap_or_default().with_file_name("libmpv-2.dll");
     std::env::var_os("ATLAS_MPV").map(Into::into).unwrap_or(beside)

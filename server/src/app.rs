@@ -1,12 +1,14 @@
 //! what the shared parts report to: here it is only kept, for whoever asks next
 use crate::autostart;
 use crate::get::Wanted;
+use crate::health::Check;
 use crate::library::Item;
 use crate::sources::Source;
 use std::sync::{Arc, Mutex};
 
 pub enum Note {
     NewEpisodes(String),
+    Checkup(Vec<Check>),
     Suggestions(Vec<Item>),
     More(Option<Vec<Item>>),
     Found(String, Option<Vec<Item>>),

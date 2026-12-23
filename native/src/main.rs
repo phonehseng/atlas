@@ -3,6 +3,7 @@
 mod app;
 mod art;
 mod autostart;
+mod checkup;
 mod credits;
 mod discover;
 mod fill;
@@ -10,6 +11,7 @@ mod frames;
 mod get;
 mod gfx;
 mod gone;
+mod health;
 mod helpers;
 mod http;
 mod jellyfin;
@@ -268,7 +270,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         }
         WM_FOLDER => {
             if let Some(folder) = choose_folder(window) {
-                with_app(|app| app.use_folder(folder));
+                with_app(|app| if wparam.0 == app::KEPT { app.keep_in(Some(folder)) } else { app.use_folder(folder) });
             }
             Some(())
         }

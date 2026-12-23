@@ -299,6 +299,38 @@ async function tidy() {
   }
 }
 
+/** looks whether downloading works, and says what is wrong */
+function health() {
+  const found = el("div");
+  const button = el("button", { class: "main", onclick: async () => {
+    button.disabled = true;
+    found.replaceChildren(el("p", { class: "soft" }, "Looking at everything…"));
+    try {
+      const checks = await atlas("health");
+      // what is wrong comes first
+      checks.sort((a, b) => a.good - b.good);
+      found.replaceChildren(...checks.map((one) => el("p", {}, el("b", { class: one.good ? "" : "alert" }, `${one.good ? "✓" : "!"} ${one.name}`), el("br"), el("span", { class: "soft" }, one.words))));
+    } catch {
+      found.replaceChildren(el("p", { class: "alert" }, "Atlas on the NAS isn't answering. Restarting the NAS usually helps."));
+    }
+    button.disabled = false;
+  } }, "Check now");
+  return el("section", { style: "max-width:640px" }, el("h1", {}, "Fix a problem"),
+    el("p", {}, "Atlas checks its download programs, their connection and the disk, and says what to do."), el("div", { class: "buttons" }, button), found);
+}
+
+/** what to go on with: half-watched films, and for each show only the episode after the last one that was watched */
+function goingOn(half, history, next) {
+  const last = new Map(); // the show, and the episode of it that was watched last
+  for (const one of history) if (one.UserData?.LastPlayedDate && !last.has(one.SeriesName)) last.set(one.SeriesName, one);
+  const shows = [...last].map(([name, one]) => ({
+    at: one.UserData.LastPlayedDate,
+    item: one.UserData.PlaybackPositionTicks > 0 ? one : next.find((other) => other.SeriesName === name),
+  }));
+  const films = half.filter((one) => one.Type !== "Episode").map((item) => ({ at: item.UserData?.LastPlayedDate || "", item }));
+  return [...films, ...shows].filter((one) => one.item).sort((a, b) => b.at.localeCompare(a.at)).map((one) => one.item);
+}
+
 async function settings(number) {
   const code = el("input", { inputmode: "numeric", maxlength: "7", placeholder: "Code", "aria-label": "Code", autocomplete: "off" });
   const pc = el("section", { style: "max-width:640px" }, el("h1", {}, "Connect a PC"),
@@ -309,7 +341,7 @@ async function settings(number) {
       if (digits.length === 6) location.hash = "#/connect/" + digits; else code.focus();
     } }, code, el("button", { class: "main" }, "Next")));
   const { decides } = await atlas("getting");
-  // deleting is for those who may decide about the library
+  // checking and deleting is for those who may decide about the library
   if (!decides) return show(number, pc);
   let { since } = await atlas("tidy");
   const button = el("button", { onclick: async () => {
@@ -321,7 +353,7 @@ async function settings(number) {
   const words = el("p", { class: "soft" });
   const paint = () => { button.textContent = since ? "Turn off" : "Turn on"; button.className = since ? "" : "main"; };
   paint();
-  show(number, pc, el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
+  show(number, pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
     el("div", { class: "buttons" }, button), words));
@@ -329,16 +361,16 @@ async function settings(number) {
 
 async function home(number) {
   const coming = atlas("coming").catch(() => []);
-  const [carry, next, latest, have] = await Promise.all([
-    list(`/UserItems/Resume?userId=${user()}&limit=12&mediaTypes=Video`), list(`/Shows/NextUp?userId=${user()}&limit=12`),
+  const [half, history, next, latest, have] = await Promise.all([
+    list(`/UserItems/Resume?userId=${user()}&limit=40&mediaTypes=Video`),
+    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Episode&sortBy=DatePlayed&sortOrder=Descending&limit=200`), list(`/Shows/NextUp?userId=${user()}&limit=40`),
     jelly(`/Items/Latest?userId=${user()}&limit=20&fields=ProviderIds`), owned()]);
-  const known = new Set(carry.map((item) => item.Id));
   // sonarr may take a moment, and the page doesn't wait for it
   const later = el("div");
   coming.then((episodes) => later.append(...[shelf("Coming up", episodes.map(upcoming))].filter(Boolean)));
   const more = el("div", { class: "grid" });
   const end = el("div", { style: "height:1px" });
-  if (!show(number, getting(), shelf("Continue watching", [...carry, ...next.filter((item) => !known.has(item.Id))].map(card)), shelf("New here", piles(latest, have.items)), later,
+  if (!show(number, getting(), shelf("Continue watching", goingOn(half, history, next).slice(0, 12).map(card)), shelf("New here", piles(latest, have.items)), later,
     el("h2", {}, "You could get these"), more, end)) return;
 
   // goes on for as long as somebody scrolls

@@ -38,6 +38,10 @@ struct Wishes {
     folders_changed: bool,
     /// something was added, whether or not a watch noticed
     look: bool,
+    /// folders somebody took off the list, with the titles in them
+    left: Vec<PathBuf>,
+    /// every title is looked up again
+    fresh: bool,
     /// what is on the nas has no place here any more
     forget_nas: bool,
     segments: Vec<String>,
@@ -80,6 +84,18 @@ impl Keeper {
     /// something was watched, which a server may want to know
     pub fn watched(&self) {
         self.poke();
+    }
+
+    /// the videos stay, and only their titles go
+    pub fn leave_folder(&self, folder: PathBuf, rest: Vec<PathBuf>) {
+        self.wishes.lock().unwrap().left.push(folder);
+        self.use_folders(rest);
+    }
+
+    /// pictures and descriptions once more, for titles that have none
+    pub fn look_up_again(&self) {
+        self.wishes.lock().unwrap().fresh = true;
+        self.look();
     }
 
     pub fn use_folders(&self, folders: Vec<PathBuf>) {
@@ -128,6 +144,10 @@ impl Worker {
 
     fn run(self) {
         loop {
+            // first, because the titles that are known say which folders are used
+            if let Err(error) = self.leave_folders() {
+                crate::log::write(&format!("a folder wasn't left: {error}"));
+            }
             let folders = self.folders();
             // watching starts before looking, so nothing falls between
             let watches: Vec<HANDLE> = folders
@@ -245,6 +265,32 @@ impl Worker {
             Ok(library) => self.post.send(Note::Library(Box::new(library))),
             Err(error) => crate::log::write(&format!("the library didn't open again: {error}")),
         }
+    }
+
+    fn leave_folders(&self) -> rusqlite::Result<()> {
+        let (left, kept, fresh) = {
+            let mut wishes = self.wishes.lock().unwrap();
+            (std::mem::take(&mut wishes.left), wishes.folders.clone(), std::mem::take(&mut wishes.fresh))
+        };
+        if fresh {
+            self.db.execute("UPDATE items SET data = json_remove(data, '$.asked', '$.found') WHERE source = 'local'", [])?;
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        // what a server told about comes from its own list of folders, and stays
+        let rows: Vec<(String, String)> = {
+            let mut ask = self.db.prepare("SELECT id, path FROM items WHERE source = 'local' AND path IS NOT NULL")?;
+            ask.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        let work = self.db.unchecked_transaction()?;
+        for (id, _) in rows.iter().filter(|(_, path)| is_left(Path::new(path), &left, &kept)) {
+            work.execute("DELETE FROM items WHERE id = ?1", [id])?; // what was watched stays, in case it returns
+        }
+        work.execute(EMPTY_SHOWS, [])?;
+        work.commit()?;
+        self.reload();
+        Ok(())
     }
 
     /// the folders the person chose, and the ones a server's library is in
@@ -405,6 +451,11 @@ impl Worker {
     }
 }
 
+/// in a folder that was taken off the list, and in none that is still on it
+fn is_left(file: &Path, left: &[PathBuf], kept: &[PathBuf]) -> bool {
+    left.iter().any(|folder| file.starts_with(folder)) && !kept.iter().any(|folder| file.starts_with(folder))
+}
+
 /// the folder a library is in, from one of its files. a title usually has a folder of its own there; when the folder
 /// isn't named after the title, the files lie in the library's folder itself
 fn library_folder<'a>(title: &str, file: &'a Path) -> Option<&'a Path> {
@@ -504,6 +555,14 @@ fn sort_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_inside_another_one_stays_when_the_other_goes() {
+        let left = [PathBuf::from(r"D:\Media")];
+        assert!(is_left(Path::new(r"D:\Media\Films\a.mkv"), &left, &[]));
+        assert!(!is_left(Path::new(r"D:\Media\Films\a.mkv"), &left, &[r"D:\Media\Films".into()]));
+        assert!(!is_left(Path::new(r"D:\Media 2\a.mkv"), &left, &[]));
+    }
 
     #[test]
     fn a_library_is_one_folder_above_its_titles_or_around_loose_files() {

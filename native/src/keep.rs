@@ -30,6 +30,8 @@ pub struct One {
 #[derive(Default)]
 struct List {
     all: Mutex<Vec<One>>,
+    /// the folder somebody chose for this
+    chosen: Mutex<Option<PathBuf>>,
     more: Condvar,
 }
 
@@ -42,8 +44,6 @@ pub struct Keep {
 struct Worker {
     list: Arc<List>,
     file: PathBuf,
-    /// a folder somebody chose for this in the settings file
-    chosen: Option<PathBuf>,
     post: Post,
 }
 
@@ -61,10 +61,15 @@ impl Keep {
         let file = home.join("keeping.json");
         let kept: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let all = kept.as_array().into_iter().flatten().filter_map(|one| Some(One { id: one["id"].as_str()?.into(), anime: one["anime"] == true, share: 0.0, trouble: String::new(), part: one["part"].as_str().unwrap_or_default().into() }));
-        let list = Arc::new(List { all: Mutex::new(all.collect()), more: Condvar::new() });
-        let worker = Worker { list: list.clone(), file: file.clone(), chosen, post };
+        let list = Arc::new(List { all: Mutex::new(all.collect()), chosen: Mutex::new(chosen), more: Condvar::new() });
+        let worker = Worker { list: list.clone(), file: file.clone(), post };
         std::thread::spawn(move || worker.work());
         Self { list, file }
+    }
+
+    /// where the next copies go. None: wherever there is room
+    pub fn use_folder(&self, folder: Option<PathBuf>) {
+        *self.list.chosen.lock().unwrap() = folder;
     }
 
     /// ids on the nas, and whether each is anime
@@ -255,7 +260,7 @@ impl Worker {
 
     /// the folder for kept videos: the person's own videos, or the disk with the most room when they don't fit there
     fn root(&self, place: &Path, size: u64) -> Option<PathBuf> {
-        let own = self.chosen.clone().into_iter().chain(std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Videos").join("Atlas")));
+        let own = self.list.chosen.lock().unwrap().clone().into_iter().chain(std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Videos").join("Atlas")));
         let mut disks: Vec<PathBuf> = ('C'..='Z').map(|letter| PathBuf::from(format!("{letter}:\\"))).filter(|disk| space::is_fixed(disk)).collect();
         disks.sort_by_key(|disk| std::cmp::Reverse(space::free_space(disk)));
         let all: Vec<PathBuf> = own.chain(disks.into_iter().map(|disk| disk.join("Atlas"))).collect();

@@ -74,6 +74,10 @@ pub struct Player {
     pub in_credits: bool,
     /// the person made it big again during these credits, so leave it
     leave_big: bool,
+    /// the person wants the picture small during credits
+    pub small_credits: bool,
+    /// an intro is only skipped once by itself, so somebody can go back to hear it
+    pub intro_skipped: bool,
     saved: Instant,
     /// it was looked at whether this video can be heard
     heard: bool,
@@ -88,7 +92,7 @@ impl Player {
             ("wid", host.to_string()),
             ("vo", "gpu-next".into()),
             ("gpu-api", "d3d11".into()),
-            ("hwdec", if settings.flag("hwdec", true) { "d3d11va,auto-safe" } else { "no" }.into()),
+            ("hwdec", decoding(settings.flag("hwdec", true)).into()),
             ("keep-open", "yes".into()),
             ("idle", "yes".into()),
             ("force-window", "no".into()),
@@ -107,6 +111,7 @@ impl Player {
             ("priority", "abovenormal".into()),
             ("sub-auto", "fuzzy".into()),
             ("slang", if language.is_empty() { "eng,en".to_string() } else { format!("{language},eng,en") }),
+            ("alang", language_codes(&settings.text("sound_language"))),
             ("subs-with-matching-audio", "forced".into()),
             ("sub-font", "Segoe UI Semibold".into()),
             ("sub-font-size", "42".into()),
@@ -152,6 +157,8 @@ impl Player {
             credits: None,
             in_credits: false,
             leave_big: false,
+            small_credits: true,
+            intro_skipped: false,
             saved: Instant::now(),
             heard: false,
         })
@@ -169,6 +176,7 @@ impl Player {
         self.intro = None;
         self.in_credits = false;
         self.leave_big = false;
+        self.intro_skipped = false;
         self.saved = Instant::now();
         let anime = title.anime || library.find(&title.series_id).is_some_and(|show| library.items[show].anime);
         self.trailer = false;
@@ -360,7 +368,7 @@ impl Player {
                 crate::log::write(&format!("sound track {track} through {}", if output.is_empty() { "nothing" } else { &output }));
             }
         }
-        let then = picture(self.credits, before, position, self.in_credits, self.leave_big);
+        let then = picture(self.credits.filter(|_| self.small_credits), before, position, self.in_credits, self.leave_big);
         match then {
             Then::Shrink => self.in_credits = true,
             Then::Grow => self.in_credits = false,
@@ -428,6 +436,15 @@ impl Player {
 
     pub fn upscaling(&self) -> State {
         self.mpv.upscaling()
+    }
+
+    /// from the next video on
+    pub fn prefer_sound(&self, language: &str) {
+        self.mpv.set("alang", &language_codes(language));
+    }
+
+    pub fn use_graphics_card(&self, on: bool) {
+        self.mpv.set("hwdec", decoding(on));
     }
 
     pub fn choose_upscaling(&self, wish: Wish) {
@@ -510,6 +527,11 @@ fn is_one_of(chapter: &str, names: &[&str]) -> bool {
     names.contains(&chapter.trim().to_lowercase().as_str())
 }
 
+/// who unpacks the video: the graphics card, or the processor when that one gets it wrong
+fn decoding(graphics_card: bool) -> &'static str {
+    if graphics_card { "d3d11va,auto-safe" } else { "no" }
+}
+
 /// the track with this name, or else the fullest one in the same language; "no" when the person wanted none
 pub fn wanted_track(list: &[(String, String, String, bool)], kind: &str, name: &str) -> Option<String> {
     if name.is_empty() {
@@ -542,8 +564,11 @@ fn picture(credits: Option<credits::Window>, before: f64, now: f64, small: bool,
     if ran_into && !past_scene && !leave_big { Then::Shrink } else { Then::Nothing }
 }
 
+/// how large subtitles can be, and what each size is called
+pub const SUBTITLE_SIZES: [(&str, f64); 4] = [("Small", 0.75), ("Normal", 1.0), ("Large", 1.35), ("Very large", 1.75)];
+
 /// the codes files use for a language, and its name
-const LANGUAGES: [(&[&str], &str); 15] = [
+pub const LANGUAGES: [(&[&str], &str); 15] = [
     (&["en", "eng"], "English"),
     (&["ja", "jpn"], "Japanese"),
     (&["es", "spa"], "Spanish"),
@@ -561,13 +586,18 @@ const LANGUAGES: [(&[&str], &str); 15] = [
     (&["my", "bur", "mya"], "Burmese"),
 ];
 
+/// every code of a language, the way the player wants them; none for a name nobody knows
+fn language_codes(name: &str) -> String {
+    LANGUAGES.iter().find(|(_, known)| *known == name).map(|(codes, _)| codes.join(",")).unwrap_or_default()
+}
+
 fn language_name(code: &str) -> String {
     let known = LANGUAGES.iter().find(|(codes, _)| codes.contains(&code)).map(|(_, name)| *name);
     known.unwrap_or(if code == "und" { "" } else { code }).to_string()
 }
 
 /// the language in the name of a track: "English SRT", "English [NF]" and "English (Full)" are all english
-fn language_in(name: &str) -> &str {
+pub fn language_in(name: &str) -> &str {
     let named = LANGUAGES.iter().filter_map(|(_, language)| Some((name.find(language)?, *language)));
     named.min().map(|(_, language)| language).unwrap_or(name.split(' ').next().unwrap_or_default())
 }

@@ -37,6 +37,7 @@ pub fn write(line: &str) {
     if let Some(file) = FILE.get()
         && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(file)
     {
-        let _ = writeln!(out, "{:.1} {line}", crate::library::now());
+        // in one go, so lines from two threads don't end up inside each other
+        let _ = out.write_all(format!("{:.1} {line}\n", crate::library::now()).as_bytes());
     }
 }
