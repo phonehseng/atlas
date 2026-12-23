@@ -101,6 +101,8 @@ pub enum View {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Go(View),
+    /// to the page before this one, where it was left
+    Back,
     Search,
     Open(usize),
     /// an item, and whether to ignore where it was left
@@ -424,6 +426,7 @@ impl App {
         self.dirty = true;
         match action {
             Do::Go(view) => self.go(view),
+            Do::Back => self.go_back(),
             Do::Search => {
                 self.go(View::Search);
                 self.show_caret();
@@ -685,6 +688,10 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
     }
 
     pub fn go_back(&mut self) {

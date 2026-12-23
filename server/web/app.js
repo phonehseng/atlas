@@ -15,6 +15,11 @@ if (!kept.get("device")) kept.set("device", Array.from(crypto.getRandomValues(ne
 let jellyfin = "";
 /** counts pages, so an answer that comes late doesn't end up on another one */
 let page = 0;
+let pages = 0;
+/** how many pages deep this is, and the lists that were left, so going back finds them as they were */
+let step = null;
+const left = new Map();
+const LISTS = ["", "movies", "shows", "search"];
 let timer = 0;
 
 /** makes an element. text is always only text, whatever a title is called */
@@ -106,6 +111,7 @@ async function owned() {
 function show(number, ...inside) {
   if (number !== page) return false;
   main.replaceChildren(...inside.filter(Boolean));
+  main.dataset.where = location.hash.split("/")[1] || "";
   return true;
 }
 
@@ -135,11 +141,12 @@ function getting() {
         el("div", {}, el("b", {}, one.name), el("div", { class: "soft" }, one.words + (one.kind === "series" ? ` · ${pieces(one)}` : ""))),
         decides && answer(one, "cancel", "Cancel"),
         one.share !== null && el("div", { class: "bar" }, el("i", { style: `width:${one.share * 100}%` })))));
-      if (count > rows.length) here = null; // something arrived
+      if (count > rows.length) { here = null; left.clear(); } // something arrived
       count = rows.length;
     } catch { /* the next look may work */ }
     if (number === page) timer = setTimeout(look, 4000);
   };
+  box.wake = look; // for when somebody comes back to this page
   look();
   return box;
 }
@@ -206,6 +213,7 @@ function remove(item) {
             // one the download programs never had is deleted by jellyfin itself
             if (!(await atlas("delete", what))) await jelly(`/Items/${item.Id}`, undefined, "DELETE");
             here = null;
+            left.clear();
             say("Deleted. It leaves the list in a minute.");
           } catch { say("That didn't work. It is still here."); }
         } }, "Delete"), el("button", { onclick: start }, "Keep it"));
@@ -431,24 +439,53 @@ function signOut() {
   kept.set("token", "");
   kept.set("user", "");
   here = null;
+  left.clear();
   go();
 }
 
+/** counts this page, and puts a list back that was left. true: it was, with everything that had been loaded */
+function turn(where) {
+  const from = step;
+  const fresh = history.state?.step === undefined;
+  step = history.state?.step ?? (from === null ? 0 : from + 1);
+  if (fresh) history.replaceState({ step }, "");
+  if (from !== null && from !== step && LISTS.includes(main.dataset.where)) left.set(from, { page, where: main.dataset.where, inside: [...main.childNodes], at: scrollY });
+  // a new page takes the place of what was ahead. watching changes what the lists say
+  for (const one of left.keys()) if ((fresh && one >= step) || where === "watch") left.delete(one);
+  if (left.size > 8) left.delete(left.keys().next().value);
+  document.querySelector("#back").hidden = step === 0;
+  const list = from !== step && left.get(step);
+  if (!list || list.where !== where) {
+    page = pages += 1;
+    return false;
+  }
+  left.delete(step);
+  page = list.page;
+  main.replaceChildren(...list.inside);
+  main.dataset.where = where;
+  scrollTo(0, list.at);
+  for (const part of list.inside) part.wake?.();
+  return true;
+}
+
 async function go() {
-  page += 1;
+  const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
   clearTimeout(timer);
+  const back = kept.get("token") && turn(where);
+  if (!kept.get("token")) page = pages += 1;
   const number = page;
   await closePlayer();
   if (number !== page) return;
   if (!kept.get("token")) return door();
   top_.hidden = false;
-  const [, where = "", one = "", two = ""] = location.hash.split("/").map(decodeURIComponent);
   atlas("getting").then(({ decides }) => {
     document.querySelector("#more").hidden = !decides;
     if (decides) return tidy();
   }).catch(() => {});
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);
   if (where !== "search") search.value = "";
+  else if (document.activeElement !== search) search.value = one;
+  if (back) return;
   if (where !== "search") scrollTo(0, 0);
   try {
     if (where === "movies") await all(number, "Movie", "Movies");
@@ -472,10 +509,12 @@ search.addEventListener("input", () => {
     const text = search.value.trim();
     const to = text ? "#/search/" + encodeURIComponent(text) : "#/";
     // one step back leaves the search, not one letter
-    if (location.hash.startsWith("#/search/") && text) { history.replaceState(null, "", to); go(); } else location.hash = to;
+    if (location.hash.startsWith("#/search/") && text) { history.replaceState(history.state, "", to); go(); } else location.hash = to;
   }, 350);
 });
 document.querySelector("#leave").addEventListener("click", () => jelly("/Sessions/Logout", undefined, "POST").catch(() => {}).then(signOut));
+document.querySelector("#back").addEventListener("click", () => history.back());
+history.scrollRestoration = "manual";
 addEventListener("hashchange", go);
 
 fetch("/api/jellyfin").then((answer) => answer.json()).then(({ address }) => {

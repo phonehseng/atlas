@@ -62,6 +62,7 @@ const CLOSE: &str = "\u{e711}";
 const BACK_10: &str = "\u{ed3c}";
 const FORWARD_30: &str = "\u{ed3d}";
 const OPTIONS: &str = "\u{e713}";
+const BEFORE: &str = "\u{e72b}";
 
 pub const TABS: [(&str, View); 4] = [
     ("Home", View::Home),
@@ -259,8 +260,15 @@ fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
     // whatever scrolled under the header can't be clicked
     app.zones.retain(|(rect, _)| rect.bottom() > TOP);
     let (left, usable) = column(area.0);
+    // in the margin, so nothing moves when it comes and goes
+    if app.can_go_back() {
+        let arrow = Rect::new(left - 35.0, 18.0, 32.0, 36.0);
+        let glow = app.glow(GLOW_TAB + TABS.len() as u64 + 2, arrow.holds(app.mouse.0, app.mouse.1));
+        canvas.text(BEFORE, Rect::new(arrow.x + 8.0, arrow.y + 10.0, 20.0, 20.0), icon(16), mix(SOFT, TEXT, glow));
+        app.zones.push((arrow, Do::Back));
+    }
     canvas.text("Atlas", Rect::new(left, 18.0, 100.0, 36.0), font(26).bold(), TEXT);
-    app.zones.push((Rect::new(left - 6.0, 14.0, 90.0, 42.0), Do::Go(View::Home)));
+    app.zones.push((Rect::new(left - 3.0, 14.0, 87.0, 42.0), Do::Go(View::Home)));
     let mut x = left + 112.0;
     for (n, (name, view)) in TABS.into_iter().enumerate() {
         let here = app.view == view;
