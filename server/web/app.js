@@ -549,14 +549,32 @@ function takeBack(id, decides, then) {
   return button;
 }
 
+/** "about 20 to 60 GB" for so many of it, or nothing when that can't be told */
+function heavy(item, size, many) {
+  const [least, most] = (item.weights?.[size] || [0, 0]).map((one) => {
+    const all = one * many, step = all >= 100 ? 10 : all >= 20 ? 5 : 1;
+    return Math.max(1, Math.round(all / step) * step);
+  });
+  if (!item.weights?.[size]?.[1]) return "";
+  return least === most ? `about ${most} GB` : `about ${least} to ${most} GB`;
+}
+
 async function wanted(number, kind, id) {
   const [item, have, { decides, getting: rows, asks }] = await Promise.all([atlas(`about?kind=${kind}&id=${encodeURIComponent(id)}`), owned(), atlas("getting")]);
   // a show may be here in part, so more of it can be had
   if (kind === "movie" && have.ids.has(id)) return void location.replace(`#/title/${have.ids.get(id)}`);
   let size = Number(kept.get("size")) || 0;
   const sizes = el("div", { class: "buttons" });
-  const paint = () => sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
-    el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)));
+  const room = el("span", { class: "soft room" });
+  // a show says how many episodes of the season and of all of it are to be had
+  let counts = null;
+  const weigh = (some) => {
+    counts = some || counts;
+    room.textContent = item.kind === "movie" ? (heavy(item, size, 1) && `Takes ${heavy(item, size, 1)}, depending on the copy.`)
+      : counts?.some ? `Season ${counts.season} takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `, all of it ${heavy(item, size, counts.all)}` : ""}.` : "";
+  };
+  const paint = () => { weigh(); sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
+    el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)), room); };
   paint();
   const words = el("p", { class: "soft" });
   const stop = () => takeBack(id, decides, () => number === page && wanted(number, kind, id));
@@ -571,7 +589,7 @@ async function wanted(number, kind, id) {
   if (kind === "series") {
     const mine = have.ids.get(id);
     const [episodes, here_] = await Promise.all([atlas(`episodes?id=${encodeURIComponent(id)}`).catch(() => []), mine ? list(`/Shows/${mine}/Episodes?userId=${user()}`) : []]);
-    return pickParts(number, item, { decides, rows, asks, sizes, words, episodes, size: () => size, here: new Map(here_.map((one) => [`${one.ParentIndexNumber}x${one.IndexNumber}`, one.Id])), mine });
+    return pickParts(number, item, { decides, rows, asks, sizes, weigh, words, episodes, size: () => size, here: new Map(here_.map((one) => [`${one.ParentIndexNumber}x${one.IndexNumber}`, one.Id])), mine });
   }
   const coming = rows.some((one) => one.id === id);
   const get = decides ? "Get" : "Ask for";
@@ -584,7 +602,7 @@ async function wanted(number, kind, id) {
 }
 
 /** a show: one season, one episode or everything */
-function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, size, here, mine }) {
+function pickParts(number, item, { decides, rows, asks, sizes, weigh, words, episodes, size, here, mine }) {
   const get = decides ? "Get" : "Ask for";
   const parts = (rows, asks) => [...rows, ...asks].filter((one) => one.id === item.id).flatMap((one) => (one.all ? ["all"] : one.parts?.length ? one.parts : [[1, 0]]).map(String));
   let asked = new Set(parts(rows, asks));
@@ -621,6 +639,8 @@ function pickParts(number, item, { decides, rows, asks, sizes, words, episodes, 
   const paint = () => {
     const season = Number(choice.value);
     const inside = episodes.filter((one) => one.season === season);
+    const missing = (list) => list.filter((one) => shown(one) && !here.has(`${one.season}x${one.episode}`)).length;
+    weigh({ season, some: missing(inside), all: missing(episodes) });
     const all = inside.length > 0 && inside.filter(shown).every((one) => here.has(`${season}x${one.episode}`)) && inside.some(shown);
     const whole = el("button", { class: "main", disabled: all || wanted(season) }, all ? `Season ${season} is here` : wanted(season) ? "On its way" : `${get} season ${season}`);
     whole.addEventListener("click", send([[season, 0]], () => whole));

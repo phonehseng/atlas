@@ -259,6 +259,7 @@ fn item(title: &Value) -> Option<Item> {
         genres,
         rating: text("imdbRating").parse().unwrap_or(0.0),
         runtime: if kind == Kind::Movie { minutes * 60.0 } else { 0.0 },
+        each: if kind == Kind::Series { minutes * 60.0 } else { 0.0 },
         art: picture.clone(),
         wide_art: picture,
         ..Item::default()

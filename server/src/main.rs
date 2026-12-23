@@ -44,6 +44,9 @@ mod scores;
 #[path = "../../native/src/sources.rs"]
 mod sources;
 
+#[path = "../../native/src/weight.rs"]
+mod weight;
+
 use std::path::PathBuf;
 
 /// a setting from the environment, which is how containers get theirs

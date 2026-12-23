@@ -245,7 +245,7 @@ pub fn downloads(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let mut pen = Pen::new(app, canvas, area, "Downloads");
     canvas.text("How sharp they should be", Rect::new(pen.left, pen.y, pen.wide, 28.0), font(20).bold(), TEXT);
     pen.y += 38.0;
-    pen.words(canvas, "Sharper ones take more room: a film in 4K is often 20 to 80 GB, and one in 1080p 5 to 15 GB. If yours can't be found, you get the best one below it.", WORDS);
+    pen.words(canvas, "Sharper ones take more room: a film in 4K is often 20 to 60 GB, and one in 1080p 4 to 12 GB. If yours can't be found, you get the best one below it.", WORDS);
     let size = app.size();
     pen.choices(app, canvas, SIZES.iter().map(|(one, name)| (*name, size == *one, Do::Size(*one))).collect());
     if nas::known() {
@@ -255,7 +255,7 @@ pub fn downloads(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     for (name, about, view) in [
         ("Where downloads come from", "The sites Atlas searches when you get something.", View::Sources),
         ("VPN", "Hides your downloads, and leaves the rest of your PC alone.", View::Vpn),
-        ("Download programs", "When they run, and whether they look for new episodes.", View::Programs),
+        ("Download programs", "When they run, whether they look for new episodes, and a way into each.", View::Programs),
     ] {
         pen.row(app, canvas, name, about, Do::Go(view));
     }

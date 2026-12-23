@@ -15,6 +15,7 @@ use crate::library::{Item, Kind};
 use crate::people::{People, Person};
 use crate::programs::LIST;
 use crate::scores;
+use crate::weight;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::sync::Arc;
@@ -293,11 +294,11 @@ fn kind(word: &str) -> Kind {
 fn show(item: &Item) -> Value {
     json!({"id": item.id, "kind": if item.kind == Kind::Movie { "movie" } else { "series" }, "name": item.name, "year": item.year,
            "overview": item.overview, "genres": item.genres, "rating": item.rating, "minutes": (item.runtime / 60.0).round(),
-           "seasons": item.seasons, "art": item.art})
+           "seasons": item.seasons, "art": item.art, "weights": weight::table(item)})
 }
 
 fn row(one: &Wanted) -> Value {
-    let share = if let Stage::Downloading(share, _) = one.stage { Some(share) } else { None };
+    let share = if let Stage::Downloading(share, ..) = one.stage { Some(share) } else { None };
     let mut row = show(&one.item);
     row["words"] = one.stage.words().into();
     row["share"] = share.into();

@@ -139,8 +139,8 @@ pub enum Stage {
     Starting,
     /// how many episodes were looked for already and how many there are; 0 of 0 until that is known, and for films
     Searching(usize, usize),
-    /// how far, from 0 to 1, and the seconds left when known
-    Downloading(f32, Option<u64>),
+    /// how far, from 0 to 1, the seconds left when known, and the bytes of all of it
+    Downloading(f32, Option<u64>, f64),
     Adding,
     /// nobody has it now, so it is looked for again at this time; and why it wasn't found
     Waiting(f64, Why),
@@ -175,14 +175,15 @@ impl Stage {
             Self::Starting => "Getting ready\u{2026}".into(),
             Self::Searching(done, all) if *done > 0 => format!("Looking for it. {done} of {all} episodes checked so far."),
             Self::Searching(..) => "Looking for it\u{2026}".into(),
-            Self::Downloading(share, left) => {
+            Self::Downloading(share, left, size) => {
                 let left = match left {
                     Some(seconds) if *seconds >= 5400 => format!(" · about {} hours left", (seconds + 1800) / 3600),
                     Some(seconds) if *seconds >= 90 => format!(" · about {} minutes left", (seconds + 30) / 60),
                     Some(_) => " · almost there".into(),
                     None => String::new(),
                 };
-                format!("Downloading {}%{left}", (share * 100.0) as i32)
+                let of = if *size > 0.0 { format!(" of {}", crate::weight::exact(*size)) } else { String::new() };
+                format!("Downloading {}%{of}{left}", (share * 100.0) as i32)
             }
             Self::Adding => "Adding it to your library\u{2026}".into(),
             Self::Waiting(_, why) => match why {
@@ -1265,7 +1266,7 @@ fn follow(server: &Server, wanted: &mut Wanted, queue: &[Value]) {
     let mine: Vec<&Value> = queue.iter().filter(|record| record[owner(film)] == wanted.number).collect();
     if !mine.is_empty() {
         let stage = progress(&mine);
-        let share = |stage: &Stage| if let Stage::Downloading(share, _) = stage { *share } else { -1.0 };
+        let share = |stage: &Stage| if let Stage::Downloading(share, ..) = stage { *share } else { -1.0 };
         if share(&stage) != share(&wanted.stage) || stage == Stage::Adding {
             wanted.moved = now();
         }
@@ -1346,7 +1347,7 @@ fn progress(records: &[&Value]) -> Stage {
         return Stage::Adding;
     }
     let time = records.iter().filter_map(|record| seconds(record["timeleft"].as_str()?)).max();
-    Stage::Downloading(if size > 0.0 { (1.0 - left / size) as f32 } else { 0.0 }, time)
+    Stage::Downloading(if size > 0.0 { (1.0 - left / size) as f32 } else { 0.0 }, time, size)
 }
 
 /// "1.02:03:04" (days, hours, minutes, seconds)
@@ -1519,7 +1520,7 @@ mod tests {
     #[test]
     fn several_downloads_count_as_one() {
         let (a, b) = (json!({"size": 100, "sizeleft": 0}), json!({"size": 300, "sizeleft": 200, "timeleft": "00:02:00"}));
-        assert_eq!(progress(&[&a, &b]), Stage::Downloading(0.5, Some(120)));
+        assert_eq!(progress(&[&a, &b]), Stage::Downloading(0.5, Some(120), 400.0));
         assert_eq!(progress(&[&a]), Stage::Adding);
     }
 

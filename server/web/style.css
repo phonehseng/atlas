@@ -18,6 +18,7 @@ button:hover, .button:hover { color: var(--text); background: var(--raised); }
 :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
 input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid transparent; border-radius: 18px; padding: 8px 16px; width: 100%; }
 input:focus { border-color: #55555f; outline: 0; }
+.room { flex-basis: 100%; }
 .buttons select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid transparent; border-radius: 18px; padding: 9px 14px; max-width: 100%; }
 .buttons select:focus { border-color: #55555f; outline: 0; }
 

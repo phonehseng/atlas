@@ -51,6 +51,8 @@ pub struct Item {
     /// the number of the film series it is part of, like all of harry potter
     pub set: String,
     pub runtime: f64,
+    /// how long an episode of this show is, in seconds; 0 when the catalogue doesn't say
+    pub each: f64,
     pub path: String,
     pub added: f64,
     /// the small picture in lists, and the large one behind the video

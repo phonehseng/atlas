@@ -2,6 +2,7 @@
 mod prefs;
 
 use crate::app::{App, Do, View};
+use crate::discover::Guide;
 use crate::get::Stage;
 use crate::gfx::{Canvas, Font, Rect, font, icon};
 use crate::library::{self, Kind, Library, Shelf};
@@ -9,6 +10,7 @@ use crate::nas::{self, Step};
 use serde_json::Value;
 use crate::player::Mode;
 use crate::tunnel;
+use crate::weight;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 pub const BACK: u32 = 0x0e0e11;
@@ -1041,11 +1043,11 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
             canvas.text(&format!("Looks again {next}, while Atlas is open.{hint}"), Rect::new(left, y - 6.0, wide, 20.0), font(13), SOFT);
             let width = button(app, canvas, left, y + 24.0, SEARCH, "Look now", Do::Again(title));
             quiet_button(app, canvas, left + width + 8.0, y + 24.0, "Stop looking", Do::Cancel(title));
-            return sizes(app, canvas, left, y + 82.0, size);
+            return sizes(app, canvas, (left, y + 82.0, wide), title, size);
         }
         if stage.busy() {
             let line = Rect::new(left, y, wide.min(420.0), 4.0);
-            let share = if let Stage::Downloading(share, _) | Stage::Far(_, Some(share)) = stage { share } else { 0.0 };
+            let share = if let Stage::Downloading(share, ..) | Stage::Far(_, Some(share)) = stage { share } else { 0.0 };
             canvas.round(line, 2.0, RAISED);
             canvas.round(Rect { w: (line.w * share).max(4.0), ..line }, 2.0, ACCENT);
             quiet_button(app, canvas, left - 16.0, y + 12.0, "Cancel", Do::Cancel(title));
@@ -1074,11 +1076,11 @@ fn get(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), tit
     } else {
         button(app, canvas, left, y, GET, "Get", Do::Get(title, true));
     }
-    sizes(app, canvas, left, y + 58.0, app.size())
+    sizes(app, canvas, (left, y + 58.0, wide), title, app.size())
 }
 
 /// how sharp the download should be. the choice stays for the next title
-fn sizes(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, chosen: i64) -> f32 {
+fn sizes(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), title: usize, chosen: i64) -> f32 {
     let mut x = left;
     for (size, name) in SIZES {
         let here = size == chosen;
@@ -1090,7 +1092,37 @@ fn sizes(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, chosen: i64) -> 
         app.zones.push((zone, Do::Size(size)));
         x += width + 6.0;
     }
-    y + 48.0
+    let words = room(app, title, chosen);
+    if words.is_empty() {
+        return y + 48.0;
+    }
+    canvas.text(&words, Rect::new(left, y + 40.0, wide, 20.0), font(13), SOFT);
+    y + 74.0
+}
+
+/// how large it will be: a film, or the season that is chosen and the whole show
+fn room(app: &App, title: usize, size: i64) -> String {
+    let item = &app.library.items[title];
+    if item.kind == Kind::Movie {
+        let words = weight::words(item, size, 1);
+        return if words.is_empty() { words } else { format!("Takes {words}, depending on the copy.") };
+    }
+    let Some(guide) = app.guide(title) else { return String::new() };
+    let season = app.season.max(1);
+    let (all, some) = (missing(app, title, guide, None), missing(app, title, guide, Some(season)));
+    if some == 0 || all == 0 {
+        return String::new();
+    }
+    let one = format!("Season {season} takes {}", weight::words(&guide.show, size, some));
+    if all == some { one + "." } else { format!("{one}, all of it {}.", weight::words(&guide.show, size, all)) }
+}
+
+/// how many episodes are out and not here, of one season or of all
+fn missing(app: &App, title: usize, guide: &Guide, season: Option<i64>) -> usize {
+    let here: Vec<(i64, i64)> = app.library.episodes(title).iter().map(|one| (app.library.items[*one].season, app.library.items[*one].episode)).collect();
+    let out = guide.episodes.iter().filter(|one| came_out(one));
+    let places = out.filter_map(|one| Some((one["season"].as_i64()?, one["episode"].as_i64()?)));
+    places.filter(|place| season.is_none_or(|season| place.0 == season) && !here.contains(place)).count()
 }
 
 fn episodes(app: &mut App, canvas: &mut Canvas, list: Rect, series: usize) -> f32 {
@@ -1189,7 +1221,9 @@ fn more_of_it(app: &mut App, canvas: &mut Canvas, (x, y, wide): (f32, f32, f32),
         if !away {
             return y;
         }
-        quiet_button(app, canvas, x - 8.0, y - 6.0, &format!("Get the rest of season {season}"), Do::Pick(season, 0));
+        let size = app.guide(series).map(|guide| weight::words(&guide.show, app.size(), missing(app, series, guide, Some(season)))).filter(|words| !words.is_empty());
+        let size = size.map(|words| format!(" ({words})")).unwrap_or_default();
+        quiet_button(app, canvas, x - 8.0, y - 6.0, &format!("Get the rest of season {season}{size}"), Do::Pick(season, 0));
         return y + 42.0;
     };
     let look = font(14).bold().wrap();

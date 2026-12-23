@@ -38,6 +38,7 @@ mod tunnel;
 mod upscale;
 mod relay;
 mod vpn;
+mod weight;
 
 use app::{App, Note, Post, WM_FOLDER, WM_NOTE, WM_TRACKS};
 use get::Change;
