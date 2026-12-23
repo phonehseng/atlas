@@ -22,6 +22,7 @@ mod lookup;
 mod menu;
 mod mpv;
 mod nas;
+mod packs;
 mod page;
 mod player;
 mod scan;

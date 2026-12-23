@@ -283,7 +283,8 @@ func runQbittorrent(c *Ctx) error {
 		"max_ratio_enabled": true, "max_ratio": 1, "max_seeding_time_enabled": true, "max_seeding_time": 720,
 		"max_inactive_seeding_time_enabled": true, "max_inactive_seeding_time": 60, "max_ratio_act": 0,
 		"queueing_enabled": true, "max_active_downloads": 10, "max_active_torrents": 15, "max_active_uploads": 5,
-		"dont_count_slow_torrents": true,
+		// one that hardly moves doesn't hold up the others
+		"dont_count_slow_torrents": true, "slow_torrent_dl_rate_threshold": 50, "slow_torrent_ul_rate_threshold": 10, "slow_torrent_inactive_timer": 120,
 		"scan_dirs":                core.M{in(filepath.Join(dl, "watch")): 1},
 		"upnp":                     false, "file_log_enabled": true,
 	}

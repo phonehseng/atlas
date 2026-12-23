@@ -7,6 +7,7 @@ use crate::health::{self, Check, Fix};
 use crate::helpers::{Helpers, Trouble};
 use crate::http::Server;
 use crate::library::{Item, Kind, now};
+use crate::packs;
 use crate::sources::{self, Source};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -675,7 +676,8 @@ impl Getter {
             let film = self.wanted[at].item.kind == Kind::Movie;
             let Some(server) = self.server(film) else { continue };
             if self.wanted[at].number == 0 || self.wanted[at].again {
-                match ask_for(&server, &mut self.wanted[at]) {
+                let sites = self.helpers().server("prowlarr").cloned();
+                match ask_for(&server, sites.as_ref(), &mut self.wanted[at]) {
                     Ok(number) => {
                         self.wanted[at].number = number;
                         self.wanted[at].again = false;
@@ -870,7 +872,7 @@ fn send(server: &Server, path: &str, value: &Value) -> Result<Value, String> {
 }
 
 /// adds the title with the quality and folder the person's other titles have. returns its number
-fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
+fn ask_for(server: &Server, sites: Option<&Server>, wanted: &mut Wanted) -> Result<i64, String> {
     let film = wanted.item.kind == Kind::Movie;
     let word = word(film);
     // sonarr goes by the tvdb number, but finds a show whose number the catalogue doesn't have by this one too
@@ -901,7 +903,11 @@ fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
         if some {
             // it may have been added a moment ago, by following it
             wait_for_episodes(server, number);
-            look_for_parts(server, number, &wanted.parts)?;
+            look_for_parts(server, sites, number, &wanted.parts)?;
+            return Ok(number);
+        }
+        if !film && title["seriesType"] == "anime" {
+            look_for_anime(server, sites, number)?;
             return Ok(number);
         }
         // a second search for the same would only make both slower
@@ -927,7 +933,7 @@ fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
     } else {
         title["seasonFolder"] = true.into();
         title["seriesType"] = if wanted.item.anime { "anime" } else { "standard" }.into();
-        title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": !some});
+        title["addOptions"] = json!({"monitor": all, "searchForMissingEpisodes": !some && !wanted.item.anime});
         // whoever wants all of it also wants what is still to come
         title["monitorNewItems"] = if wanted.all { "all" } else { "none" }.into();
     }
@@ -935,9 +941,37 @@ fn ask_for(server: &Server, wanted: &mut Wanted) -> Result<i64, String> {
     wanted.before = Some(Before { new: true, ..Before::default() });
     if some {
         wait_for_episodes(server, number);
-        look_for_parts(server, number, &wanted.parts)?;
+        look_for_parts(server, sites, number, &wanted.parts)?;
+    } else if !film && wanted.item.anime {
+        wait_for_episodes(server, number);
+        look_for_anime(server, sites, number)?;
     }
     Ok(number)
+}
+
+/// everything of it that is wanted and not here
+fn look_for_anime(server: &Server, sites: Option<&Server>, number: i64) -> Result<(), String> {
+    let show = read(server, &format!("/api/v3/series/{number}"))?;
+    let seasons = show["seasons"].as_array().into_iter().flatten().filter(|season| season["monitored"] == true).filter_map(|season| season["seasonNumber"].as_i64());
+    let parts: Vec<Part> = seasons.filter(|season| *season > 0).map(|season| (season, 0)).collect();
+    look_for_seasons(server, sites, number, &parts)
+}
+
+/// what comes as a whole needs no other search, which for anime goes through the episodes one by one
+fn look_for_seasons(server: &Server, sites: Option<&Server>, number: i64, parts: &[Part]) -> Result<(), String> {
+    let episodes = picked(server, number, parts)?;
+    let today = crate::library::date(now());
+    let wanted: Vec<i64> = parts.iter().map(|part| part.0).filter(|season| {
+        episodes.iter().any(|one| one["seasonNumber"] == *season && one["hasFile"] != true && one["airDateUtc"].as_str().is_some_and(|date| date <= today.as_str()))
+    }).collect();
+    let anime = read(server, &format!("/api/v3/series/{number}"))?["seriesType"] == "anime";
+    let coming = sites.filter(|_| anime && !wanted.is_empty()).map(|sites| packs::get(server, sites, number, &wanted)).unwrap_or_default();
+    // a second search for the same would only make both slower
+    let running = is_searched(&read(server, "/api/v3/command")?, false, number, &[]);
+    for season in wanted.iter().filter(|season| !running && !coming.contains(season)) {
+        send(server, "/api/v3/command", &json!({"name": "SeasonSearch", "seriesId": number, "seasonNumber": season}))?;
+    }
+    Ok(())
 }
 
 /// a show is there at once, but its episodes only when sonarr has read about them and sorted out which are wanted
@@ -974,7 +1008,7 @@ fn watch_episodes(server: &Server, episodes: &[i64], on: bool) -> Result<(), Str
 }
 
 /// wants these parts and looks for them now. everything else about the show stays as it is
-fn look_for_parts(server: &Server, number: i64, parts: &[Part]) -> Result<(), String> {
+fn look_for_parts(server: &Server, sites: Option<&Server>, number: i64, parts: &[Part]) -> Result<(), String> {
     let episodes = picked(server, number, parts)?;
     let missing: Vec<&Value> = episodes.iter().filter(|episode| episode["hasFile"] != true).collect();
     if episodes.is_empty() {
@@ -990,10 +1024,8 @@ fn look_for_parts(server: &Server, number: i64, parts: &[Part]) -> Result<(), St
     watch_episodes(server, &ids(&missing), true)?;
     // a season is often shared as one piece, which only a search for the season finds
     let (seasons, single): (Vec<Part>, Vec<Part>) = parts.iter().partition(|(_, episode)| *episode == 0);
-    for (season, _) in &seasons {
-        if missing.iter().any(|episode| episode["seasonNumber"] == *season) {
-            send(server, "/api/v3/command", &json!({"name": "SeasonSearch", "seriesId": number, "seasonNumber": season}))?;
-        }
+    if !seasons.is_empty() {
+        look_for_seasons(server, sites, number, &seasons)?;
     }
     let single: Vec<&Value> = missing.into_iter().filter(|episode| holds(&single, episode) && !holds(&seasons, episode)).collect();
     if !single.is_empty() {

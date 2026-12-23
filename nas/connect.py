@@ -135,7 +135,10 @@ def settle_qbittorrent():
         # the vpn's own adapter, on top of having no other network
         "current_network_interface": "tun0", "upnp": False,
         # shared back as much as was taken, then left alone
-        "max_ratio_enabled": True, "max_ratio": 1.0, "max_ratio_act": 0}))
+        "max_ratio_enabled": True, "max_ratio": 1.0, "max_ratio_act": 0,
+        # fewer than on a pc, so the disk keeps up with whoever watches. one that hardly moves doesn't hold up the others
+        "max_active_downloads": 5, "max_active_torrents": 12, "max_active_uploads": 5, "dont_count_slow_torrents": True,
+        "slow_torrent_dl_rate_threshold": 50, "slow_torrent_ul_rate_threshold": 10, "slow_torrent_inactive_timer": 120}))
 
 
 def downloads(programs):
