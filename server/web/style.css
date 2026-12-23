@@ -87,6 +87,9 @@ button:disabled { opacity: .55; cursor: default; }
 #watch video::cue { background: #0009; }
 .over { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; opacity: 1; transition: opacity .2s; }
 .calm .over { opacity: 0; cursor: none; }
+/* a tap on what can't be seen must not leave the film or move it */
+.calm .over > div { pointer-events: none; }
+.over .top a:hover { text-decoration: underline; }
 .over > div { padding: 14px var(--edge); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .over .top { background: linear-gradient(#000b, #0000); }
 .over .low { background: linear-gradient(#0000, #000c); padding-bottom: max(14px, env(safe-area-inset-bottom)); }

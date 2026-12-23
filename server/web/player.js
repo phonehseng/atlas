@@ -82,9 +82,11 @@ class Player {
     this.whole = el("button", { class: "sign", onclick: () => this.full() });
     this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
     const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
+    this.about = `#/title/${item.SeriesId || item.Id}`;
     this.box = el("div", { id: "watch" }, this.video, this.say,
       el("div", { class: "over", onclick: (event) => event.target === event.currentTarget && this.toggle() },
-        el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"), el("b", {}, name)),
+        el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"),
+          el("a", { href: this.about, title: item.SeriesName ? "Go to the show" : "Go to the movie", onclick: (event) => this.toTitle(event) }, el("b", {}, name))),
         el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time, this.size,
           el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, this.whole)), this.jump);
     document.body.append(this.box);
@@ -287,6 +289,14 @@ class Player {
   step(by) { this.seek(this.video.currentTime + by); this.wake(); }
   toggle() { if (this.video.paused) this.video.play(); else this.video.pause(); this.wake(); }
   leave() { if (history.length > 1) history.back(); else location.hash = "#/"; }
+
+  /** to the page of what is playing. it takes the player's place, so that one step back doesn't start the film again */
+  toTitle(event) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return; // these open another tab or window
+    event.preventDefault();
+    // often the film was started there, and then it is one step back
+    if (main.dataset.at === this.about) this.leave(); else location.replace(this.about);
+  }
 
   full() {
     if (document.fullscreenElement) document.exitFullscreen();

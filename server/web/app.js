@@ -162,6 +162,7 @@ function show(number, ...inside) {
   if (number !== page) return false;
   main.replaceChildren(...inside.filter(Boolean));
   main.dataset.where = location.hash.split("/")[1] || "";
+  main.dataset.at = location.hash; // stays while a film plays over it
   return true;
 }
 
@@ -741,6 +742,7 @@ function turn(where) {
   page = list.page;
   main.replaceChildren(...list.inside);
   main.dataset.where = where;
+  main.dataset.at = location.hash;
   scrollTo(0, list.at);
   for (const part of list.inside) part.wake?.();
   return true;
