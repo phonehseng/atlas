@@ -580,10 +580,11 @@ async function wanted(number, kind, id) {
   const room = el("span", { class: "soft room" });
   // a show says how many seconds of the season and of all of it are to be had
   let counts = null;
+  const line = (what, seconds) => `${what} is ${lasts(seconds)} long and takes ${heavy(item, size, seconds)}.`;
   const weigh = (some) => {
     counts = some || counts;
     room.textContent = item.kind === "movie" ? (heavy(item, size, item.seconds) && `${lasts(item.seconds)} long, which takes ${heavy(item, size, item.seconds)}, depending on the copy.`)
-      : counts?.some ? `Season ${counts.season} is ${lasts(counts.some)} long and takes ${heavy(item, size, counts.some)}${counts.all > counts.some ? `. All of it takes ${heavy(item, size, counts.all)}` : ""}.` : "";
+      : counts?.some ? [line(`Season ${counts.season}`, counts.some), counts.all > counts.some && line("All of it", counts.all)].filter(Boolean).join("\n") : "";
   };
   const paint = () => { weigh(); sizes.replaceChildren(el("span", { class: "soft" }, "Picture"), ...[[0, "Auto"], [2160, "4K"], [1080, "1080p"], [720, "720p"]].map(([lines, name]) =>
     el("button", { class: lines === size ? "chosen" : "", onclick: () => { size = lines; kept.set("size", lines ? String(lines) : ""); paint(); } }, name)), room); };

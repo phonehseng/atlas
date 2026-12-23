@@ -1096,11 +1096,15 @@ fn sizes(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32), t
     if words.is_empty() {
         return y + 48.0;
     }
-    canvas.text(&words, Rect::new(left, y + 40.0, wide, 20.0), font(13), SOFT);
-    y + 74.0
+    let mut below = y + 40.0;
+    for line in words.lines() {
+        canvas.text(line, Rect::new(left, below, wide, 20.0), font(13), SOFT);
+        below += 20.0;
+    }
+    below + 14.0
 }
 
-/// how large it will be: a film, or the season that is chosen and the whole show
+/// how large it will be: a film, or the season that is chosen and the whole show, each on its own line
 fn room(app: &App, title: usize, size: i64) -> String {
     let item = &app.library.items[title];
     if item.kind == Kind::Movie {
@@ -1113,8 +1117,9 @@ fn room(app: &App, title: usize, size: i64) -> String {
     if some <= 0.0 {
         return String::new();
     }
-    let one = format!("Season {season} is {} long and takes {}", weight::lasts(some), weight::words(&guide.show, size, some));
-    if all == some { one + "." } else { format!("{one}. All of it takes {}.", weight::words(&guide.show, size, all)) }
+    let line = |what: &str, seconds: f64| format!("{what} is {} long and takes {}.", weight::lasts(seconds), weight::words(&guide.show, size, seconds));
+    let one = line(&format!("Season {season}"), some);
+    if all == some { one } else { format!("{one}\n{}", line("All of it", all)) }
 }
 
 /// how many seconds the episodes last that are out and not here, of one season or of all
