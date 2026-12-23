@@ -57,6 +57,11 @@ const resolution = (width, height) => {
   return names[near] || `${near || Math.round(lines)}p`;
 };
 
+/** four corners: pointing out to fill the screen, pointing in to leave it */
+const corners = (full) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${full
+  ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+  : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"}"/></svg>`;
+
 class Player {
   constructor(item, segments, after) {
     Object.assign(this, { item, segments, after, sound: null, words: null, hls: null, source: null, closed: false });
@@ -72,13 +77,14 @@ class Player {
     this.quality = el("select", { "aria-label": "Quality", onchange: () => { kept.set("rate", this.quality.value); this.start(this.video.currentTime); } },
       ...[["", "Best quality"], ["8000000", "Less data"], ["3000000", "Slow internet"]].map(([value, name]) => el("option", { value, selected: value === kept.get("rate") }, name)));
     this.sounds = el("select", { "aria-label": "Sound", onchange: () => { this.sound = Number(this.sounds.value); this.start(this.video.currentTime); } });
+    this.whole = el("button", { class: "sign", onclick: () => this.full() });
     this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
     const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
     this.box = el("div", { id: "watch" }, this.video, this.say,
       el("div", { class: "over", onclick: (event) => event.target === event.currentTarget && this.toggle() },
         el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"), el("b", {}, name)),
         el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time, this.size,
-          el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, el("button", { onclick: () => this.full() }, "Full screen"))), this.jump);
+          el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, this.whole)), this.jump);
     document.body.append(this.box);
 
     const on = (what, does) => this.video.addEventListener(what, does);
@@ -92,6 +98,14 @@ class Player {
     // the next one only starts when this one is really over
     on("ended", () => (this.after ? location.replace(`#/watch/${this.after.Id}`) : this.leave()));
     this.keys = (event) => this.key(event);
+    this.turned = () => {
+      const full = Boolean(document.fullscreenElement);
+      this.whole.innerHTML = corners(full);
+      this.whole.title = full ? "Leave full screen" : "Full screen";
+      this.whole.setAttribute("aria-label", this.whole.title);
+    };
+    this.turned();
+    document.addEventListener("fullscreenchange", this.turned);
     this.gone = () => this.report("Stopped", true);
     addEventListener("keydown", this.keys);
     addEventListener("pagehide", this.gone);
@@ -191,7 +205,10 @@ class Player {
       const heard = sounds.find((one) => one.Index === now)?.Language;
       const wish = kept.get("subs") || (heard && heard !== "und" && !speaks(heard, myLanguage()) ? myLanguage() : "off");
       const right = (one) => one.IsTextSubtitleStream && (one.Language === wish || Boolean(LANGUAGES[wish]) && speaks(one.Language, wish));
-      const fit = subs.find((one) => right(one) && !one.IsForced) || subs.find(right);
+      // one in a file of its own comes at once. for one inside the film jellyfin first reads all of the film
+      const whole = subs.filter((one) => right(one) && !one.IsForced);
+      const plain = (list) => list.find((one) => !one.IsHearingImpaired) || list[0];
+      const fit = plain(whole.filter((one) => one.IsExternal)) || plain(whole) || subs.find(right);
       this.words = fit ? fit.Index : -1;
     }
     this.subs.replaceChildren(el("option", { value: -1 }, "No subtitles"), ...subs.map((one) => el("option", { value: one.Index, selected: one.Index === this.words }, name(one))));
@@ -221,6 +238,10 @@ class Player {
 
   tick() {
     const at = this.video.currentTime;
+    // not every browser says that it goes on after a pause for loading, but then the time moves
+    const moved = at - (this.before ?? at);
+    this.before = at;
+    if (moved > 0 && moved < 2 && !this.video.paused && !this.video.seeking) this.tell("");
     this.line.value = at;
     this.time.textContent = `${clock(at)} / ${clock(this.length)}`;
     const inside = this.segments.find((one) => at >= one.StartTicks / 1e7 && at < one.EndTicks / 1e7 - 1);
@@ -276,6 +297,7 @@ class Player {
     clearInterval(this.reporter);
     clearTimeout(this.resting);
     removeEventListener("keydown", this.keys);
+    document.removeEventListener("fullscreenchange", this.turned);
     removeEventListener("pagehide", this.gone);
     this.hls?.destroy();
     this.video.removeAttribute("src");

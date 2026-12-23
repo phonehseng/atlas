@@ -94,6 +94,8 @@ button:disabled { opacity: .55; cursor: default; }
 .over button { color: var(--text); padding: 8px 14px; }
 .over .gap { flex: 1; }
 .over select { font: inherit; color: var(--text); background: var(--panel); border: 0; border-radius: 16px; padding: 7px 10px; max-width: 190px; }
+.over .sign { display: inline-flex; }
+.sign svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .code { font-size: 44px; font-weight: 600; letter-spacing: 4px; margin: 12px 0; }
 .say { position: absolute; left: 50%; top: 50%; translate: -50% -50%; text-align: center; background: #000a; padding: 14px 22px; border-radius: 12px; }
 .next { position: absolute; right: var(--edge); bottom: 130px; }
