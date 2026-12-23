@@ -358,6 +358,29 @@ function languages(decides) {
     el("div", { class: "buttons" }, choice, spoken), words);
 }
 
+/** the programs behind atlas, for somebody who wants to look into them */
+async function programs() {
+  const words = el("p", { class: "soft", role: "status" });
+  const open = async (program) => {
+    // opened before asking, or the browser takes it for an advertisement
+    const other = window.open("about:blank");
+    if (!other) return void (words.textContent = "Your browser blocked the new tab. Allow it for this page and try again.");
+    try {
+      const { port, ticket } = await atlas("door", { program: program.id });
+      other.opener = null;
+      other.location = `http://${location.hostname}:${port}/atlas-door?ticket=${ticket}`;
+      words.textContent = "";
+    } catch {
+      other.close();
+      words.textContent = `${program.name} couldn't be opened. Try again in a moment.`;
+    }
+  };
+  return el("section", { style: "max-width:640px" }, el("h1", {}, "Download programs"),
+    el("p", {}, "Atlas looks after these by itself. Open one if you want to see or change something yourself."),
+    ...(await atlas("programs")).map((one) => el("div", { class: "program" }, el("div", {}, el("strong", {}, one.name), el("div", { class: "soft" }, one.about)),
+      el("button", { onclick: () => open(one), "aria-label": `Open ${one.name}` }, "Open"))), words);
+}
+
 async function settings(number) {
   const code = el("input", { inputmode: "numeric", maxlength: "7", placeholder: "Code", "aria-label": "Code", autocomplete: "off" });
   const pc = el("section", { style: "max-width:640px" }, el("h1", {}, "Connect a PC"),
@@ -383,7 +406,7 @@ async function settings(number) {
   show(number, languages(true), pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
-    el("div", { class: "buttons" }, button), words));
+    el("div", { class: "buttons" }, button), words), await programs());
 }
 
 async function home(number) {

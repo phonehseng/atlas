@@ -19,5 +19,5 @@ RUN cargo test --locked
 FROM scratch
 COPY --from=build /atlas/server/target/release/atlas-server /atlas-server
 USER 1000:1000
-EXPOSE 8700
+EXPOSE 8700-8705
 ENTRYPOINT ["/atlas-server"]

@@ -24,6 +24,7 @@ mod menu;
 mod mpv;
 mod nas;
 mod packs;
+mod programs;
 mod page;
 mod player;
 mod scan;

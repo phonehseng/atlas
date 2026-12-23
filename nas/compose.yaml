@@ -43,7 +43,8 @@ services:
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
     container_name: atlas-prowlarr
-    environment: *person
+    # atlas asks who it is before anybody gets here from outside
+    environment: { <<: *person, PROWLARR__AUTH__METHOD: External }
     ports: ["${LISTEN:-127.0.0.1}:9696:9696"]
     volumes: ["./data/prowlarr:/config"]
     restart: unless-stopped
@@ -61,7 +62,7 @@ services:
   radarr:
     image: lscr.io/linuxserver/radarr:latest
     container_name: atlas-radarr
-    environment: *person
+    environment: { <<: *person, RADARR__AUTH__METHOD: External }
     ports: ["${LISTEN:-127.0.0.1}:7878:7878"]
     volumes: ["./data/radarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
@@ -69,7 +70,7 @@ services:
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest
     container_name: atlas-sonarr
-    environment: *person
+    environment: { <<: *person, SONARR__AUTH__METHOD: External }
     ports: ["${LISTEN:-127.0.0.1}:8989:8989"]
     volumes: ["./data/sonarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
@@ -98,8 +99,9 @@ services:
       # where atlas on a pc finds this nas from somewhere else, like its address in tailscale
       ATLAS_AWAY: "${AWAY:-}"
     extra_hosts: ["host.docker.internal:host-gateway"]
-    # the one door to all of this that is open to the network
-    ports: ["0.0.0.0:8700:8700"]
+    # the only doors to all of this that are open to the network. behind the last five are the programs, for people who are
+    # signed in to atlas and may decide
+    ports: ["0.0.0.0:8700-8705:8700-8705"]
     volumes:
       - ./data/atlas:/data
       # only to read the key each made for itself

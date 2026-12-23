@@ -7,6 +7,7 @@ mod app;
 mod asks;
 mod autostart;
 mod backup;
+mod door;
 mod follow;
 mod helpers;
 mod http;
@@ -36,6 +37,8 @@ mod library;
 mod lookup;
 #[path = "../../native/src/packs.rs"]
 mod packs;
+#[path = "../../native/src/programs.rs"]
+mod programs;
 #[path = "../../native/src/scores.rs"]
 mod scores;
 #[path = "../../native/src/sources.rs"]

@@ -2,6 +2,7 @@
 use crate::app::Post;
 use crate::asks::Asks;
 use crate::discover;
+use crate::door::Doors;
 use crate::follow;
 use crate::get::{self, Order, Stage, Wanted};
 use crate::gone::{self, Gone};
@@ -12,6 +13,7 @@ use crate::languages;
 use crate::words;
 use crate::library::{Item, Kind};
 use crate::people::{People, Person};
+use crate::programs::LIST;
 use crate::scores;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -38,7 +40,8 @@ const FILES: [(&str, &str, &str); 6] = [
 ];
 
 struct Desk {
-    people: People,
+    people: Arc<People>,
+    doors: Arc<Doors>,
     post: Post,
     orders: Mutex<Sender<Order>>,
     asks: Asks,
@@ -58,8 +61,8 @@ pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy:
             std::process::exit(1);
         }
     };
-    let people = People::new(crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"), &crate::setting("ATLAS_DECIDES", ""));
-    let desk = Arc::new(Desk { people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"), away: crate::setting("ATLAS_AWAY", "").split(',').map(|place| place.trim().to_string()).filter(|place| !place.is_empty()).collect() });
+    let people = Arc::new(People::new(crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"), &crate::setting("ATLAS_DECIDES", "")));
+    let desk = Arc::new(Desk { doors: Doors::start(people.clone()), people, post, orders: Mutex::new(orders), asks, tidy, jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"), away: crate::setting("ATLAS_AWAY", "").split(',').map(|place| place.trim().to_string()).filter(|place| !place.is_empty()).collect() });
     let hands: Vec<_> = (0..HANDS)
         .map(|_| {
             let (server, desk) = (server.clone(), desk.clone());
@@ -97,7 +100,7 @@ impl Desk {
             let token = request.headers().iter().find(|one| one.field.equiv("X-Atlas-Token")).map(|one| one.value.to_string()).unwrap_or_default();
             match self.people.who(&token) {
                 Some(person) => {
-                    let (status, answer) = self.api(&mut request, path, query, &person);
+                    let (status, answer) = self.api(&mut request, path, query, &person, &token);
                     (status, "application/json", answer.to_string())
                 }
                 None => (401, "application/json", "null".into()),
@@ -119,7 +122,7 @@ impl Desk {
         let _ = request.respond(response); // somebody who left already misses nothing
     }
 
-    fn api(&self, request: &mut Request, path: &str, query: &str, person: &Person) -> (u16, Value) {
+    fn api(&self, request: &mut Request, path: &str, query: &str, person: &Person, token: &str) -> (u16, Value) {
         let word = |name: &str| query.split('&').filter_map(|one| one.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| plain(value)).unwrap_or_default();
         let list = |items: Option<Vec<Item>>| match items {
             Some(items) => (200, items.iter().map(show).collect()),
@@ -149,6 +152,7 @@ impl Desk {
                 Ok(names) => (200, names.into()),
                 Err(_) => (502, Value::Null),
             },
+            (Method::Get, "/api/programs") if person.decides => (200, LIST.iter().map(|(id, name, about)| json!({"id": id, "name": name, "about": about})).collect()),
             (Method::Get, "/api/words") => {
                 let (name, language) = (word("name"), word("language"));
                 let proper = name.len() == 11 && name.bytes().all(|one| one.is_ascii_alphanumeric() || b"-_".contains(&one)) && languages::is_known(&language);
@@ -162,7 +166,7 @@ impl Desk {
             (Method::Get, "/api/coming") => self.sonarr(follow::coming),
             (Method::Get, "/api/follow") => self.sonarr(|sonarr| follow::state(sonarr, follow::number(sonarr, word("tvdb").parse().unwrap_or(0), &word("imdb"))?)),
             (Method::Get, "/api/tidy") if person.decides => (200, json!({"since": std::fs::read_to_string(&self.tidy).ok().and_then(|text| text.trim().parse::<f64>().ok())})),
-            (Method::Post, "/api/tidy" | "/api/delete" | "/api/language" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
+            (Method::Post, "/api/tidy" | "/api/delete" | "/api/language" | "/api/door" | "/api/follow" | "/api/get" | "/api/cancel" | "/api/allow" | "/api/refuse") => {
                 let mut text = String::new();
                 let read = request.as_reader().take(LONGEST).read_to_string(&mut text);
                 let Some(wish) = read.ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()) else { return (400, Value::Null) };
@@ -179,6 +183,12 @@ impl Desk {
                     // what was watched before this moment stays
                     let done = if wish["on"] == true { std::fs::write(&self.tidy, crate::library::now().to_string()) } else { std::fs::remove_file(&self.tidy) };
                     return if done.is_ok() || !self.tidy.exists() { (200, Value::Bool(true)) } else { (500, Value::Null) };
+                }
+                if path == "/api/door" {
+                    return match self.doors.ticket(wish["program"].as_str().unwrap_or_default(), token) {
+                        Some((port, ticket)) => (200, json!({"port": port, "ticket": ticket})),
+                        None => (400, Value::Null),
+                    };
                 }
                 if path == "/api/language" {
                     let code = wish["code"].as_str().unwrap_or_default();

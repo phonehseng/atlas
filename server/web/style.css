@@ -31,6 +31,7 @@ header .quiet { padding: 8px 4px; white-space: nowrap; }
 header .quiet:hover { background: none; }
 main { padding: 0 var(--edge) 60px; }
 
+.program { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 0; }
 .row { display: grid; grid-auto-flow: column; grid-auto-columns: clamp(210px, 23vw, 300px); gap: 14px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 44vw), 1fr)); gap: 20px 14px; }
 .card { display: block; min-width: 0; }

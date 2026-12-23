@@ -222,6 +222,25 @@ fn languages(now: &str) -> Vec<&'static str> {
     LANGUAGES.iter().map(|(_, name)| *name).filter(|name| COMMON.contains(name) || *name == now).collect()
 }
 
+/// a way into each of the programs, for somebody who wants to see or change something in one
+pub fn doors(app: &mut App, canvas: &mut Canvas, (left, y, wide): (f32, f32, f32)) -> f32 {
+    let mut pen = Pen { left, wide, y, lights: 0 };
+    pen.heading(canvas, "Open one yourself");
+    pen.words(canvas, "Atlas looks after these by itself. They open in your browser, and close again half an hour later.", SOFT);
+    if !app.visiting.is_empty() {
+        let words = app.visiting.clone();
+        pen.words(canvas, &words, TEXT);
+    }
+    for (id, name, about) in crate::programs::LIST {
+        pen.row(app, canvas, name, about, Do::OpenProgram(id, name));
+    }
+    pen.row(app, canvas, "Jellyfin", "Shows your videos on TVs and phones. This one stays on.", Do::OpenJellyfin);
+    if nas::known() {
+        pen.row(app, canvas, "The ones on your NAS", "Opens the page of your NAS. They are at the bottom of its settings.", Do::OpenNas);
+    }
+    pen.y
+}
+
 pub fn downloads(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let mut pen = Pen::new(app, canvas, area, "Downloads");
     canvas.text("How sharp they should be", Rect::new(pen.left, pen.y, pen.wide, 28.0), font(20).bold(), TEXT);

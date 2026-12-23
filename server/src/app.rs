@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub enum Note {
     NewEpisodes(String),
+    Program(Result<String, String>),
     Checkup(Vec<Check>),
     Suggestions(Vec<Item>),
     More(Option<Vec<Item>>),

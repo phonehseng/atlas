@@ -623,7 +623,7 @@ fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     }
     let looked = app.new_episodes.clone();
     canvas.text(&looked, Rect::new(left, y + 54.0, wide, 44.0), font(15).wrap(), TEXT);
-    y + 110.0 + app.scroll + EDGE
+    prefs::doors(app, canvas, (left, y + 110.0, wide)) + app.scroll + EDGE
 }
 
 /// one switch, what it does, and what it did so far

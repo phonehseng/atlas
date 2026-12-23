@@ -22,6 +22,8 @@ const LOOK: Duration = Duration::from_secs(4);
 const SEARCH_ENDS: usize = 300;
 /// subtitles and tidying up still happen after a download arrived
 const IDLE: Duration = Duration::from_secs(300);
+/// how long the programs stay open for somebody who looks into one
+const VISIT: Duration = Duration::from_secs(1800);
 /// a search that found nothing by then won't find anything now
 const SEARCH: f64 = 180.0;
 /// a download nobody shares doesn't keep the programs on forever
@@ -105,6 +107,8 @@ pub enum Order {
     /// closes the programs and opens them again
     #[cfg_attr(not(windows), allow(dead_code))]
     Restart,
+    /// opens the page of one of the programs, for somebody who wants to look into it
+    Open(&'static str),
     /// the short code of the language subtitles are looked for in
     Language(String),
     /// the sites downloads come from
@@ -296,6 +300,8 @@ struct Getter {
     /// nothing was downloaded, so there is nothing left to tidy up and the programs can close at once
     in_vain: bool,
     closing: bool,
+    /// somebody looks into one of the programs until then
+    visited: Option<Instant>,
     /// what bazarr should look for. empty: whatever it is set to
     language: String,
 }
@@ -307,7 +313,7 @@ impl Getter {
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
         let gone: Value = std::fs::read(home.join("gone.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let gone = gone.as_array().into_iter().flatten().map(Gone::from_file).collect();
-        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), looking: None, in_vain: false, closing: false, language: String::new() }
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), looking: None, in_vain: false, closing: false, visited: None, language: String::new() }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
@@ -354,7 +360,8 @@ impl Getter {
                 self.in_vain = false;
             }
             let on = self.helpers.as_ref().is_some_and(Helpers::any_ours);
-            if !self.busy() && (self.closing || on && (self.in_vain || self.last_busy.elapsed() > idle())) {
+            let visited = self.visited.is_some_and(|until| until > Instant::now());
+            if !self.busy() && (self.closing || on && !visited && (self.in_vain || self.last_busy.elapsed() > idle())) {
                 self.switch_off();
             }
         }
@@ -505,6 +512,17 @@ impl Getter {
                 };
                 self.last_busy = Instant::now();
                 self.post.send(Note::Checkup(list));
+            }
+            Order::Open(id) => {
+                let answer = self.helpers().start().map_err(trouble).and_then(|()| {
+                    let place = self.helpers().server(id).map(|server| server.address.clone());
+                    place.filter(|place| !place.is_empty()).ok_or("This one isn't set up on this PC.".into())
+                });
+                if answer.is_ok() {
+                    self.visited = Some(Instant::now() + VISIT);
+                }
+                self.last_busy = Instant::now();
+                self.post.send(Note::Program(answer));
             }
             Order::Language(code) => {
                 self.language = code;

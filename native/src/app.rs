@@ -127,6 +127,10 @@ pub enum View {
 pub enum Do {
     /// one of the choices in the settings, by its name there
     Choose(&'static str, Value),
+    /// one of the programs behind the downloads, by its id and name
+    OpenProgram(&'static str, &'static str),
+    OpenJellyfin,
+    OpenNas,
     /// a language for subtitles, empty for none at all, or None for what fits the video
     Subtitles(Option<String>),
     /// everything about playing back to how it was
@@ -240,6 +244,8 @@ pub enum Note {
     Autostart(autostart::State),
     /// what came of looking for new episodes
     NewEpisodes(String),
+    /// where the page of a program is, or why it can't be opened
+    Program(Result<String, String>),
     /// a part of what was looked at, and how it is
     Checkup(Vec<Check>),
     /// the vpn was set up, or why not
@@ -338,6 +344,8 @@ pub struct App {
     pub autostart: autostart::State,
     /// what came of looking for new episodes, or that it is on its way
     pub new_episodes: String,
+    /// what became of opening one of the programs
+    pub visiting: String,
     /// what critics and fans think of the title that is open
     pub scores: (String, Vec<String>),
     pub sources: Vec<Source>,
@@ -475,6 +483,7 @@ impl App {
             space: space::State::default(),
             autostart: autostart::State::default(),
             new_episodes: String::new(),
+            visiting: String::new(),
             scores: Default::default(),
             checks: Vec::new(),
             checking: 0,
@@ -677,6 +686,16 @@ impl App {
             Do::LookAlone(on) => {
                 self.autostart.looks = on;
                 let _ = self.orders.send(Order::LookAlone(on));
+            }
+            Do::OpenProgram(id, name) => {
+                self.visiting = format!("Opening {name}\u{2026} this can take a minute.");
+                let _ = self.orders.send(Order::Open(id));
+            }
+            Do::OpenJellyfin => open_page(&self.settings.text("server")),
+            Do::OpenNas => {
+                if let Some(link) = nas::link() {
+                    open_page(&format!("{}/#/settings", link.atlas.address.trim_end_matches('/')));
+                }
             }
             Do::LookNow => {
                 self.new_episodes = "One moment\u{2026}".into();
@@ -1043,6 +1062,7 @@ impl App {
             }
             View::Programs => {
                 self.new_episodes.clear();
+                self.visiting.clear();
                 let _ = self.orders.send(Order::OnlyWhenNeeded(None));
             }
             _ => {}
@@ -1512,6 +1532,16 @@ impl App {
                 }
                 Note::NewEpisodes(words) => {
                     self.new_episodes = words;
+                    self.dirty = true;
+                }
+                Note::Program(answer) => {
+                    self.visiting = match answer {
+                        Ok(place) => {
+                            open_page(&place);
+                            String::new()
+                        }
+                        Err(why) => why,
+                    };
                     self.dirty = true;
                 }
                 Note::Sources(list, words) => {
