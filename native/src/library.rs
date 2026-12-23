@@ -199,9 +199,33 @@ impl Library {
         library
     }
 
+    /// a film can be on a disk of this pc while the server here plays it from a shared folder, after somebody moved the films
+    /// there and kept the old ones. that is one film: what the server knows of it stays, and it plays from the disk
+    fn join_shared(&mut self) {
+        let shared = |item: &Item| item.kind == Kind::Movie && !item.remote && item.path.starts_with("\\\\");
+        // its folder and file keep their names in a move, even when each side found another title for it
+        let file = |item: &Item| plain_path(&item.path).rsplit('\\').take(2).collect::<Vec<_>>().join("\\");
+        let mut on_disk: Vec<Item> = self.items.iter().filter(|item| item.kind == Kind::Movie && !item.remote && !item.path.is_empty() && !shared(item)).cloned().collect();
+        let mut gone = std::collections::HashSet::new();
+        for item in self.items.iter_mut().filter(|item| shared(item)) {
+            let alike = on_disk.iter().position(|own| file(own) == file(item)).or_else(|| on_disk.iter().position(|own| own.is_same(item)));
+            let Some(own) = alike.map(|n| on_disk.swap_remove(n)) else { continue };
+            if let Some(here) = self.watched.get(&own.id).copied()
+                && self.watched.get(&item.id).is_none_or(|there| there.last_played < here.last_played)
+            {
+                self.watched.insert(item.id.clone(), here);
+            }
+            item.borrow(&own, false);
+            item.path = own.path;
+            gone.insert(own.id);
+        }
+        self.items.retain(|item| !gone.contains(&item.id));
+    }
+
     /// what is on this pc and on the nas is one title, played from here, and what was watched of it counts for both.
     /// a show can be here in part: the rest of its episodes join it from the nas
     fn join(&mut self) {
+        self.join_shared();
         let mut shows: HashMap<String, (String, String)> = HashMap::new();
         // a copy is known by its file, whatever each side thinks its title is
         let there: HashMap<&str, &Item> = self.items.iter().filter(|item| item.remote).map(|item| (item.id.as_str(), item)).collect();
@@ -663,6 +687,22 @@ mod tests {
         let called = |set: &str| library.set_name(library.set(set));
         assert_eq!([called("1"), called("2"), called("4")], ["Harry Potter", "Dune", "Percy Jackson"]);
         assert!(library.set("").is_empty());
+    }
+
+    #[test]
+    fn a_film_in_a_shared_folder_and_on_a_disk_is_one() {
+        let film = |id: &str, name: &str, path: &str, remote| Item { id: id.into(), name: name.into(), year: 2001, path: path.into(), remote, ..Item::default() };
+        let library = Library::with(vec![
+            film("own", "The Sorcerer's Stone", "D:\\Movies\\Stone (2001)\\Stone (2001).mkv", false),
+            film("server", "The Philosopher's Stone", "\\\\nas\\Media\\Movies\\Stone (2001)\\Stone (2001).mkv", false),
+            film("far", "The Philosopher's Stone", "", true),
+            film("other", "Heat", "\\\\nas\\Media\\Movies\\Heat\\Heat.mkv", false),
+        ]);
+        let seen: Vec<_> = library.items.iter().map(|item| (item.id.as_str(), item.path.as_str())).collect();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.contains(&("server", "D:\\Movies\\Stone (2001)\\Stone (2001).mkv")));
+        assert!(seen.contains(&("other", "\\\\nas\\Media\\Movies\\Heat\\Heat.mkv")));
+        assert_eq!(library.on_nas(library.find("server").unwrap()), Some("far"));
     }
 
     #[test]
