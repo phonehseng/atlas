@@ -35,6 +35,8 @@ const PARTS: [(&str, u16, u8); 10] = [
 ];
 /// without these nothing can be downloaded
 pub const ESSENTIAL: [&str; 4] = ["qbittorrent", "prowlarr", "sonarr", "radarr"];
+/// these show what is already there, also on a tv, so they stay on whatever happens to the downloads
+const WATCHING: [&str; 2] = ["jellyfin", "jfago"];
 /// the installer's folder in the task scheduler, then the one older hand-made setups use
 const FOLDERS: [&str; 2] = ["\\Media Stack", "\\Media Server"];
 /// the slowest start worth waiting for, on an old pc with a hard drive
@@ -109,7 +111,7 @@ impl Helpers {
             let Ok(tasks) = tasks(&name) else { continue };
             for (name, arguments, task) in tasks.list {
                 let Some((id, port, closes)) = PARTS.into_iter().find(|part| part.0 == ident(&name)) else {
-                    if autostart.has(&name) || autostart::starts_itself(&name, &task) {
+                    if !WATCHING.contains(&ident(&name).as_str()) && (autostart.has(&name) || autostart::starts_itself(&name, &task)) {
                         others.push((name, task));
                     }
                     continue;
@@ -141,6 +143,13 @@ impl Helpers {
         let mut helpers = Self { parts, vpn, memory: home.join("started.json"), folder, others, autostart, settings };
         helpers.remember_ours();
         helpers
+    }
+
+    /// the way for searches, when there is a tunnel for it to go through
+    pub fn open_searches() {
+        if vpn::private_address().is_some() {
+            relay::open();
+        }
     }
 
     /// what can't be done without a program that isn't there
@@ -202,6 +211,7 @@ impl Helpers {
             std::thread::sleep(Duration::from_millis(500));
         }
         self.tie_downloads();
+        self.tie_looking();
         if let Err(why) = self.tie_searches(private) {
             crate::log::write(&format!("prowlarr's connection: {why}"));
             if private {
@@ -240,6 +250,40 @@ impl Helpers {
             let wish = json!({"current_network_interface": one["value"], "current_interface_name": adapter, "current_interface_address": address.unwrap_or_default()});
             let _ = server.form("/api/v2/app/setPreferences", &format!("json={}", crate::http::escape(&wish.to_string())));
         }
+    }
+
+    /// sonarr and radarr go through everything new every few minutes. somebody who doesn't want that has it off, and gets
+    /// their own pace back later. what atlas itself is asked to get doesn't need it
+    fn tie_looking(&mut self) {
+        for id in ["sonarr", "radarr"] {
+            let Some(server) = self.server(id).cloned() else { continue };
+            let read = server.get("/api/v3/config/indexer").ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let Some(mut now) = read else { continue };
+            let minutes = now["rssSyncInterval"].as_i64().unwrap_or(0);
+            let (wish, before) = match self.autostart.pace(id) {
+                _ if self.autostart.asks_only() && minutes > 0 => (0, Some(minutes)),
+                Some(before) if !self.autostart.asks_only() => (before, None),
+                _ => continue,
+            };
+            // remembered before it is changed, and only forgotten once it is back
+            if before.is_some() {
+                self.autostart.keep_pace(id, before);
+            }
+            now["rssSyncInterval"] = wish.into();
+            let path = format!("/api/v3/config/indexer/{}", now["id"].as_i64().unwrap_or(1));
+            match server.call("PUT", &path, Some(&now.to_string())) {
+                Ok(_) if before.is_none() => self.autostart.keep_pace(id, None),
+                Ok(_) => {}
+                Err(why) => crate::log::write(&format!("{id} looks for new things as before: {why}")),
+            }
+        }
+    }
+
+    /// whether new episodes and films are looked for without being asked. closed programs hear of it when they start
+    pub fn look_alone(&mut self, on: bool) -> State {
+        self.autostart.ask_only(!on);
+        self.tie_looking();
+        self.autostart()
     }
 
     /// prowlarr, and the helpers it hands its settings to, go through atlas's own tunnel. without one, only a setting that
@@ -282,10 +326,10 @@ impl Helpers {
     pub fn autostart(&self) -> State {
         let on = self.autostart.on();
         if on {
-            return State { on: Some(true), names: self.autostart.names(), words: String::new() };
+            return State { on: Some(true), names: self.autostart.names(), looks: !self.autostart.asks_only(), words: String::new() };
         }
         let tasks = self.tasks().filter(|(name, task)| autostart::starts_itself(name, task)).map(|(name, _)| name.clone());
-        State { on: Some(false), names: tasks.chain(self.services()).collect(), words: String::new() }
+        State { on: Some(false), names: tasks.chain(self.services()).collect(), looks: !self.autostart.asks_only(), words: String::new() }
     }
 
     fn tasks(&self) -> impl Iterator<Item = (&String, &IRegisteredTask)> {
@@ -340,6 +384,10 @@ impl Helpers {
             for (_, task) in &self.others {
                 end(task, 0);
             }
+            // only the downloads use this one, so nobody else misses it
+            if let Some(vpn) = self.vpn.as_mut().filter(|vpn| vpn.private() && vpn.up()) {
+                vpn.ours = true;
+            }
         }
         for wave in 0..=3 {
             std::thread::scope(|scope| {
@@ -359,6 +407,9 @@ impl Helpers {
         }
         // last, so nothing is left running without it
         if let Some(vpn) = &mut self.vpn {
+            if vpn.ours && vpn.private() {
+                relay::close();
+            }
             vpn.disconnect();
         }
         self.save_ours();
@@ -712,6 +763,23 @@ mod tests {
         assert_eq!(data_folder(r#"-data="D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder(r#""-data=D:\My Apps\Data" -x"#), Some(r"D:\My Apps\Data"));
         assert_eq!(data_folder("-nobrowser"), None);
+    }
+
+    /// changes this pc: the programs stop starting with windows, only look when asked, and are closed now.
+    /// ATLAS_HOME is the folder with atlas's settings: cargo test real_rest -- --ignored
+    #[test]
+    #[ignore]
+    fn real_rest() {
+        let home = PathBuf::from(std::env::var("ATLAS_HOME").unwrap());
+        let mut helpers = Helpers::find(&home, true);
+        assert!(helpers.complete() && !helpers.others.iter().any(|(name, _)| WATCHING.contains(&ident(name).as_str())));
+        println!("{:?}", helpers.look_alone(false));
+        println!("{:?}", helpers.only_when_needed(true));
+        assert!(!helpers.downloading());
+        helpers.stop();
+        for part in &helpers.parts {
+            println!("{} runs: {}", part.id, part.running());
+        }
     }
 
     /// needs a pc with the download programs and a vpn login, and starts them for real: cargo test real_tunnel -- --ignored

@@ -40,6 +40,26 @@ fn search_time() -> f64 {
     test.unwrap_or(SEARCH)
 }
 
+/// an episode that came out longer ago than this many days isn't new
+const NEW: f64 = 90.0;
+
+/// why a page can't do its work now, as a sentence for the person
+fn trouble(why: Trouble) -> String {
+    match why {
+        Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
+        Trouble::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Try again in a moment.".into(),
+        Trouble::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, under Settings. Then try again.".into(),
+        Trouble::Vpn(name, _) => format!("Connect {name} first, then try again."),
+        Trouble::Other(why) => why,
+    }
+}
+
+/// the numbers of the episodes that came out on this day or later
+fn newest(list: &Value, since: &str) -> Vec<i64> {
+    let list = list.as_array().into_iter().flatten();
+    list.filter(|one| one["airDateUtc"].as_str().is_some_and(|date| date >= since)).filter_map(|one| one["id"].as_i64()).collect()
+}
+
 /// tests can't wait that long
 fn idle() -> Duration {
     let test = if cfg!(debug_assertions) { std::env::var("ATLAS_IDLE").ok() } else { None };
@@ -61,6 +81,12 @@ pub enum Order {
     WithoutVpn,
     /// whether the programs start with windows: Some to change it, None to only look
     OnlyWhenNeeded(Option<bool>),
+    /// whether new episodes and films are looked for without being asked
+    #[cfg_attr(not(windows), allow(dead_code))]
+    LookAlone(bool),
+    /// look for the newest episodes of every followed show, once
+    #[cfg_attr(not(windows), allow(dead_code))]
+    LookNow,
     /// the sites downloads come from
     Sources(Change),
     /// the vpn was set up anew, so it is looked for again
@@ -242,6 +268,8 @@ struct Getter {
     gone: Vec<Gone>,
     post: Post,
     last_busy: Instant,
+    /// sonarr's number for the search for new episodes that runs now
+    looking: Option<i64>,
     /// nothing was downloaded, so there is nothing left to tidy up and the programs can close at once
     in_vain: bool,
     closing: bool,
@@ -254,13 +282,13 @@ impl Getter {
         let wanted = kept.as_array().into_iter().flatten().filter_map(from_file).collect();
         let gone: Value = std::fs::read(home.join("gone.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let gone = gone.as_array().into_iter().flatten().map(Gone::from_file).collect();
-        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), in_vain: false, closing: false }
+        Self { file, home: home.to_path_buf(), use_vpn, helpers: None, wanted, gone, post, last_busy: Instant::now(), looking: None, in_vain: false, closing: false }
     }
 
     fn work(&mut self, orders: &Receiver<Order>) {
         // the download programs may run all the time, and their searches wait for this
-        if self.use_vpn && crate::vpn::private_address().is_some() {
-            crate::relay::open();
+        if self.use_vpn {
+            Helpers::open_searches();
         }
         // what a crash left on, or was still being downloaded when the pc was turned off
         if !self.wanted.is_empty() || self.home.join("started.json").exists() {
@@ -295,7 +323,7 @@ impl Getter {
                     self.look();
                 }
                 self.last_busy = Instant::now();
-            } else if self.helpers.as_ref().is_some_and(|helpers| helpers.any_ours() && helpers.downloading()) {
+            } else if self.still_looking() || self.helpers.as_ref().is_some_and(|helpers| helpers.any_ours() && helpers.downloading()) {
                 self.last_busy = Instant::now(); // something that was added in qbittorrent itself
                 self.in_vain = false;
             }
@@ -400,6 +428,15 @@ impl Getter {
                 }
                 self.post.send(Note::Autostart(state));
             }
+            Order::LookAlone(on) => {
+                let state = self.helpers().look_alone(on);
+                self.post.send(Note::Autostart(state));
+            }
+            Order::LookNow => {
+                let words = self.look_now().unwrap_or_else(|why| why);
+                self.last_busy = Instant::now();
+                self.post.send(Note::NewEpisodes(words));
+            }
             Order::Sources(change) => {
                 let (list, words) = self.sources(change).unwrap_or_else(|why| (Vec::new(), why));
                 self.post.send(Note::Sources(list, words));
@@ -415,15 +452,38 @@ impl Getter {
         }
     }
 
+    /// the newest episodes that are missing, of every show somebody follows. the answer is a sentence for the person
+    fn look_now(&mut self) -> Result<String, String> {
+        self.helpers().start().map_err(trouble)?;
+        let failed = |why: String| {
+            crate::log::write(&format!("new episodes: {why}"));
+            "That didn't work. Try again in a moment.".to_string()
+        };
+        let server = self.server(false).ok_or("Sonarr isn't set up on this PC yet.")?;
+        let list = read(&server, "/api/v3/wanted/missing?page=1&pageSize=1000&monitored=true&sortKey=episodes.airDateUtc&sortDirection=descending").map_err(failed)?;
+        let new = newest(&list["records"], &crate::library::date(now() - NEW * 86400.0)[..10]);
+        if new.is_empty() {
+            return Ok("Nothing new is missing.".into());
+        }
+        let words = if new.len() == 1 { "Looking for 1 new episode.".into() } else { format!("Looking for {} new episodes.", new.len()) };
+        let answer = server.call("POST", "/api/v3/command", Some(&json!({"name": "EpisodeSearch", "episodeIds": new}).to_string())).map_err(failed)?;
+        self.looking = serde_json::from_slice::<Value>(&answer).ok().and_then(|one| one["id"].as_i64());
+        Ok(words)
+    }
+
+    /// the programs stay open until sonarr is through with it
+    fn still_looking(&mut self) -> bool {
+        let Some(number) = self.looking else { return false };
+        let runs = self.server(false).and_then(|server| read(&server, &format!("/api/v3/command/{number}")).ok());
+        if !runs.is_some_and(|one| one["status"] == "queued" || one["status"] == "started") {
+            self.looking = None;
+        }
+        self.looking.is_some()
+    }
+
     /// the list as it is after the change, and a sentence when there is something to say
     fn sources(&mut self, change: Change) -> Result<(Vec<Source>, String), String> {
-        self.helpers().start().map_err(|why| match why {
-            Trouble::Missing => "Atlas needs a few free programs first. Set them up under Download programs.".into(),
-            Trouble::Vpn(name, _) if name == crate::vpn::PRIVATE => "The VPN for downloads isn't connecting. Try again in a moment.".into(),
-            Trouble::Vpn(name, _) if name == crate::vpn::NONE => "Set up a VPN first, under Settings. Then open this page again.".into(),
-            Trouble::Vpn(name, _) => format!("Connect {name} first, then open this page again."),
-            Trouble::Other(why) => why,
-        })?;
+        self.helpers().start().map_err(trouble)?;
         let server = self.helpers().server("prowlarr").cloned().ok_or("Prowlarr isn't set up on this PC yet.")?;
         let failed = |why: String| {
             crate::log::write(&format!("sources: {why}"));
@@ -1142,6 +1202,8 @@ mod tests {
 
     #[test]
     fn a_picked_episode_is_only_that_one() {
+        let missing = json!([{"id": 3, "airDateUtc": "2026-12-20T02:00:00Z"}, {"id": 2, "airDateUtc": "2026-09-24T02:00:00Z"}, {"id": 1, "airDateUtc": "2019-01-01T02:00:00Z"}, {"id": 4}]);
+        assert_eq!(newest(&missing, "2026-09-24"), [3, 2]);
         let one = |season: i64, number: i64, here: bool, date: &str| json!({"seasonNumber": season, "episodeNumber": number, "hasFile": here, "airDateUtc": date});
         assert!(holds(&[(3, 5)], &one(3, 5, false, "")) && !holds(&[(3, 5)], &one(3, 6, false, "")) && !holds(&[(3, 5)], &one(5, 3, false, "")));
         assert!(holds(&[(23, 0)], &one(23, 9, false, "")) && !holds(&[(23, 0)], &one(22, 9, false, "")) && !holds(&[], &one(1, 1, false, "")));

@@ -6,6 +6,7 @@ use crate::sources::Source;
 use std::sync::{Arc, Mutex};
 
 pub enum Note {
+    NewEpisodes(String),
     Suggestions(Vec<Item>),
     More(Option<Vec<Item>>),
     Found(String, Option<Vec<Item>>),

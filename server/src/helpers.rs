@@ -37,6 +37,9 @@ impl Helpers {
         Self { servers, vpn: None }
     }
 
+    /// the programs beside atlas are in the vpn's own network already
+    pub fn open_searches() {}
+
     pub fn complete(&self) -> bool {
         PROGRAMS.iter().all(|(name, _)| self.servers.contains_key(name))
     }
@@ -68,6 +71,10 @@ impl Helpers {
     }
 
     pub fn only_when_needed(&mut self, _on: bool) -> State {
+        State::AlwaysOn
+    }
+
+    pub fn look_alone(&mut self, _on: bool) -> State {
         State::AlwaysOn
     }
 

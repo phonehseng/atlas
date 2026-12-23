@@ -548,7 +548,7 @@ fn vpn(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
 fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let (left, usable) = column(area.0);
     let wide = usable.min(640.0);
-    let mut y = TOP + 8.0;
+    let mut y = TOP + 8.0 - app.scroll;
     canvas.text("Download programs", Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
     y += 42.0;
     let state = app.autostart.clone();
@@ -588,7 +588,28 @@ fn programs(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
         None => {}
     }
     canvas.text(&state.words, Rect::new(left, y + 58.0, wide, 60.0), font(15).wrap(), ALERT);
-    0.0
+    if state.on.is_none() || state.names.is_empty() {
+        return 0.0;
+    }
+    y += if state.words.is_empty() { 74.0 } else { 122.0 };
+    canvas.text("New episodes", Rect::new(left, y, usable, 28.0), font(20).bold(), TEXT);
+    y += 34.0;
+    let words = if state.looks {
+        "While these programs run, they look for new episodes and films of everything you follow, and download them."
+    } else {
+        "New episodes and films are only looked for when you ask. What you get in Atlas still downloads."
+    };
+    canvas.text(words, Rect::new(left, y, wide, 200.0), font(15).wrap(), 0xdcdce2);
+    y += canvas.measure(words, font(15).wrap(), wide).1 + 18.0;
+    if state.looks {
+        button(app, canvas, left, y, DONE, "Only when I ask", Do::LookAlone(false));
+    } else {
+        let width = button(app, canvas, left, y, ADD, "Look now", Do::LookNow);
+        quiet_button(app, canvas, left + width + 8.0, y, "Look by themselves again", Do::LookAlone(true));
+    }
+    let looked = app.new_episodes.clone();
+    canvas.text(&looked, Rect::new(left, y + 54.0, wide, 44.0), font(15).wrap(), TEXT);
+    y + 110.0 + app.scroll + EDGE
 }
 
 /// one switch, what it does, and what it did so far

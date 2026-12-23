@@ -29,6 +29,8 @@ pub struct State {
     pub on: Option<bool>,
     /// what starts with windows now, or did before
     pub names: Vec<String>,
+    /// sonarr and radarr look for new episodes and films by themselves while they run
+    pub looks: bool,
     /// a sentence when something could not be changed
     pub words: String,
 }
@@ -65,6 +67,26 @@ impl Memory {
 
     pub fn keep_services(&mut self, names: &[String]) {
         self.kept["services"] = names.into();
+        self.write();
+    }
+
+    /// new episodes and films are only looked for when the person asks
+    pub fn asks_only(&self) -> bool {
+        self.kept["asks_only"] == true
+    }
+
+    pub fn ask_only(&mut self, on: bool) {
+        self.kept["asks_only"] = on.into();
+        self.write();
+    }
+
+    /// how many minutes this program waited between two looks before it was told not to
+    pub fn pace(&self, id: &str) -> Option<i64> {
+        self.kept["pace"][id].as_i64()
+    }
+
+    pub fn keep_pace(&mut self, id: &str, minutes: Option<i64>) {
+        self.kept["pace"][id] = minutes.into();
         self.write();
     }
 

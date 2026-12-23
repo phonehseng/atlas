@@ -11,7 +11,9 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_TIMEOUT};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+};
 use windows::core::{PCWSTR, w};
 
 /// only programs on this pc reach it
@@ -58,6 +60,16 @@ pub fn open() -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     true
+}
+
+/// nobody needs it any more
+pub fn close() {
+    unsafe {
+        if let Ok(leave) = OpenEventW(EVENT_MODIFY_STATE, false, LEAVE) {
+            let _ = SetEvent(leave);
+            let _ = CloseHandle(leave);
+        }
+    }
 }
 
 /// another program could have the same port, so its name counts as well

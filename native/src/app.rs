@@ -145,6 +145,8 @@ pub enum Do {
     NasPage(String),
     DeleteWatched(bool),
     OnlyWhenNeeded(bool),
+    LookAlone(bool),
+    LookNow,
     WithoutVpn,
     /// true: the person's own vpn for everything on this pc. false: one only for downloads
     WholeVpn(bool),
@@ -198,6 +200,8 @@ pub enum Note {
     Closed,
     Space(space::State),
     Autostart(autostart::State),
+    /// what came of looking for new episodes
+    NewEpisodes(String),
     /// the vpn was set up, or why not
     Tunnel(Option<String>),
     /// the sites, and a sentence when something is to be said
@@ -292,6 +296,8 @@ pub struct App {
     saver: Saver,
     pub space: space::State,
     pub autostart: autostart::State,
+    /// what came of looking for new episodes, or that it is on its way
+    pub new_episodes: String,
     pub sources: Vec<Source>,
     /// waiting for the list of sources to change
     pub asking: bool,
@@ -423,6 +429,7 @@ impl App {
             saver,
             space: space::State::default(),
             autostart: autostart::State::default(),
+            new_episodes: String::new(),
             sources: Vec::new(),
             asking: false,
             provider: None,
@@ -568,6 +575,14 @@ impl App {
             Do::OnlyWhenNeeded(on) => {
                 self.asking = true;
                 let _ = self.orders.send(Order::OnlyWhenNeeded(Some(on)));
+            }
+            Do::LookAlone(on) => {
+                self.autostart.looks = on;
+                let _ = self.orders.send(Order::LookAlone(on));
+            }
+            Do::LookNow => {
+                self.new_episodes = "One moment\u{2026}".into();
+                let _ = self.orders.send(Order::LookNow);
             }
             Do::SaveSpace(on) => {
                 self.settings.set("save_space", on.into());
@@ -830,6 +845,7 @@ impl App {
                 self.own_vpn = vpn::Vpn::own_program();
             }
             View::Programs => {
+                self.new_episodes.clear();
                 let _ = self.orders.send(Order::OnlyWhenNeeded(None));
             }
             _ => {}
@@ -1279,6 +1295,10 @@ impl App {
                 Note::Autostart(state) => {
                     self.asking = false;
                     self.autostart = state;
+                    self.dirty = true;
+                }
+                Note::NewEpisodes(words) => {
+                    self.new_episodes = words;
                     self.dirty = true;
                 }
                 Note::Sources(list, words) => {
