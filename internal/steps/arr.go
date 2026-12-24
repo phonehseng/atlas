@@ -790,7 +790,9 @@ func runBazarr(c *Ctx) error {
 	set("settings-auth-type", "form")
 	set("settings-auth-username", st.AdminUser)
 	set("settings-auth-password", c.Pass())
-	for _, p := range []string{"tsukihime", "subtitlecat", "gestdown", "podnapisi", "yifysubtitles"} {
+	// the sites that need no account. bazarr passes over a name it does not know without a word, so a site that it has
+	// dropped has to go from here too
+	for _, p := range []string{"subvault", "yifysubtitles", "tsukihime", "animetosho_net", "subtitlecat", "bsplayer"} {
 		form.Add("settings-general-enabled_providers", p)
 	}
 	bz := core.NewAPI(st.URL("bazarr"), map[string]string{"X-API-KEY": key})

@@ -212,7 +212,11 @@ def subtitles(radarr, sonarr):
         form.append((f"settings-general-{name}", value))
     # moves subtitles to where the speech is
     form.append(("settings-subsync-use_subsync", "true"))
-    form += [("settings-general-enabled_providers", site) for site in ("gestdown", "podnapisi", "yifysubtitles")]
+    # the sites that need no account. bazarr passes over a name it does not know without a word, so a site that it has
+    # dropped has to go from here too
+    form.append(("settings-subtitlecat-include_machine_translated", "false"))
+    sites = "subvault", "yifysubtitles", "tsukihime", "animetosho_net", "subtitlecat", "bsplayer"
+    form += [("settings-general-enabled_providers", site) for site in sites]
     request = urllib.request.Request("http://127.0.0.1:6767/api/system/settings", urllib.parse.urlencode(form).encode(), {"X-API-KEY": key})
     for attempt in range(10):
         try:
