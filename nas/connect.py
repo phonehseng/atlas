@@ -17,6 +17,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MEDIA = "/data/media"
 
+
+def setting(name, usual):
+    """from .env, where a value may be in quotes"""
+    lines = (HERE / ".env").read_text().splitlines()
+    values = [line.split("=", 1)[1].strip("'\"") for line in lines if line.startswith(f"{name}=")]
+    return (values or [""])[-1] or usual
+
+
+# a second atlas on the same machine has another name, and a port that was taken is another one
+PROJECT = setting("COMPOSE_PROJECT_NAME", "atlas")
+NEAR = setting("LISTEN", "127.0.0.1").replace("0.0.0.0", "127.0.0.1")
+
 # public ones that need no account. True: it checks for a real browser first
 SITES = {"yts": False, "1337x": True, "eztv": True, "nyaasi": False, "animetosho": False, "shanaproject": False}
 
@@ -50,8 +62,18 @@ class Program:
 
     def __init__(self, name, port, version):
         self.name = name
-        self.base = f"http://127.0.0.1:{port}/api/{version}/"
-        self.key = ET.parse(HERE / "data" / name / "config.xml").getroot().findtext("ApiKey")
+        self.port = port
+        near = f"http://{NEAR}:{setting(f'{name.upper()}_PORT', port)}"
+        self.base = f"{near}/api/{version}/"
+        # the first start takes a while, and only then it has a key
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(f"{near}/ping", timeout=5).close()
+                self.key = ET.parse(HERE / "data" / name / "config.xml").getroot().findtext("ApiKey")
+                return
+            except (OSError, ET.ParseError):
+                time.sleep(3)
+        sys.exit(f"{name} doesn't answer. This shows why: docker compose logs {name}")
 
     def call(self, path, body=None, method=None):
         data = None if body is None else json.dumps(body).encode()
@@ -75,6 +97,9 @@ def filled(schema, name, values):
 
 def library(program, folder):
     path = f"{MEDIA}/{folder}"
+    if not (Path(setting("MEDIA", "/")) / folder).is_dir():
+        print(f"{program.name}: skipped {folder}, which isn't there")
+        return
     if path not in [root["path"].rstrip("/") for root in program.call("rootfolder")]:
         program.call("rootfolder", {"path": path})
     media = program.call("config/mediamanagement")
@@ -113,7 +138,7 @@ def docker(*words):
 
 def settle_qbittorrent():
     """its first password is only in its log. after this it trusts the programs beside it and needs none from them"""
-    base = "http://127.0.0.1:8085/api/v2/"
+    base = f"http://{NEAR}:{setting('QBITTORRENT_PORT', 8085)}/api/v2/"
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def ask(path, **form):
@@ -124,11 +149,11 @@ def settle_qbittorrent():
     try:
         ask("app/version")
     except urllib.error.HTTPError:
-        first = re.findall(r"temporary password.*?: (\S+)", docker("logs", "atlas-qbittorrent"))
+        first = re.findall(r"temporary password.*?: (\S+)", docker("logs", f"{PROJECT}-qbittorrent"))
         if not first:
             sys.exit("qbittorrent has a password of its own already, so it was left alone")
         ask("auth/login", username="admin", password=first[-1])
-    beside = json.loads(docker("network", "inspect", "atlas_default"))[0]["IPAM"]["Config"][0]["Subnet"]
+    beside = json.loads(docker("network", "inspect", f"{PROJECT}_default"))[0]["IPAM"]["Config"][0]["Subnet"]
     ask("app/setPreferences", json=json.dumps({
         "bypass_auth_subnet_whitelist_enabled": True, "bypass_auth_subnet_whitelist": beside,
         "save_path": f"{MEDIA}/.atlas-downloads", "temp_path_enabled": False,
@@ -144,7 +169,7 @@ def settle_qbittorrent():
 
 def downloads(programs):
     """qbittorrent, once the vpn works"""
-    running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", "atlas-qbittorrent"], capture_output=True, text=True)
+    running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", f"{PROJECT}-qbittorrent"], capture_output=True, text=True)
     if running.stdout.strip() != "true":
         print("downloads: waiting for the vpn login, run login.sh")
         return
@@ -160,7 +185,19 @@ def downloads(programs):
 
 def sites(prowlarr):
     """where to look. each is tried once while it is added, so one that is down is only skipped"""
-    if docker("inspect", "-f", "{{.State.Running}}", "atlas-byparr").strip() != "true":
+    def health(name):
+        return docker("inspect", "-f", "{{.State.Health.Status}}", f"{PROJECT}-{name}").strip()
+
+    # every search goes through the vpn, so without it each site would seem to be down
+    if health("vpn") != "healthy":
+        return
+    # prowlarr only takes the one that opens sites once it answers
+    for _ in range(60):
+        if health("byparr") == "healthy":
+            break
+        time.sleep(3)
+    else:
+        print("search sites: skipped, because byparr doesn't start. run connect.py again later")
         return
     tags = [tag["id"] for tag in prowlarr.call("tag") if tag["label"] == "browser"] or [prowlarr.call("tag", {"label": "browser"})["id"]]
     if not prowlarr.call("indexerproxy"):
@@ -186,16 +223,24 @@ def sites(prowlarr):
 
 def subtitles(radarr, sonarr):
     """english ones, for what isn't spoken in english. these sites need no account"""
+    near = f"http://{NEAR}:{setting('BAZARR_PORT', 6767)}"
     settings = HERE / "data/bazarr/config/config.yaml"
-    for _ in range(30):
-        if settings.exists() and "apikey:" in settings.read_text():
-            break
-        time.sleep(2)
+    # docker takes the call before bazarr is there to answer it
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(near, timeout=5).close()
+            if "apikey:" in settings.read_text():
+                break
+        except OSError:
+            pass
+        time.sleep(3)
+    else:
+        sys.exit("bazarr doesn't answer. This shows why: docker compose logs bazarr")
     key = re.search(r"^auth:\n(?:  .*\n)*?  apikey: '?([^'\s]+)", settings.read_text(), re.M).group(1)
     english = [{"profileId": 1, "name": "English", "cutoff": None, "mustContain": [], "mustNotContain": [],
                 "originalFormat": False, "tag": None, "items": [{
                     "id": 1, "language": "en", "audio_exclude": "False", "audio_only_include": "False", "hi": "False", "forced": "False"}]}]
-    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:6767/api/system/languages/profiles", headers={"X-API-KEY": key}), timeout=60) as answer:
+    with urllib.request.urlopen(urllib.request.Request(f"{near}/api/system/languages/profiles", headers={"X-API-KEY": key}), timeout=60) as answer:
         chosen = json.load(answer)
     # a language that was chosen in atlas since stays
     form = [] if chosen else [("languages-enabled", "en"), ("languages-profiles", json.dumps(english))]
@@ -217,7 +262,7 @@ def subtitles(radarr, sonarr):
     form.append(("settings-subtitlecat-include_machine_translated", "false"))
     sites = "subvault", "yifysubtitles", "tsukihime", "animetosho_net", "subtitlecat", "bsplayer"
     form += [("settings-general-enabled_providers", site) for site in sites]
-    request = urllib.request.Request("http://127.0.0.1:6767/api/system/settings", urllib.parse.urlencode(form).encode(), {"X-API-KEY": key})
+    request = urllib.request.Request(f"{near}/api/system/settings", urllib.parse.urlencode(form).encode(), {"X-API-KEY": key})
     for attempt in range(10):
         try:
             with urllib.request.urlopen(request, timeout=60):

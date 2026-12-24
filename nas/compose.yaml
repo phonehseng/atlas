@@ -1,11 +1,12 @@
-# atlas on a nas: finds, downloads and files movies and shows, for the jellyfin that is already there
-# a group of its own, so nothing else on the nas is touched by starting, stopping or removing it
+# atlas on a nas or any other linux machine: finds, downloads and files movies and shows, for the jellyfin that is
+# already there or the one in here
+# a group of its own, so nothing else on the machine is touched by starting, stopping or removing it
 name: atlas
 
 # files belong to the person who set this up and to everyone who shares the media folder
 x-person: &person
-  PUID: ${PUID:?run setup.sh first}
-  PGID: ${PGID:?run setup.sh first}
+  PUID: ${PUID:?run install.sh first}
+  PGID: ${PGID:?run install.sh first}
   UMASK: "002"
   TZ: ${TZ:-America/New_York}
 
@@ -17,7 +18,7 @@ x-logs: &logs
 services:
   vpn:
     image: qmcgaw/gluetun:latest
-    container_name: atlas-vpn
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-vpn
     <<: *logs
     cap_add: [NET_ADMIN]
     devices: ["/dev/net/tun:/dev/net/tun"]
@@ -27,7 +28,7 @@ services:
       TZ: ${TZ:-America/New_York}
       # searches go through the vpn by way of this, everything else on the nas keeps its own connection
       HTTPPROXY: "on"
-    ports: ["${LISTEN:-127.0.0.1}:8085:8085"]
+    ports: ["${LISTEN:-127.0.0.1}:${QBITTORRENT_PORT:-8085}:8085"]
     volumes: ["./data/vpn:/gluetun"]
     restart: unless-stopped
     profiles: [downloads]
@@ -35,12 +36,12 @@ services:
   # has no network but the vpn's, so without the vpn it can't reach anything
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
-    container_name: atlas-qbittorrent
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-qbittorrent
     <<: *logs
     network_mode: service:vpn
     depends_on: { vpn: { condition: service_healthy, restart: true } }
     environment: { <<: *person, WEBUI_PORT: "8085" }
-    volumes: ["./data/qbittorrent:/config", "${MEDIA:?run setup.sh first}:/data/media"]
+    volumes: ["./data/qbittorrent:/config", "${MEDIA:?run install.sh first}:/data/media"]
     # when the vpn's container starts anew this one is left with no network at all. ending it makes it start with the new one
     healthcheck: { test: ["CMD-SHELL", "[ -e /sys/class/net/eth0 ] || kill 1"], interval: 30s, timeout: 5s, retries: 3 }
     restart: unless-stopped
@@ -48,18 +49,18 @@ services:
 
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
-    container_name: atlas-prowlarr
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-prowlarr
     <<: *logs
     # atlas asks who it is before anybody gets here from outside
     environment: { <<: *person, PROWLARR__AUTH__METHOD: External }
-    ports: ["${LISTEN:-127.0.0.1}:9696:9696"]
+    ports: ["${LISTEN:-127.0.0.1}:${PROWLARR_PORT:-9696}:9696"]
     volumes: ["./data/prowlarr:/config"]
     restart: unless-stopped
 
   # opens the few sites that first check for a real browser, through the vpn as well
   byparr:
     image: ghcr.io/thephaseless/byparr:latest
-    container_name: atlas-byparr
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-byparr
     <<: *logs
     init: true
     environment: { TZ: "${TZ:-America/New_York}", PROXY_SERVER: "http://vpn:8888" }
@@ -71,51 +72,65 @@ services:
   # downloads and library are one mount, so a finished file is moved in place instead of copied
   radarr:
     image: lscr.io/linuxserver/radarr:latest
-    container_name: atlas-radarr
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-radarr
     <<: *logs
     environment: { <<: *person, RADARR__AUTH__METHOD: External }
-    ports: ["${LISTEN:-127.0.0.1}:7878:7878"]
+    ports: ["${LISTEN:-127.0.0.1}:${RADARR_PORT:-7878}:7878"]
     volumes: ["./data/radarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
 
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest
-    container_name: atlas-sonarr
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-sonarr
     <<: *logs
     environment: { <<: *person, SONARR__AUTH__METHOD: External }
-    ports: ["${LISTEN:-127.0.0.1}:8989:8989"]
+    ports: ["${LISTEN:-127.0.0.1}:${SONARR_PORT:-8989}:8989"]
     volumes: ["./data/sonarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
 
   # finds english subtitles, or those in the language chosen in atlas
   bazarr:
     image: lscr.io/linuxserver/bazarr:latest
-    container_name: atlas-bazarr
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-bazarr
     <<: *logs
     environment: *person
-    ports: ["${LISTEN:-127.0.0.1}:6767:6767"]
+    ports: ["${LISTEN:-127.0.0.1}:${BAZARR_PORT:-6767}:6767"]
     volumes: ["./data/bazarr:/config", "${MEDIA}:/data/media"]
     restart: unless-stopped
+
+  # only for machines that had no jellyfin of their own. until it has an account, nobody but this machine can open it
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}-jellyfin
+    <<: *logs
+    user: "${PUID}:${PGID}"
+    environment: { TZ: "${TZ:-America/New_York}" }
+    ports: ["${JELLYFIN_LISTEN:-127.0.0.1}:${JELLYFIN_PORT:-8096}:8096"]
+    volumes: ["./data/jellyfin/config:/config", "./data/jellyfin/cache:/cache", "${MEDIA}:/data/media"]
+    restart: unless-stopped
+    profiles: [jellyfin]
 
   # the page to watch and ask for things on, for every phone and computer at home. people sign in with their jellyfin account
   atlas:
     image: atlas-server
     build: { context: "https://github.com/phonehseng/atlas.git#${ATLAS_VERSION:-main}", dockerfile: server/Dockerfile }
-    container_name: atlas
+    container_name: ${COMPOSE_PROJECT_NAME:-atlas}
     <<: *logs
     user: "${PUID}:${PGID}"
     environment:
-      # jellyfin runs beside this group, so it is reached the way everyone at home reaches it
-      ATLAS_JELLYFIN: "http://host.docker.internal:${JELLYFIN_PORT:-8096}"
+      # a jellyfin beside this group is reached the way everyone at home reaches it. the one in here has a name instead
+      ATLAS_JELLYFIN: "${JELLYFIN:-http://host.docker.internal:${JELLYFIN_PORT:-8096}}"
       ATLAS_JELLYFIN_PUBLIC: "${JELLYFIN_PUBLIC:-${JELLYFIN_PORT:-8096}}"
       # jellyfin's administrators approve what others ask for. more names that may, with commas between them
       ATLAS_DECIDES: "${DECIDES:-}"
       # where atlas on a pc finds this nas from somewhere else, like its address in tailscale
       ATLAS_AWAY: "${AWAY:-}"
+      # its page, and the first of the ports in a row
+      ATLAS_PORT: "${ATLAS_PORT:-8700}"
     extra_hosts: ["host.docker.internal:host-gateway"]
     # the only doors to all of this that are open to the network. behind the last five are the programs, for people who are
     # signed in to atlas and may decide
-    ports: ["0.0.0.0:8700-8705:8700-8705"]
+    ports: ["0.0.0.0:${ATLAS_PORT:-8700}-${ATLAS_LAST_PORT:-8705}:${ATLAS_PORT:-8700}-${ATLAS_LAST_PORT:-8705}"]
     volumes:
       - ./data/atlas:/data
       # only to read the key each made for itself
