@@ -37,10 +37,8 @@ downloading, with a web page for your phone and everybody else at home.
 
 ## Install
 
-**On Windows** 10 (1809) or 11, 64-bit, run `Atlas-Setup.exe`. It needs no administrator.
-
-> The installer of 2.0 isn't on the Releases page yet. What is there now is the version before it, which was a different
-> program. Until then, [build it yourself](#build), which is one command.
+**On Windows** 10 (1809) or 11, 64-bit, run [Atlas-Setup.exe](https://github.com/phonehseng/atlas/releases/latest/download/Atlas-Setup.exe).
+It needs no administrator. It isn't signed, so Windows may say that it protected your PC: choose More info, then Run anyway.
 
 **To download things**, Atlas uses qBittorrent, Prowlarr, Sonarr and Radarr. When they aren't on the PC, Atlas offers a
 guided setup that installs and connects them. Which sites are searched is your choice, under Settings. Only download
