@@ -42,3 +42,35 @@ jobs:
       - uses: actions/checkout@v5
       - run: node --test test/*.test.js
       - run: docker build -f server/Dockerfile --target test .
+
+  # the release file for linux, as people get it
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck -x -P SCRIPTDIR nas/*.sh nas/package/build.sh test/linux-release.sh
+      - run: nas/package/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Atlas-linux
+          path: dist/Atlas-linux.tar.gz*
+          if-no-files-found: error
+
+  # installs it, updates it and removes it, on both processors it is made for
+  linux-install:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: Atlas-linux
+          path: dist
+      - run: cd dist && sha256sum --check Atlas-linux.tar.gz.sha256
+      - run: test/linux-release.sh dist/Atlas-linux.tar.gz
