@@ -17,6 +17,7 @@ Your films and shows on your PC, in one small app: find something, get it, watch
   is done. It asks before it interrupts anything.
 - **Your resolution.** Pick Auto, 4K, 1080p or 720p under Get. While nobody has it, you get the best below it. Atlas remembers it for the next title.
 - **A queue.** When nobody has a title yet, Atlas keeps it and looks again by itself while it is open.
+- **Live TV**, if you make your own channels with [Tunarr](https://tunarr.com). Everybody else never sees it.
 - **Save space**, off until you turn it on: makes what you have watched smaller, at the same size on screen. The
   originals go to the Recycle Bin.
 
@@ -43,6 +44,7 @@ Only download what you are allowed to.
 | S | skip the intro |
 | N | next episode |
 | F, P | full screen, small window |
+| ↑ ↓, Page Up, Page Down | with Live TV: channel up or down |
 
 ### On a NAS
 
@@ -75,6 +77,18 @@ NAS, and what you get is downloaded there. A title that is in both places is sho
 Press Keep on this PC on a movie or a season to copy it for somewhere with slow internet. Copies go to `Videos\Atlas`, or
 to the disk with the most room, and an interrupted copy carries on by itself. With Tailscale on the NAS and the PC, the
 same connection also works away from home.
+
+### Live TV
+
+Tunarr makes TV channels out of videos you have, on a NAS or a PC. Atlas shows what is on them and plays them.
+
+- **On the NAS**, Atlas finds a Tunarr that runs beside it or beside Jellyfin by itself. If yours is somewhere else, type
+  its address on Atlas's page under Settings, Live TV. Tunarr has no sign-in of its own; through Atlas only people who are
+  signed in can watch, and Jellyfin's switch for live TV counts for each of them.
+- **On a PC** connected to that NAS there is nothing to set up. Without a NAS, type Tunarr's address in Settings, Live TV.
+
+**Live TV** then appears next to Anime, and only while there are channels. A channel nobody was watching takes up to half a
+minute to start. One that stops is started again by itself for about a minute. What you watch there isn't remembered.
 
 ### VPN
 
@@ -111,9 +125,11 @@ Every file says at its top what it is for. These are good places to start readin
 | [native/src/app.rs](native/src/app.rs) | the window's state. What it does is in [app](native/src/app): playing, moving between pages, the mouse and keys |
 | [native/src/page.rs](native/src/page.rs) | how the pages look, each in its own file in [page](native/src/page) |
 | [native/src/get](native/src/get/mod.rs) | getting a title, shared with the NAS: asking for it, following it, cancelling it |
+| [native/src/tunarr.rs](native/src/tunarr.rs) | the TV channels and what is on, shared with the NAS |
 | [server](server/src/main.rs) | the version for a NAS, and its web page |
 
-`cargo fmt` lays out the code, at most 120 wide. `cargo test` in `native` and in `server` tests both versions.
+`cargo fmt` lays out the code, at most 120 wide. `cargo test` in `native` and in `server` tests both versions, and
+`node --test test/*.test.js` the NAS's page.
 
 ## Credits
 
