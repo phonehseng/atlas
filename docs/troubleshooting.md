@@ -1,4 +1,4 @@
-# Troubleshooting
+# Troubleshooting the guided setup
 
 Start with the **Media Hub**: its Overview lists every problem the apps report (with fix buttons), and
 **Errors & logs** shows warnings and errors from every app in one place. The hourly health check fixes the
@@ -26,11 +26,6 @@ start it with `--root D:\Test --port-offset 20000 --name "Media Stack Test"`.
 
 **A step I want isn't in the list**: it wasn't chosen. Open **Choose your stack**, tick it, and press *Use this
 selection*. Unticking something already installed only hides its step.
-
-**"Update the installer" failed**: the download didn't match the release's checksum or couldn't be saved next
-to the program. Download the new version from the Releases page instead; your install is unaffected.
-
-**Update my stack: "Atlas is open"**: close Atlas (and its tray icon), then run *Update my stack* again.
 
 **Seerr's build fails (Windows)**: it needs about 4 GB of free memory and 3 GB of disk space. Close other
 programs and run the step again.
@@ -102,20 +97,6 @@ Tasks*). Some apps don't show the button yet; Jellyfin's web page and official a
 "Restart" in *Dashboard → Plugins*, restart Jellyfin (the health check does it once nobody is watching).
 
 **Subtitles sit too high or too low**: in the Jellyfin app, *Settings → Subtitles → Vertical position*.
-
-## Atlas
-
-**Atlas asks for the Jellyfin address**: it was already signed in to another Jellyfin server, so setup left
-its settings alone (the step's log says so). In Atlas: *Settings → Sign out*, then sign in with
-`http://localhost:8096`.
-
-**Atlas's "Your stack" page says it can't find the Media Hub**: check that the Media Hub task is running
-(Task Scheduler → *Media Stack* → *Media Hub*). Run the *Atlas* step again to rewrite Atlas's settings
-for this stack (your other Atlas settings are kept).
-
-**Atlas Mobile doesn't load on the phone**: the phone must be on Tailscale; check that the firewall rule
-*Atlas Mobile (Tailscale)* exists (*Windows Defender Firewall → Inbound Rules*) and run the
-*Phones, TVs & away from home* step again with the firewall box ticked if it doesn't.
 
 ## Access and network
 

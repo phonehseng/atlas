@@ -1,4 +1,4 @@
-# Installing on Linux
+# The guided setup on Linux
 
 On Linux every app is a Docker container in one Docker Compose project. qBittorrent runs *inside* a VPN
 container (Gluetun), so it has no network at all unless the VPN is connected.
@@ -12,6 +12,9 @@ container (Gluetun), so it has no network at all unless the VPN is connected.
 - Your VPN provider's **manual setup credentials** (see below).
 
 ## Running the wizard
+
+Build the program with `build.ps1` in this repository (it needs Go), or with Go alone: `CGO_ENABLED=0 go build -o
+MediaStackSetup-linux-x64 .`
 
 ```bash
 chmod +x MediaStackSetup-linux-x64     # or -linux-arm64 on a Raspberry Pi / ARM server
@@ -50,7 +53,7 @@ They're the same as on Windows (see the [Windows guide](windows.md#the-steps)), 
 - Nothing installs system-wide and there are no permission prompts.
 - **Phones, TVs & away from home** installs Tailscale on the server with its official script (nothing if
   it's already installed) and prints a sign-in link.
-- **Atlas** is Windows-only for now: on Linux the Media Hub is your stack app, and Jellyfin the player.
+- The Media Hub is your dashboard, and Jellyfin the player.
 - Admin pages (Sonarr, Radarr...) always ask for your login, even on your home network, because a container
   can't tell "this computer" apart from other devices.
 - The Media Hub container makes the nightly settings backup (into `/srv/mediastack/backups`) and runs the
