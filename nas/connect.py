@@ -206,6 +206,8 @@ def subtitles(radarr, sonarr):
         "serie_default_enabled": "true", "serie_default_profile": 1, "movie_default_enabled": "true", "movie_default_profile": 1,
         # subtitles inside the file count, and its own sound tells which language is spoken
         "use_embedded_subs": "true", "parse_embedded_audio_track": "true", "minimum_score": 80,
+        # but not the ones a disc keeps as pictures. drawing those takes a lot of work, and many players cannot
+        "ignore_pgs_subs": "true", "ignore_vobsub_subs": "true",
     }.items():
         form.append((f"settings-general-{name}", value))
     # moves subtitles to where the speech is

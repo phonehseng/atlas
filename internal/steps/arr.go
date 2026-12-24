@@ -776,6 +776,9 @@ func runBazarr(c *Ctx) error {
 	set("settings-general-movie_default_enabled", "true")
 	set("settings-general-movie_default_profile", "1")
 	set("settings-general-use_embedded_subs", "true")
+	// but not the ones a disc keeps as pictures. drawing those takes a lot of work, and many players cannot
+	set("settings-general-ignore_pgs_subs", "true")
+	set("settings-general-ignore_vobsub_subs", "true")
 	set("settings-general-parse_embedded_audio_track", "true")
 	set("settings-subtitlecat-include_machine_translated", "false")
 	set("settings-general-minimum_score", "80")
