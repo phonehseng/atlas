@@ -4,7 +4,7 @@ use crate::credits;
 use crate::lookup::simple;
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -254,7 +254,7 @@ impl Library {
             .filter(|item| item.kind == Kind::Movie && !item.remote && !item.path.is_empty() && !shared(item))
             .cloned()
             .collect();
-        let mut gone = std::collections::HashSet::new();
+        let mut gone = HashSet::new();
         for item in self.items.iter_mut().filter(|item| shared(item)) {
             let alike = on_disk
                 .iter()
@@ -307,7 +307,7 @@ impl Library {
                 );
             }
         }
-        let known: std::collections::HashSet<String> = self
+        let known: HashSet<String> = self
             .twins
             .iter()
             .flat_map(|(own, there)| [own.clone(), there.clone()])
@@ -361,7 +361,7 @@ impl Library {
                 }
             }
         }
-        let double: std::collections::HashSet<&String> = self.twins.values().collect();
+        let double: HashSet<&String> = self.twins.values().collect();
         let there: HashMap<String, Item> = self
             .items
             .iter()
@@ -374,6 +374,7 @@ impl Library {
             }
         }
         self.items.retain(|item| !double.contains(&item.id));
+        self.drop_empty_shows();
         for (id, twin) in &self.twins {
             // whichever was watched last knows best
             if let Some(there) = self.watched.get(twin).copied()
@@ -385,6 +386,19 @@ impl Library {
                 self.watched.insert(id.clone(), there);
             }
         }
+    }
+
+    /// a show without an episode is only a folder somebody left behind. one that is missing says so and stays, because
+    /// it can be got
+    fn drop_empty_shows(&mut self) {
+        let filled: HashSet<String> = self
+            .items
+            .iter()
+            .filter(|item| item.kind == Kind::Episode)
+            .map(|item| item.series_id.clone())
+            .collect();
+        self.items
+            .retain(|item| item.kind != Kind::Series || item.missing || filled.contains(&item.id));
     }
 
     /// a file that was copied from the nas, and its id there
@@ -914,6 +928,34 @@ mod tests {
         );
         assert_eq!(library.on_nas(library.find("s1").unwrap()), Some("far-s1"));
         assert_eq!(library.on_nas(library.find("far-old").unwrap()), Some("far-old"));
+    }
+
+    #[test]
+    fn a_show_without_an_episode_is_nowhere_until_it_has_one() {
+        let show = |id: &str, missing| Item {
+            id: id.into(),
+            kind: Kind::Series,
+            name: "JoJo".into(),
+            missing,
+            ..Item::default()
+        };
+        let mut library = Library::with(vec![show("left", false)]);
+        assert!(library.items.is_empty());
+        // on its way, it is listed as the one that isn't here yet and not taken for the empty folder
+        assert_eq!(library.add_missing(vec![show("tt1", true)]), [0]);
+        assert!(library.items[0].missing && library.shelf(Shelf::Shows).is_empty());
+        // its first episode is here, and the rest is still coming
+        let first = Item {
+            id: "e1".into(),
+            kind: Kind::Episode,
+            series_id: "left".into(),
+            season: 1,
+            episode: 1,
+            ..Item::default()
+        };
+        let library = Library::with(vec![show("left", false), first]);
+        assert_eq!(library.shelf(Shelf::Shows).len(), 1);
+        assert_eq!(library.search("jojo").len(), 1);
     }
 
     #[test]

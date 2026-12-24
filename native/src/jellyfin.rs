@@ -1,10 +1,12 @@
 //! keeps a jellyfin server and this library in step, for people who have one. atlas never needs it to browse or play.
 //! there can be two: one on this pc, whose files are here, and one on a nas
+use crate::fill::sort_name;
 use crate::http::Server;
 use crate::library::{date, now};
+use crate::scan::clean_name;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const TICKS: f64 = 10_000_000.0;
 const PAGE: usize = 1000;
@@ -45,7 +47,7 @@ pub fn pull(db: &Connection, server: &Server, user: &str, source: &str) -> Resul
                  &EnableImageTypes=Primary,Backdrop,Thumb&SortBy=SortName&StartIndex={start}&Limit={PAGE}"
             ))?;
             let items = page["Items"].as_array().cloned().unwrap_or_default();
-            for item in &items {
+            for item in items.iter().filter(|item| has_file(item)) {
                 let id = item["Id"].as_str().unwrap_or_default().to_string();
                 if !rows.contains_key(&id) {
                     rows.insert(id.clone(), row(item, shelf, source));
@@ -61,7 +63,23 @@ pub fn pull(db: &Connection, server: &Server, user: &str, source: &str) -> Resul
     if rows.is_empty() {
         return Ok(false); // the server is still starting, or has nothing: neither is a reason to empty this library
     }
+    drop_empty_shows(&mut rows);
     store(db, &rows, &seen, source).map_err(|e| e.to_string())
+}
+
+/// a server also lists episodes that nobody has, going by the catalogue
+fn has_file(item: &Value) -> bool {
+    item["LocationType"] != "Virtual"
+}
+
+/// a folder that was left behind without a video in it is a show for the server, but there is nothing to watch
+fn drop_empty_shows(rows: &mut HashMap<String, Value>) {
+    let filled: HashSet<String> = rows
+        .values()
+        .filter(|row| row["type"] == "Episode")
+        .filter_map(|row| row["series_id"].as_str().map(str::to_string))
+        .collect();
+    rows.retain(|id, row| row["type"] != "Series" || filled.contains(id));
 }
 
 fn store(
@@ -293,10 +311,22 @@ fn row(item: &Value, shelf: &str, source: &str) -> Value {
         "Movie" | "Series" if has("Thumb") => picture(id, "Thumb", small),
         _ => backdrop.clone(),
     };
+    let given = item["Name"].as_str().unwrap_or_default();
+    let name = if kind == "Episode" {
+        given.to_string()
+    } else {
+        clean_name(given)
+    };
+    // the server sorts by the name it gave, which may begin with who shared the title
+    let sorted = if name == given {
+        item["SortName"].as_str().unwrap_or(given).to_string()
+    } else {
+        sort_name(&name)
+    };
     json!({
-        "id": id, "type": kind, "source": source, "library": shelf, "name": item["Name"],
-        "sort_name": item["SortName"].as_str().or(item["Name"].as_str()), "series_id": item["SeriesId"],
-        "series_name": item["SeriesName"],
+        "id": id, "type": kind, "source": source, "library": shelf, "name": name,
+        "sort_name": sorted, "series_id": item["SeriesId"],
+        "series_name": item["SeriesName"].as_str().map(clean_name),
         "season_no": item["ParentIndexNumber"], "episode_no": item["IndexNumber"], "year": item["ProductionYear"],
         "overview": item["Overview"].as_str().unwrap_or_default(), "genres": item["Genres"],
         "rating": item["CommunityRating"],
@@ -368,6 +398,34 @@ mod tests {
                 .unwrap()
                 .starts_with("/nas/Items/c/")
         );
+    }
+
+    #[test]
+    fn a_show_without_a_video_is_not_there() {
+        let mut rows = HashMap::new();
+        for item in [
+            json!({"Id": "film", "Type": "Movie", "Name": "Heat"}),
+            json!({"Id": "left", "Type": "Series", "Name": "[Group] Left Behind [1080p]"}),
+            json!({"Id": "l1", "Type": "Episode", "SeriesId": "left", "LocationType": "Virtual"}),
+            json!({"Id": "good", "Type": "Series", "Name": "[Group] Good Show (S01) [1080p]", "SortName": "[group]"}),
+            json!({"Id": "g1", "Type": "Episode", "SeriesId": "good", "SeriesName": "[Group] Good Show (S01) [1080p]",
+                "LocationType": "FileSystem"}),
+        ]
+        .iter()
+        .filter(|item| has_file(item))
+        {
+            rows.insert(item["Id"].as_str().unwrap().to_string(), row(item, "shows", NAS));
+        }
+        drop_empty_shows(&mut rows);
+        let mut ids: Vec<&str> = rows.keys().map(String::as_str).collect();
+        ids.sort();
+        assert_eq!(ids, ["film", "g1", "good"]);
+        // called like its folder by the server, and by its title here
+        assert_eq!(
+            (&rows["good"]["name"], &rows["good"]["sort_name"]),
+            (&json!("Good Show"), &json!("good show"))
+        );
+        assert_eq!(rows["g1"]["series_name"], "Good Show");
     }
 
     #[test]

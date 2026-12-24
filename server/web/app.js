@@ -68,7 +68,7 @@ async function jelly(path, body, method) {
   if (answer.status === 401 && token) signOut();
   if (!answer.ok) throw Object.assign(new Error("jellyfin answered " + answer.status), { status: answer.status });
   const text = await answer.text();
-  return text ? JSON.parse(text) : null;
+  return text ? named(JSON.parse(text)) : null;
 }
 
 /** atlas: what could be here, and what is on its way */
@@ -84,7 +84,7 @@ async function atlas(path, body) {
 }
 
 const user = () => kept.get("user");
-const list = async (path) => (await jelly(path)).Items || [];
+const list = async (path) => ((await jelly(path)).Items || []).filter(playable);
 const minutes = (ticks) => Math.round(ticks / 6e8);
 
 /** the wide picture of something at jellyfin */
@@ -152,7 +152,7 @@ function shelf(name, cards, kind = "row") {
 let here = null;
 async function owned() {
   if (!here || Date.now() - here.at > 60000) {
-    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&fields=ProviderIds&enableImages=false`);
+    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&fields=ProviderIds,RecursiveItemCount&enableImages=false`);
     here = { at: Date.now(), ids: new Map(items.map((item) => [item.ProviderIds?.Imdb, item.Id])), items };
   }
   return here;
@@ -459,7 +459,7 @@ async function home(number) {
 }
 
 async function all(number, kind, name) {
-  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=${kind}&collapseBoxSetItems=false&fields=ProviderIds&sortBy=SortName&enableUserData=true`);
+  const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=${kind}&collapseBoxSetItems=false&fields=ProviderIds,RecursiveItemCount&sortBy=SortName&enableUserData=true`);
   show(number, el("h1", {}, name), items.length ? el("div", { class: "grid" }, ...piles(items, items)) : el("p", { class: "soft" }, "Nothing here yet. Search for something to get it."));
 }
 
@@ -474,7 +474,7 @@ async function filmsOf(number, set) {
 async function find(number, text) {
   const words = encodeURIComponent(text);
   const [mine, others, have] = await Promise.all([
-    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&searchTerm=${words}&limit=24`), atlas(`search?q=${words}`).catch(() => null), owned()]);
+    list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&fields=RecursiveItemCount&searchTerm=${words}&limit=24`), atlas(`search?q=${words}`).catch(() => null), owned()]);
   const rest = (others || []).filter((item) => !have.ids.has(item.id));
   show(number, shelf("Ready to watch", mine.map(card), "grid"), shelf("You could get these", rest.map(missing), "grid"),
     !mine.length && !rest.length && el("p", { class: "soft" }, others ? `Nothing found for “${text}”.` : "Atlas can't look for more right now. Try again in a moment."));

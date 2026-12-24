@@ -40,4 +40,5 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      - run: node --test test/library.test.js
       - run: docker build -f server/Dockerfile --target test .

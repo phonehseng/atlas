@@ -31,7 +31,7 @@ const LONGEST: u64 = 16 * 1024;
 const MOST_PARTS: usize = 200;
 
 /// path, kind, content. part of the program, so there is nothing to install beside it
-const FILES: [(&str, &str, &str); 6] = [
+const FILES: [(&str, &str, &str); 7] = [
     ("/", "text/html; charset=utf-8", include_str!("../web/index.html")),
     (
         "/style.css",
@@ -42,6 +42,11 @@ const FILES: [(&str, &str, &str); 6] = [
         "/app.js",
         "text/javascript; charset=utf-8",
         include_str!("../web/app.js"),
+    ),
+    (
+        "/library.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/library.js"),
     ),
     (
         "/player.js",

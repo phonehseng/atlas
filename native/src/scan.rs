@@ -56,6 +56,15 @@ static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
     let edition = "proper|repack|extended|unrated|multi";
     Regex::new(&format!(r"(?i)[ ._-](?:{sharpness}|{source}|{picture}|{edition})\b.*$")).unwrap()
 });
+/// words only the name of a file or its folder has. "web" and "extended" are missing, because titles have them too
+static MARKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:2160p|1080p|720p|576p|480p|x26[45]|h\.?26[45]|hevc|10bit|blu-?ray|bdrip|brrip|web-?dl|webrip|dvdrip)\b",
+    )
+    .unwrap()
+});
+/// which seasons are in a folder: "show s01", "show s01-s05"
+static SEASONS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[ ._-]+s\d{2}(?:-?s?\d{2})?$").unwrap());
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
@@ -213,7 +222,17 @@ fn title(text: &str) -> (String, i64) {
     let name = &text[..year.map(|found| found.start()).unwrap_or(text.len())];
     let name = BRACKETS.replace_all(name, " ");
     let name = RELEASE.replace(&name, "");
-    (tidy(&name), number)
+    (tidy(&SEASONS.replace(name.trim_end(), "")), number)
+}
+
+/// a server that doesn't recognise a title calls it like its folder. the title is somewhere in there, between who
+/// shared it and how sharp it is
+pub fn clean_name(name: &str) -> String {
+    if !MARKS.is_match(name) {
+        return name.to_string();
+    }
+    let clean = title(name).0;
+    if clean.is_empty() { name.to_string() } else { clean }
 }
 
 fn episode_name(rest: &str) -> String {
@@ -289,6 +308,32 @@ mod tests {
         assert_eq!((one.title.as_str(), one.year), ("2001 A Space Odyssey", 1968));
         let one = read(r"D:\Media\Holiday.mp4");
         assert_eq!((one.title.as_str(), one.year, one.episode), ("Holiday", 0, None));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_release_shows_its_title() {
+        let pack = "[Anime Time] JoJo's Bizarre Adventure (S01-05)(Part 01-06) [BD] [Uncensored] [Dual Audio] [1080p][HEVC 10bit x265][AAC][Eng Sub]";
+        let one = read(&format!(
+            r"D:\Media\TVShows\{pack}\Season 1\[Anime Time] JoJo - 01 [1080p].mkv"
+        ));
+        assert_eq!(
+            (one.title.as_str(), one.episode),
+            ("JoJo's Bizarre Adventure", Some((1, 1)))
+        );
+        let one = read(r"D:\Media\Severance.S01.1080p.WEB-DL\Severance.S01E02.1080p.WEB-DL.mkv");
+        assert_eq!((one.title.as_str(), one.episode), ("Severance", Some((1, 2))));
+        for (name, clean) in [
+            (pack, "JoJo's Bizarre Adventure"),
+            ("Severance.S01-S02.2160p.WEB-DL.x265", "Severance"),
+            // these are really called that
+            ("[REC]", "[REC]"),
+            ("Charlotte's Web", "Charlotte's Web"),
+            ("(500) Days of Summer", "(500) Days of Summer"),
+            // nothing would be left
+            ("[1080p]", "[1080p]"),
+        ] {
+            assert_eq!(clean_name(name), clean);
+        }
     }
 
     #[test]

@@ -685,7 +685,7 @@ fn replace_or(
     Ok(Some(id.to_string()))
 }
 
-fn sort_name(name: &str) -> String {
+pub fn sort_name(name: &str) -> String {
     let lower = name.to_lowercase();
     ["the ", "a ", "an "]
         .iter()
