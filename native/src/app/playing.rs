@@ -89,12 +89,18 @@ impl App {
 
     pub fn stop(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), CLIP_TIMER) };
+        self.tuner = None;
         if let Some(mut player) = self.player.take() {
-            player.save(&mut self.library);
-            self.taste = Taste::of(&self.library);
-            self.rows = None;
-            if player.mode == Mode::Film {
+            // a channel says nothing about what somebody likes
+            if player.mode != Mode::Live {
+                player.save(&mut self.library);
+                self.taste = Taste::of(&self.library);
+                self.rows = None;
+            }
+            if player.mode.is_remembered() {
                 self.keeper.watched();
+            }
+            if player.mode != Mode::Clip {
                 self.settings.set("base_volume", player.volume.into());
             }
         }
@@ -105,6 +111,10 @@ impl App {
     }
 
     pub(super) fn click_video(&mut self) {
+        if self.is_live() {
+            self.toggle_live();
+            return self.show_controls();
+        }
         let missing = self.library.items[self.current].missing;
         let Some(player) = &mut self.player else {
             return if missing {
@@ -126,16 +136,20 @@ impl App {
                 player.keep_big();
                 self.place_video();
             }
-            Mode::Film => player.toggle_pause(),
+            Mode::Film | Mode::Live => player.toggle_pause(),
         }
         self.show_controls();
     }
 
+    /// something with the player's controls, also a tv channel, and not a clip
     pub(super) fn is_film(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.mode == Mode::Film)
+        self.player.as_ref().is_some_and(|p| p.mode != Mode::Clip)
     }
 
     pub(super) fn video_event(&mut self, event: Event) {
+        if self.is_live() {
+            return self.live_event(event);
+        }
         let Some(player) = &mut self.player else { return };
         let clip = player.mode == Mode::Clip;
         if matches!(event, Event::Showing) {
@@ -254,6 +268,9 @@ impl App {
     }
 
     pub(super) fn toggle_pause(&mut self) {
+        if self.is_live() {
+            return self.toggle_live();
+        }
         if let Some(player) = &mut self.player {
             player.toggle_pause();
         }

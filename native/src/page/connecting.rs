@@ -164,23 +164,31 @@ pub(super) fn nas(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     }
     canvas.text("Or type its address", Rect::new(left, y, wide, 20.0), font(13), SOFT);
     y += 26.0;
-    let field = Rect::new(left, y, 340.0, 42.0);
+    let typed = app.nas_address.clone();
+    let field = address_field(app, canvas, (left, y), &typed, "192.168.1.20");
+    if !typed.is_empty() {
+        quiet_button(app, canvas, field.right() + 8.0, y, "Connect", Do::NasConnect(None));
+    }
+    0.0
+}
+
+/// where somebody types an address. letters go there while the page is open. `like`: what one looks like
+pub(super) fn address_field(app: &App, canvas: &mut Canvas, (x, y): (f32, f32), typed: &str, like: &str) -> Rect {
+    let field = Rect::new(x, y, 340.0, 42.0);
     canvas.round(field, 21.0, RAISED);
     let inside = Rect::new(field.x + 18.0, field.y + 10.0, field.w - 36.0, 22.0);
-    let typed = app.nas_address.clone();
     if typed.is_empty() {
-        canvas.text("192.168.1.20", inside, font(15), FAINT);
+        canvas.text(like, inside, font(15), FAINT);
     } else {
-        canvas.text(&typed, inside, font(15), TEXT);
-        quiet_button(app, canvas, field.right() + 8.0, y, "Connect", Do::NasConnect(None));
+        canvas.text(typed, inside, font(15), TEXT);
     }
     if app.caret {
         let end = if typed.is_empty() {
             -3.0
         } else {
-            canvas.measure(&typed, font(15), 1000.0).0.min(inside.w) + 2.0
+            canvas.measure(typed, font(15), 1000.0).0.min(inside.w) + 2.0
         };
         canvas.fill(Rect::new(inside.x + end, inside.y + 2.0, 1.5, 18.0), TEXT);
     }
-    0.0
+    field
 }

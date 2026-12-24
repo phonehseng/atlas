@@ -21,7 +21,7 @@ const MINI_EDGE: f32 = 14.0;
 impl App {
     /// minimizing while something plays keeps it in view; true when that happened
     pub fn minimize(&mut self) -> bool {
-        let playing = self.player.as_ref().is_some_and(|p| p.mode == Mode::Film && !p.paused);
+        let playing = self.player.as_ref().is_some_and(|p| p.mode != Mode::Clip && !p.paused);
         if self.mini || !playing {
             if self.is_film() && !self.player.as_ref().is_some_and(|p| p.paused) {
                 self.toggle_pause(); // nobody sees it now

@@ -5,6 +5,7 @@ mod connecting;
 mod downloading;
 mod episodes;
 mod home;
+mod live;
 mod prefs;
 mod space;
 mod strip;
@@ -13,7 +14,7 @@ mod title;
 use crate::app::{App, Do, View};
 use crate::gfx::{Canvas, Rect, font, icon};
 use crate::library::Shelf;
-pub use bar::{BarPlaces, bar_places, draw_bar, draw_still, still_place};
+pub use bar::{BarPlaces, Extra, bar_places, draw_bar, draw_still, still_place};
 use card::card;
 pub use card::{card_picture, card_place};
 use connecting::nas;
@@ -61,11 +62,13 @@ const DONE: &str = "\u{e73e}";
 const WARNING: &str = "\u{e7ba}";
 const OPTIONS: &str = "\u{e713}";
 const BEFORE: &str = "\u{e72b}";
-pub const TABS: [(&str, View); 4] = [
+/// the last one is only there while there are channels
+pub const TABS: [(&str, View); 5] = [
     ("Home", View::Home),
     ("Movies", View::Shelf(Shelf::Movies)),
     ("Shows", View::Shelf(Shelf::Shows)),
     ("Anime", View::Shelf(Shelf::Anime)),
+    ("Live TV", View::Live),
 ];
 /// what can light up under the mouse; the number of the thing itself is added
 const GLOW_TAB: u64 = 1 << 32;
@@ -118,6 +121,9 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
         strip.place = Rect::default();
     }
     canvas.clear(BACK);
+    if app.live_words().is_some() && (app.mini || app.full) {
+        return live::starting(app, canvas, Rect::new(0.0, 0.0, area.0, area.1));
+    }
     if app.mini {
         return; // the picture covers everything
     }
@@ -157,6 +163,8 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
             // somebody who types a name looks for one film, so here each stands for itself
             grid(app, canvas, area, &list, &nothing, false)
         }
+        View::Live => live::live(app, canvas, area),
+        View::Tunarr => live::source(app, canvas, area),
         View::Title(title) => watch(app, canvas, area, title),
         View::Set(set) => films_of(app, canvas, area, &set),
         View::Sources => sources(app, canvas, area),
@@ -213,6 +221,9 @@ fn header(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) {
         .push((Rect::new(left - 3.0, 14.0, 87.0, 42.0), Do::Go(View::Home)));
     let mut x = left + 112.0;
     for (n, (name, view)) in TABS.into_iter().enumerate() {
+        if view == View::Live && app.live.channels.is_empty() {
+            continue;
+        }
         let here = app.view == view;
         let width = canvas.measure(name, font(15).bold(), 200.0).0;
         let zone = Rect::new(x - 12.0, 18.0, width + 24.0, 36.0);

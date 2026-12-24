@@ -3,6 +3,7 @@ use super::messages::{Do, View};
 use super::{App, WM_TRACKS};
 use crate::discover::Ask;
 use crate::gfx::Rect;
+use crate::live::From;
 use crate::{nas, page};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -105,6 +106,8 @@ impl App {
         self.show_controls();
         if places.play.holds(x, y) {
             self.toggle_pause();
+        } else if self.is_live() && (places.back.holds(x, y) || places.forward.holds(x, y)) {
+            self.flip(if places.back.holds(x, y) { -1 } else { 1 });
         } else if places.back.holds(x, y) {
             self.skip(-SKIP);
         } else if places.forward.holds(x, y) {
@@ -127,7 +130,7 @@ impl App {
             unsafe { SetCapture(self.bar) };
             self.dragging_volume = true;
             self.drag_volume(x);
-        } else if x >= places.line.x - 8.0 && x <= places.line.right() + 8.0 {
+        } else if !self.is_live() && x >= places.line.x - 8.0 && x <= places.line.right() + 8.0 {
             unsafe { SetCapture(self.bar) };
             self.drag_bar(x, places.line);
         }
@@ -136,11 +139,17 @@ impl App {
 
     pub(super) fn bar_places(&self) -> page::BarPlaces {
         let area = self.bar_canvas.as_ref().expect("only taken while drawing").area();
-        page::bar_places(
-            area,
-            self.mini,
-            self.player.as_ref().is_some_and(|p| p.intro_end().is_some()),
-        )
+        page::bar_places(area, self.mini, self.bar_extra())
+    }
+
+    pub fn bar_extra(&self) -> page::Extra {
+        if self.is_live() {
+            page::Extra::Live
+        } else if self.player.as_ref().is_some_and(|p| p.intro_end().is_some()) {
+            page::Extra::Intro
+        } else {
+            page::Extra::Nothing
+        }
     }
 
     /// is the mouse on one of the player's controls?
@@ -148,7 +157,10 @@ impl App {
         if !self.is_film() {
             return true;
         }
-        let p = self.bar_places();
+        let mut p = self.bar_places();
+        if self.is_live() {
+            p.line = Rect::default(); // only words
+        }
         let all = [
             p.play, p.back, p.forward, p.intro, p.line, p.speaker, p.volume, p.tracks, p.options, p.mini, p.full,
             p.close,
@@ -203,11 +215,20 @@ impl App {
         self.draw_bar();
     }
 
-    /// letters go into the address of the nas
+    /// letters go into the address of the nas, or of tunarr
     pub fn types_address(&self) -> bool {
-        self.view == View::Nas
-            && self.nas_state.known.is_none()
-            && !matches!(self.nas_state.step, nas::Step::Code(..) | nas::Step::Searching)
+        self.view == View::Tunarr && !matches!(self.live.from, From::Nas(_))
+            || self.view == View::Nas
+                && self.nas_state.known.is_none()
+                && !matches!(self.nas_state.step, nas::Step::Code(..) | nas::Step::Searching)
+    }
+
+    fn address(&mut self) -> &mut String {
+        if self.view == View::Tunarr {
+            &mut self.tunarr_address
+        } else {
+            &mut self.nas_address
+        }
     }
 
     pub fn typed(&mut self, letter: char) {
@@ -215,7 +236,7 @@ impl App {
             return; // these are the player's keys then
         }
         if self.types_address() {
-            self.nas_address.push(letter);
+            self.address().push(letter);
             self.show_caret();
             return;
         }
@@ -229,6 +250,10 @@ impl App {
 
     pub fn key(&mut self, key: VIRTUAL_KEY) {
         let film = self.is_film();
+        if self.is_live() && self.live_key(key) {
+            self.dirty = true;
+            return;
+        }
         match key {
             VK_ESCAPE if self.mini => self.set_mini(false),
             VK_P if film => self.set_mini(!self.mini),
@@ -239,10 +264,11 @@ impl App {
                 let _ = self.asks.send(Ask::Search(self.query.clone()));
                 self.show(View::Search, 0.0);
             }
-            VK_BACK if self.types_address() && !self.nas_address.is_empty() => {
-                self.nas_address.pop();
+            // also when it is empty, so holding the key down to clear it doesn't leave the page
+            VK_BACK if self.types_address() => {
+                self.address().pop();
             }
-            VK_RETURN if self.types_address() && !self.nas_address.is_empty() => self.act(Do::NasConnect(None)),
+            VK_RETURN if self.types_address() => self.send_address(),
             VK_BACK if !film => self.go_back(),
             VK_SPACE if film => {
                 self.toggle_pause();

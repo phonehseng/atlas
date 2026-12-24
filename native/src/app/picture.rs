@@ -66,7 +66,12 @@ impl App {
         let place = self.current_place();
         // a clip lets the mouse through to the page behind it
         let _ = unsafe { EnableWindow(self.host, self.is_film()) };
-        set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
+        if self.live_words().is_some() {
+            // the page says what is going on, in the same place
+            let _ = unsafe { ShowWindow(self.host, SW_HIDE) };
+        } else {
+            set_place(self.host, HWND_BOTTOM, place, self.canvas().scale);
+        }
         let over = self.bar_covers();
         // a clip only has the button for its sound
         let clip = self.player.as_ref().is_some_and(|p| p.mode == Mode::Clip);
@@ -121,7 +126,7 @@ impl App {
         let film = self
             .player
             .as_ref()
-            .filter(|player| player.duration > 0.0)
+            .filter(|player| player.mode == Mode::Film && player.duration > 0.0)
             .map(|player| (player.item, player.duration));
         let (Some(share), Some((item, duration))) = (share, film) else {
             self.still_wish = None;
@@ -258,6 +263,7 @@ impl App {
         let waiting = self.player.as_ref().is_some_and(|p| p.paused)
             || self.dragging.is_some()
             || self.dragging_volume
+            || self.live_words().is_some()
             || self.menu_open;
         if waiting || self.controls_until.is_some_and(|until| until > Instant::now()) {
             return;

@@ -97,7 +97,11 @@ impl App {
             .iter()
             .filter_map(|name| std::env::var(name).ok())
             .collect();
-        private.extend([self.settings.text("user_name"), self.nas_address.clone()]);
+        private.extend([
+            self.settings.text("user_name"),
+            self.nas_address.clone(),
+            self.settings.text("tunarr"),
+        ]);
         private.extend(
             self.nas_state
                 .known

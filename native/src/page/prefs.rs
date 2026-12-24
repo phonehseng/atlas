@@ -16,7 +16,7 @@ use crate::player::{AS_MADE, DUBBED, SUBBED, SUBTITLE_SIZES, is_subbed};
 use crate::upscale::{Method, Wish};
 use serde_json::Value;
 
-const WORDS: u32 = 0xdcdce2;
+pub(super) const WORDS: u32 = 0xdcdce2;
 /// the choices on these pages light up on their own
 const GLOW_CHOICE: u64 = GLOW_SETTING + 1000;
 /// the languages most films come with. one chosen in the player that isn't here is shown as well
@@ -31,16 +31,16 @@ const COMMON: [&str; 8] = [
     "Korean",
 ];
 
-struct Pen {
-    left: f32,
-    wide: f32,
-    y: f32,
+pub(super) struct Pen {
+    pub left: f32,
+    pub wide: f32,
+    pub y: f32,
     /// how many things with a light of their own there are so far
     lights: u64,
 }
 
 impl Pen {
-    fn new(app: &App, canvas: &mut Canvas, area: (f32, f32), title: &str) -> Self {
+    pub fn new(app: &App, canvas: &mut Canvas, area: (f32, f32), title: &str) -> Self {
         let (left, usable) = column(area.0);
         let y = TOP + 8.0 - app.scroll;
         canvas.text(title, Rect::new(left, y, usable, 34.0), font(24).bold(), TEXT);
@@ -53,7 +53,7 @@ impl Pen {
     }
 
     /// how high the page is
-    fn end(self, app: &App) -> f32 {
+    pub fn end(self, app: &App) -> f32 {
         self.y + app.scroll + EDGE
     }
 
@@ -76,7 +76,7 @@ impl Pen {
         self.y += 38.0;
     }
 
-    fn words(&mut self, canvas: &mut Canvas, words: &str, rgb: u32) {
+    pub fn words(&mut self, canvas: &mut Canvas, words: &str, rgb: u32) {
         canvas.text(
             words,
             Rect::new(self.left, self.y, self.wide, 400.0),
@@ -194,6 +194,11 @@ pub fn settings(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
             View::Downloads,
         ),
         ("Your NAS", "Connect to it, and choose where downloads go.", View::Nas),
+        (
+            "Live TV",
+            "Your own TV channels, if you make some with Tunarr.",
+            View::Tunarr,
+        ),
         (
             "Save space",
             "Makes what you have watched smaller, or deletes it.",

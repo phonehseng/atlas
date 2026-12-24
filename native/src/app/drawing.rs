@@ -126,6 +126,7 @@ impl App {
             return;
         }
         let mut canvas = self.bar_canvas.take().expect("only taken while drawing");
+        self.bar_drawn = Instant::now();
         if canvas.begin().is_ok() {
             page::draw_bar(self, &mut canvas);
             canvas.end();

@@ -18,6 +18,7 @@ mod jellyfin;
 mod keep;
 mod languages;
 mod library;
+mod live;
 mod log;
 mod lookup;
 mod menu;
@@ -36,6 +37,8 @@ mod sources;
 mod space;
 mod taste;
 mod trailers;
+mod tunarr;
+mod tuner;
 mod tunnel;
 mod upscale;
 mod vpn;
@@ -215,10 +218,11 @@ fn main() -> Result<()> {
         .map(Into::into);
     let keep = keep::Keep::start(&settings.folder, chosen, post.clone());
     let saver = space::Saver::start(settings.folder.clone(), post.clone());
+    let lives = live::start(settings.text("tunarr"), post.clone());
     let factories = gfx::Factories::new(graphics)?;
     let app = App::new(
-        window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, nas, keep, saver, post,
-        notes,
+        window, host, bar, frame, &factories, settings, art, keeper, asks, trailers, orders, nas, lives, keep, saver,
+        post, notes,
     );
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let _ = unsafe { ShowWindow(window, SW_SHOWDEFAULT) };
@@ -424,6 +428,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             app::HIDE_TIMER => app.maybe_hide_controls(),
             app::PEEK_TIMER => app.open_peek(),
             app::CARET_TIMER => app.blink(),
+            app::LIVE_TIMER => app.look_after_live(),
             _ => app.maybe_uncovered(),
         }),
         WM_CLOSE => {

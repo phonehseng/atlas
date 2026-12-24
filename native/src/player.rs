@@ -23,7 +23,19 @@ const FOR_RECEIVERS: &str = "ac3,eac3,dts,dts-hd,truehd";
 pub enum Mode {
     Clip,
     Film,
+    /// a tv channel: no title of the library, without a length and never finished
+    Live,
 }
+
+impl Mode {
+    /// is it remembered what was watched and how far? not of a clip, and a channel can't be gone on with
+    pub fn is_remembered(self) -> bool {
+        self == Self::Film
+    }
+}
+
+/// a tv channel is nowhere in the library
+const NO_ITEM: usize = usize::MAX;
 
 /// what the window has to do after something happened in the video
 #[derive(Debug, PartialEq)]
@@ -293,6 +305,39 @@ impl Player {
         self.mpv.set("pause", "no");
     }
 
+    /// nothing plays until the stream of a tv channel comes
+    pub fn wait_for_live(&mut self) {
+        self.item = NO_ITEM;
+        self.mode = Mode::Live;
+        self.trailer = false;
+        self.credits = None;
+        self.intro = None;
+        self.in_credits = false;
+        self.showing = false;
+        self.paused = false;
+        self.position = 0.0;
+        self.duration = 0.0;
+        self.chosen = Tracks::default();
+        self.forget_words();
+        self.mpv.command(&["stop"]);
+    }
+
+    pub fn play_live(&mut self, address: &str) {
+        self.wait_for_live();
+        self.mpv.begin(true, false);
+        self.mpv.set("alang", &self.spoken.1);
+        self.sound_or_words();
+        self.beside(None);
+        self.mpv.set("http-header-fields", "");
+        // whoever makes the channel has drawn the words into the picture
+        self.mpv.set("sid", "no");
+        self.mpv.set("aid", "auto");
+        // not at a certain second: where the channel is now
+        self.mpv.set("start", "none");
+        self.mpv.command(&["loadfile", address]);
+        self.mpv.set("pause", "no");
+    }
+
     /// subtitles that lie beside this video on the nas
     pub fn add_words(&mut self, words: Vec<nas::Words>) {
         self.words = words;
@@ -359,6 +404,9 @@ impl Player {
     }
 
     pub fn event(&mut self, library: &mut Library, event: Event) -> Then {
+        if self.mode == Mode::Live {
+            return self.live_event(event);
+        }
         match event {
             Event::Showing => self.showing = true,
             Event::Loaded => {
@@ -398,9 +446,22 @@ impl Player {
         Then::Nothing
     }
 
+    /// a channel only starts and stops, and none of it is kept
+    fn live_event(&mut self, event: Event) -> Then {
+        match event {
+            Event::Showing => self.showing = true,
+            Event::Paused(paused) => self.paused = paused,
+            Event::Position(position) => self.position = position,
+            // a channel has no end, so this is the stream that stopped
+            Event::Failed | Event::End(_) => return Then::BrokeOff,
+            Event::Loaded | Event::Tracks | Event::Duration(_) => {}
+        }
+        Then::Nothing
+    }
+
     /// where the intro and the credits are: markers from the library, or chapters that say so
     pub fn find_markers(&mut self, library: &Library) {
-        if self.mode == Mode::Clip {
+        if self.mode != Mode::Film {
             return;
         }
         let count: usize = self
@@ -480,7 +541,7 @@ impl Player {
 
     pub fn save(&mut self, library: &mut Library) {
         self.saved = Instant::now();
-        if self.mode == Mode::Film && self.showing {
+        if self.mode.is_remembered() && self.showing {
             library.save_position(self.item, self.position, self.duration);
         }
     }
@@ -856,6 +917,13 @@ mod tests {
         shrink_at: 1268.0,
         back_at: Some(1393.0),
     });
+
+    #[test]
+    fn only_films_and_episodes_are_remembered() {
+        assert!(Mode::Film.is_remembered());
+        assert!(!Mode::Live.is_remembered());
+        assert!(!Mode::Clip.is_remembered());
+    }
 
     #[test]
     fn shrinks_when_playback_runs_into_the_credits() {

@@ -26,6 +26,13 @@ impl App {
             View::Sources => self.change_sources(Change::Show),
             View::Fix => self.check_up(Order::Checkup(false)),
             View::Folders => self.notice.clear(),
+            View::Live => {
+                let _ = self.lives.send(crate::live::Ask::Look);
+            }
+            View::Tunarr => {
+                self.notice.clear();
+                self.tunarr_address = self.settings.text("tunarr");
+            }
             View::Vpn => {
                 self.tunnel = tunnel::private_name();
                 self.own_vpn = vpn::Vpn::own_program();
@@ -44,6 +51,10 @@ impl App {
     }
 
     pub fn go_back(&mut self) {
+        // from a channel to the guide, which is on the same page
+        if self.is_live() {
+            return self.finish("");
+        }
         if let Some((view, scroll)) = self.back.pop() {
             self.leave_page();
             self.show(view, scroll);
@@ -72,6 +83,7 @@ impl App {
         self.scroll_to = scroll;
         self.dirty = true;
         self.show_caret();
+        self.look_after_live();
     }
 
     /// starts the blinking anew, so the line is there right after a click or a letter

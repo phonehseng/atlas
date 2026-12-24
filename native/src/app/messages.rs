@@ -10,7 +10,7 @@ use crate::library::{Item, Library, Shelf};
 use crate::mpv::Event;
 use crate::sources::Source;
 use crate::trailers::Trailer;
-use crate::{autostart, keep, nas, space};
+use crate::{autostart, keep, live, nas, space};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -23,6 +23,8 @@ pub enum View {
     Home,
     Shelf(Shelf),
     Search,
+    /// the tv channels and what is on
+    Live,
     Title(usize),
     /// the films of one series
     Set(String),
@@ -35,6 +37,8 @@ pub enum View {
     /// the vpn only downloads use
     Vpn,
     Settings,
+    /// where the tv channels come from
+    Tunarr,
     /// where the films and shows are
     Folders,
     /// everything about playing
@@ -76,6 +80,9 @@ pub enum Do {
     /// an item, and whether to ignore where it was left
     Play(usize, bool),
     Season(i64),
+    /// a tv channel, by its id
+    Channel(String),
+    UseTunarr,
     Video,
     /// choose where the films and shows are
     Folder,
@@ -157,6 +164,8 @@ pub enum Note {
     NasPage(String),
     /// subtitles beside this video
     NasWords(String, Vec<nas::Words>),
+    /// the tv channels there are now
+    Live(live::State),
     /// what is being copied from there
     Keeping(Vec<keep::One>),
     /// a copy is complete, in this folder

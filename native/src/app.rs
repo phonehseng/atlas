@@ -5,6 +5,7 @@ mod deleting;
 mod drawing;
 mod getting;
 mod input;
+mod live;
 mod messages;
 mod mini;
 mod moving;
@@ -31,6 +32,7 @@ use crate::sources::Source;
 use crate::space::{self, Saver};
 use crate::taste::Taste;
 use crate::trailers::Wish;
+use crate::tuner::Tuner;
 use crate::{autostart, nas, tunnel};
 use choices::set_up;
 pub use messages::{Do, Note, Post, View};
@@ -73,6 +75,8 @@ pub const COVERED_TIMER: usize = 3;
 pub const PEEK_TIMER: usize = 4;
 /// the line in the search bar that shows where letters go
 pub const CARET_TIMER: usize = 5;
+/// looks after a tv channel, and moves the guide on
+pub const LIVE_TIMER: usize = 6;
 /// the choices about playing, by their names in the settings
 const WATCHING: [&str; 13] = [
     "fullscreen_on_play",
@@ -141,6 +145,15 @@ pub struct App {
     nas_getting: Vec<Wanted>,
     /// what somebody types as its address
     pub nas_address: String,
+    lives: Sender<crate::live::Ask>,
+    /// the tv channels, none for most people
+    pub live: crate::live::State,
+    /// the channel that is on
+    pub tuner: Option<Tuner>,
+    /// what somebody types as the address of tunarr
+    pub tunarr_address: String,
+    /// when the controls were drawn last
+    bar_drawn: Instant,
     keep: Keep,
     pub keeping: Vec<keep::One>,
     saver: Saver,
@@ -265,6 +278,7 @@ impl App {
         trailers: Sender<Wish>,
         orders: Sender<Order>,
         nas: Sender<nas::Ask>,
+        lives: Sender<crate::live::Ask>,
         keep: Keep,
         saver: Saver,
         post: Post,
@@ -299,6 +313,11 @@ impl App {
             nas_state: nas::State::default(),
             nas_getting: Vec::new(),
             nas_address: String::new(),
+            lives,
+            live: Default::default(),
+            tuner: None,
+            tunarr_address: String::new(),
+            bar_drawn: Instant::now(),
             keeping: keep.add(Vec::new()),
             keep,
             saver,
@@ -456,6 +475,8 @@ impl App {
                 self.scroll = 0.0;
                 self.scroll_to = 0.0;
             }
+            Do::Channel(id) => self.watch_channel(&id),
+            Do::UseTunarr => self.use_tunarr(),
             Do::Video => self.click_video(),
             Do::Get(title, all) => {
                 self.order(Order::Get(self.library.items[title].clone(), all, self.size()));

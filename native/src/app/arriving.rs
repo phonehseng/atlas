@@ -62,7 +62,13 @@ impl App {
                     self.found = (query, self.library.add_missing(items.unwrap_or_default()));
                     self.dirty = true;
                 }
+                Note::Live(state) => self.live_news(state),
                 Note::Nas(state) => {
+                    if (state.reachable, state.known.is_some())
+                        != (self.nas_state.reachable, self.nas_state.known.is_some())
+                    {
+                        let _ = self.lives.send(crate::live::Ask::Look);
+                    }
                     if state.reachable && !self.nas_state.reachable {
                         self.art.retry();
                     }
@@ -101,7 +107,7 @@ impl App {
                     if let Some(player) = self
                         .player
                         .as_mut()
-                        .filter(|player| self.library.items[player.item].id == id)
+                        .filter(|player| self.library.items.get(player.item).is_some_and(|item| item.id == id))
                     {
                         player.add_words(words);
                     }
