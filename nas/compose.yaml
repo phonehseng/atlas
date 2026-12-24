@@ -100,7 +100,7 @@ services:
   # the page to watch and ask for things on, for every phone and computer at home. people sign in with their jellyfin account
   atlas:
     image: atlas-server
-    build: { context: "https://github.com/phonehseng/atlas.git#${ATLAS_VERSION:-atlas-2.0}", dockerfile: server/Dockerfile }
+    build: { context: "https://github.com/phonehseng/atlas.git#${ATLAS_VERSION:-main}", dockerfile: server/Dockerfile }
     container_name: atlas
     <<: *logs
     user: "${PUID}:${PGID}"
