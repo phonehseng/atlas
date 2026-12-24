@@ -47,6 +47,7 @@ impl App {
             };
             self.dirty = true;
         }
+        self.ease_rows(step);
         if let Some(slide) = &self.slide {
             if slide.since.elapsed().as_secs_f32() >= SLIDE {
                 self.slide = None;
@@ -57,7 +58,7 @@ impl App {
         if self.dirty {
             self.draw();
         }
-        self.dirty || self.moving || self.slide.is_some() || self.scroll != self.scroll_to
+        self.dirty || self.moving || self.slide.is_some() || self.scroll != self.scroll_to || self.is_sliding()
     }
 
     pub fn draw(&mut self) {

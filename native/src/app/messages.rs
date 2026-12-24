@@ -71,6 +71,8 @@ pub enum Do {
     Back,
     Search,
     Open(usize),
+    /// slides this row of the first page, forward or back
+    TurnRow(String, bool),
     /// an item, and whether to ignore where it was left
     Play(usize, bool),
     Season(i64),

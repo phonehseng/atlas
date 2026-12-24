@@ -11,10 +11,16 @@ pub struct Taste {
     liked: HashMap<String, f64>,
     /// genres half the library has say little; rare ones say a lot
     telling: HashMap<String, f64>,
+    /// suggestions change from day to day
+    day: u64,
 }
 
 impl Taste {
     pub fn of(library: &Library) -> Self {
+        Self::on(library, (now() / DAY) as u64)
+    }
+
+    pub fn on(library: &Library, day: u64) -> Self {
         let titles: Vec<usize> = (0..library.items.len())
             .filter(|i| library.items[*i].kind != Kind::Episode && !library.items[*i].missing)
             .collect();
@@ -41,7 +47,7 @@ impl Taste {
             .fold(0.0f64, |most, v| most.max(v.abs()))
             .max(f64::MIN_POSITIVE);
         liked.values_mut().for_each(|v| *v /= most);
-        Self { liked, telling }
+        Self { liked, telling, day }
     }
 
     /// how well a title fits, from about -1 to 1
@@ -59,13 +65,33 @@ impl Taste {
             / total
     }
 
-    /// titles nobody started yet, best fit first
-    pub fn recommend(&self, library: &Library, limit: usize) -> Vec<usize> {
-        let mut found: Vec<(f64, usize)> = untouched(library)
-            .map(|title| (self.fit(library, title) + 0.25 * today(&library.items[title].id), title))
-            .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().take(limit).map(|(_, title)| title).collect()
+    /// how much of a guess a title on this pc is: how well it fits, and a little chance
+    pub fn rank(&self, library: &Library, title: usize) -> f64 {
+        self.fit(library, title) + 0.25 * self.today(&library.items[title].id)
+    }
+
+    /// how much of what two titles are they are both, from 0 to 1
+    pub fn alike(&self, library: &Library, one: usize, other: usize) -> f64 {
+        let (one, other) = (&library.items[one].genres, &library.items[other].genres);
+        let weigh = |genres: &mut dyn Iterator<Item = &String>| -> f64 {
+            genres
+                .map(|genre| self.telling.get(genre).copied().unwrap_or(1.0))
+                .sum()
+        };
+        let shared = weigh(&mut one.iter().filter(|genre| other.contains(genre)));
+        let all = weigh(&mut one.iter()) + weigh(&mut other.iter()) - shared;
+        if all > 0.0 { shared / all } else { 0.0 }
+    }
+
+    /// a number from 0 to 1 that changes daily, so the suggestions don't look the same for weeks
+    fn today(&self, id: &str) -> f64 {
+        let hash = id
+            .bytes()
+            .chain(self.day.to_le_bytes())
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+            });
+        (hash >> 32) as f64 / u32::MAX as f64
     }
 
     /// which of these are worth getting, best fit first; a well-liked one is worth more than one nobody rated
@@ -75,7 +101,7 @@ impl Taste {
             .filter(|i| library.items[*i].missing && !library.items[*i].overview.is_empty())
             .map(|i| {
                 (
-                    self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * today(&library.items[i].id),
+                    self.fit(library, i) + library.items[i].rating / 20.0 + 0.25 * self.today(&library.items[i].id),
                     i,
                 )
             })
@@ -112,7 +138,7 @@ impl Taste {
                 .map(weight)
                 .sum();
             let own: f64 = this.genres.iter().map(weight).sum::<f64>().max(1.0);
-            let mut score = shared / own + 0.4 * self.fit(library, i) + 0.1 * today(&other.id);
+            let mut score = shared / own + 0.4 * self.fit(library, i) + 0.1 * self.today(&other.id);
             score += if other.anime == this.anime { 0.2 } else { 0.0 };
             score += if other.kind == this.kind { 0.1 } else { 0.0 };
             // "dune" and "dune: part two" belong together whatever their genres say
@@ -126,16 +152,8 @@ impl Taste {
     }
 }
 
-fn untouched(library: &Library) -> impl Iterator<Item = usize> + '_ {
-    (0..library.items.len()).filter(|i| {
-        let playable =
-            !library.items[*i].missing && (library.items[*i].kind == Kind::Movie || !library.episodes(*i).is_empty());
-        library.items[*i].kind != Kind::Episode && playable && interest(library, *i) == 0.0
-    })
-}
-
 /// how much watching says about liking: finished counts, more episodes count more, given up early counts against
-fn interest(library: &Library, title: usize) -> f64 {
+pub fn interest(library: &Library, title: usize) -> f64 {
     let one = |i: usize| {
         let watched = library.watched(i);
         let days = ((now() - watched.last_played) / DAY).max(0.0);
@@ -164,18 +182,6 @@ fn interest(library: &Library, title: usize) -> f64 {
     let total: f64 = episodes.iter().map(|(value, _)| value).sum();
     let fresh = episodes.iter().map(|(_, fresh)| *fresh).fold(0.0, f64::max);
     total.signum() * (1.0 + total.abs()).ln() * fresh
-}
-
-/// a number from 0 to 1 that changes daily, so the suggestions don't look the same for weeks
-fn today(id: &str) -> f64 {
-    let day = (now() / DAY) as u64;
-    let hash = id
-        .bytes()
-        .chain(day.to_le_bytes())
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-        });
-    (hash >> 32) as f64 / u32::MAX as f64
 }
 
 fn same_name(a: &str, b: &str) -> bool {
@@ -209,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn suggests_what_is_like_the_finished_ones_and_never_a_seen_one() {
+    fn what_is_like_the_finished_ones_ranks_first() {
         let films = vec![
             film("alien", &["horror"]),
             film("heat", &["crime"]),
@@ -218,9 +224,11 @@ mod tests {
         ];
         let mut library = Library::with(films);
         library.save_position(library.find("alien").unwrap(), 990.0, 1000.0);
-        let picks = Taste::of(&library).recommend(&library, 9);
-        assert_eq!(library.items[picks[0]].id, "saw");
-        assert_eq!(picks.len(), 3);
+        let taste = Taste::of(&library);
+        let rank = |id: &str| taste.rank(&library, library.find(id).unwrap());
+        assert!(rank("saw") > rank("heat") && rank("saw") > rank("up"));
+        let alike = |a: &str, b: &str| taste.alike(&library, library.find(a).unwrap(), library.find(b).unwrap());
+        assert_eq!((alike("alien", "saw"), alike("alien", "up")), (1.0, 0.0));
     }
 
     #[test]

@@ -235,6 +235,14 @@ impl Library {
         library
     }
 
+    #[cfg(test)]
+    pub fn with_watched(items: Vec<Item>, watched: Vec<(String, Watched)>) -> Self {
+        Self {
+            watched: watched.into_iter().collect(),
+            ..Self::with(items)
+        }
+    }
+
     /// a film can be on a disk of this pc while the server here plays it from a shared folder, after somebody moved the
     /// films there and kept the old ones. that is one film: what the server knows of it stays, and it plays from the
     /// disk
@@ -567,15 +575,14 @@ impl Library {
 
     /// a list where the films of one series are a single entry: the first of them, at the place of whichever came first
     pub fn folded(&self, list: &[usize]) -> Vec<usize> {
-        let mut folded = Vec::new();
-        for title in list {
-            let set = self.set(&self.items[*title].set);
-            let entry = if set.len() > 1 { set[0] } else { *title };
-            if !folded.contains(&entry) {
-                folded.push(entry);
-            }
-        }
-        folded
+        let mut met = HashSet::new();
+        list.iter()
+            .map(|title| match self.set(&self.items[*title].set) {
+                [first, _, ..] => *first,
+                _ => *title,
+            })
+            .filter(|entry| met.insert(*entry))
+            .collect()
     }
 
     /// what the names of the films have in common, as nobody else says what a series is called
@@ -672,6 +679,30 @@ impl Library {
         }
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         found.into_iter().take(limit).map(|(_, i)| i).collect()
+    }
+
+    /// nothing of this film or show is left to see
+    pub fn is_seen(&self, title: usize) -> bool {
+        if self.items[title].kind == Kind::Movie {
+            return self.watched(title).played;
+        }
+        self.episodes(title).iter().all(|e| self.watched(*e).played) || self.up_next(title).is_none()
+    }
+
+    /// when this film, or an episode of this show, was last watched to its end
+    pub fn finished(&self, title: usize) -> Option<f64> {
+        let own = [title];
+        let parts = if self.items[title].kind == Kind::Movie {
+            &own
+        } else {
+            self.episodes(title)
+        };
+        parts
+            .iter()
+            .map(|part| self.watched(*part))
+            .filter(|watched| watched.played && watched.last_played > 0.0)
+            .map(|watched| watched.last_played)
+            .reduce(f64::max)
     }
 
     /// the episode of a show to play now: the one left half-way, else the first unwatched after the last one watched

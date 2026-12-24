@@ -27,11 +27,6 @@ const speaks = (code, language) => Boolean(code) && (code === language || LANGUA
 
 /** is anime heard in japanese, with subtitles? without a choice it is like everything else */
 const subbed = () => (kept.get("anime") || (kept.get("spoken") === "made" ? "subbed" : "dubbed")) === "subbed";
-/** jellyfin has no kind for anime, but its tags or its japanese name say it */
-const isAnime = (item) => {
-  const has = (list, name) => (item[list] || []).some((one) => one.toLowerCase() === name);
-  return has("Tags", "anime") || has("Genres", "anime") || (has("Genres", "animation") && /[\u3040-\u30ff\u4e00-\u9fff]/.test(item.OriginalTitle || ""));
-};
 
 let jellyfin = "";
 /** counts pages, so an answer that comes late doesn't end up on another one */
@@ -110,9 +105,6 @@ function card(item) {
     el("b", {}, episode ? item.SeriesName : item.Name), el("small", {}, String(under)));
 }
 
-/** the number of the film series something is part of, like all of harry potter */
-const setOf = (item) => (item.Type === "Movie" && item.ProviderIds?.TmdbCollection) || "";
-
 /** what the names of the films have in common, as nobody else says what a series is called */
 function setName(films) {
   const bare = (word) => word.replace(/[:,-]+$/, "");
@@ -145,14 +137,35 @@ function missing(item) {
 }
 
 function shelf(name, cards, kind = "row") {
-  return cards.length ? el("section", {}, el("h2", {}, name), el("div", { class: kind }, ...cards)) : null;
+  return cards.length ? el("section", {}, el("h2", {}, name), kind === "row" ? strip(cards) : el("div", { class: kind }, ...cards)) : null;
 }
 
-/** imdb numbers of everything that is here already */
+/** a row that slides sideways: by touch, by the arrow keys once it has the focus, and by a button at each end for a mouse */
+function strip(cards) {
+  const row = el("div", { class: "row", onkeydown: (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    const to = step && cards[cards.indexOf(event.target) + step];
+    if (step) event.preventDefault();
+    to?.focus();
+  } }, ...cards);
+  const slide = (way) => el("button", { class: `slide ${way < 0 ? "earlier" : "later"}`, tabIndex: -1, hidden: true, "aria-hidden": "true",
+    onclick: () => row.scrollBy({ left: way * row.clientWidth * 0.85, behavior: "smooth" }) }, way < 0 ? "‹" : "›");
+  const [earlier, later] = [slide(-1), slide(1)];
+  // an arrow is only there while there is something in its direction
+  const look = () => {
+    earlier.hidden = row.scrollLeft < 2;
+    later.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 2;
+  };
+  row.addEventListener("scroll", look, { passive: true });
+  return el("div", { class: "strip", onpointerenter: look }, row, earlier, later);
+}
+
+/** everything that is here already, and its imdb numbers */
 let here = null;
 async function owned() {
   if (!here || Date.now() - here.at > 60000) {
-    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&fields=ProviderIds,RecursiveItemCount&enableImages=false`);
+    const items = await list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&sortBy=SortName`
+      + "&fields=ProviderIds,RecursiveItemCount,Genres,Tags,OriginalTitle,DateCreated,DateLastMediaAdded&enableImageTypes=Primary,Backdrop&imageTypeLimit=1");
     here = { at: Date.now(), ids: new Map(items.map((item) => [item.ProviderIds?.Imdb, item.Id])), items };
   }
   return here;
@@ -338,18 +351,6 @@ function health() {
     el("p", {}, "Atlas checks its download programs, their connection and the disk, and says what to do."), el("div", { class: "buttons" }, button), found);
 }
 
-/** what to go on with: half-watched films, and for each show only the episode after the last one that was watched */
-function goingOn(half, history, next) {
-  const last = new Map(); // the show, and the episode of it that was watched last
-  for (const one of history) if (one.UserData?.LastPlayedDate && !last.has(one.SeriesName)) last.set(one.SeriesName, one);
-  const shows = [...last].map(([name, one]) => ({
-    at: one.UserData.LastPlayedDate,
-    item: one.UserData.PlaybackPositionTicks > 0 ? one : next.find((other) => other.SeriesName === name),
-  }));
-  const films = half.filter((one) => one.Type !== "Episode").map((item) => ({ at: item.UserData?.LastPlayedDate || "", item }));
-  return [...films, ...shows].filter((one) => one.item).sort((a, b) => b.at.localeCompare(a.at)).map((one) => one.item);
-}
-
 /** one language for subtitles, what is spoken and trailers. somebody who decides also chooses what new downloads get */
 function languages(decides) {
   const words = el("p", { class: "soft" });
@@ -432,13 +433,14 @@ async function home(number) {
   const [half, history, next, latest, have] = await Promise.all([
     list(`/UserItems/Resume?userId=${user()}&limit=40&mediaTypes=Video`),
     list(`/Items?userId=${user()}&recursive=true&includeItemTypes=Episode&sortBy=DatePlayed&sortOrder=Descending&limit=200`), list(`/Shows/NextUp?userId=${user()}&limit=40`),
-    jelly(`/Items/Latest?userId=${user()}&limit=20&fields=ProviderIds`), owned()]);
+    jelly(`/Items/Latest?userId=${user()}&limit=20&enableImages=false`), owned()]);
   // sonarr may take a moment, and the page doesn't wait for it
   const later = el("div");
   coming.then((episodes) => later.append(...[shelf("Coming up", episodes.map(upcoming))].filter(Boolean)));
+  const rows = homeRows({ all: have.items, history, next, going: goingOn(half, history, next), latest: latest.map((one) => one.SeriesId || one.Id) });
   const more = el("div", { class: "grid" });
   const end = el("div", { style: "height:1px" });
-  if (!show(number, getting(), shelf("Continue watching", goingOn(half, history, next).slice(0, 12).map(card)), shelf("New here", piles(latest, have.items)), later,
+  if (!show(number, getting(), ...rows.map((row) => shelf(row.name, row.piled ? piles(row.items, have.items) : row.items.map(card))), later,
     el("h2", {}, "You could get these"), more, end)) return;
 
   // goes on for as long as somebody scrolls
@@ -733,6 +735,7 @@ function turn(where) {
   if (fresh) history.replaceState({ step }, "");
   if (from !== null && from !== step && LISTS.includes(main.dataset.where)) left.set(from, { page, where: main.dataset.where, inside: [...main.childNodes], at: scrollY });
   // a new page takes the place of what was ahead. watching changes what the lists say
+  if (where === "watch") here = null;
   for (const one of left.keys()) if ((fresh && one >= step) || where === "watch") left.delete(one);
   if (left.size > 8) left.delete(left.keys().next().value);
   document.querySelector("#back").hidden = step === 0 && where === "";

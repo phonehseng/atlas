@@ -12,6 +12,7 @@ mod options;
 mod picture;
 mod playing;
 mod previews;
+mod sliding;
 
 use crate::art::Art;
 use crate::discover::{Ask, Guide};
@@ -24,6 +25,7 @@ use crate::health::Check;
 use crate::keep::{self, Keep};
 use crate::library::{Kind, Library};
 use crate::player::Player;
+use crate::rows::Row;
 use crate::settings::Settings;
 use crate::sources::Source;
 use crate::space::{self, Saver};
@@ -36,6 +38,7 @@ use mini::Grip;
 pub use options::method_name;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -168,6 +171,10 @@ pub struct App {
     /// that search never reached the internet
     pub offline: bool,
     pub taste: Taste,
+    /// the rows of the first page. None: they have to be worked out again
+    rows: Option<Rc<Vec<Row>>>,
+    /// where each row that slides is, by its name
+    pub strips: HashMap<String, sliding::Strip>,
     /// titles worth getting, in the order they are shown. it only grows, so nothing moves under a person who scrolls
     pub feed: Vec<usize>,
     /// waiting for the next ones
@@ -312,6 +319,8 @@ impl App {
             found: (String::new(), Vec::new()),
             offline: false,
             taste: Taste::of(&Library::default()),
+            rows: None,
+            strips: HashMap::new(),
             feed: Vec::new(),
             fetching: false,
             steps: 0,
@@ -440,6 +449,7 @@ impl App {
                 self.show_caret();
             }
             Do::Open(index) => self.open(index),
+            Do::TurnRow(name, forward) => self.turn_row(&name, forward),
             Do::Play(index, from_start) => self.play(index, from_start),
             Do::Season(season) => {
                 self.season = season;

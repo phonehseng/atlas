@@ -7,6 +7,7 @@ mod episodes;
 mod home;
 mod prefs;
 mod space;
+mod strip;
 mod title;
 
 use crate::app::{App, Do, View};
@@ -29,11 +30,14 @@ const SOFT: u32 = 0xa2a2ad;
 const FAINT: u32 = 0x5c5c67;
 const ACCENT: u32 = 0xffb224;
 const ALERT: u32 = 0xff8a7a;
-const TOP: f32 = 76.0;
+/// how far the header reaches
+pub const TOP: f32 = 76.0;
 const EDGE: f32 = 36.0;
 const WIDEST: f32 = 1560.0;
 const GAP: f32 = 20.0;
 const CELL: f32 = 236.0;
+/// room under a picture for a title and one quieter line
+const CAPTION: f32 = 54.0;
 pub const BAR: f32 = 52.0;
 /// the button in the corner of a clip
 pub const SOUND: f32 = 38.0;
@@ -110,6 +114,9 @@ pub fn video_place(area: (f32, f32)) -> Rect {
 pub fn draw(app: &mut App, canvas: &mut Canvas) {
     let area = canvas.area();
     app.zones.clear();
+    for strip in app.strips.values_mut() {
+        strip.place = Rect::default();
+    }
     canvas.clear(BACK);
     if app.mini {
         return; // the picture covers everything

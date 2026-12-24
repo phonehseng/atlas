@@ -1,19 +1,17 @@
 //! the first page and every other one that shows titles side by side
+use super::strip::strip;
 use super::{
-    ACCENT, CELL, EDGE, FADE, FAINT_ART, FOLDER, GAP, GET, PANEL, RAISED, ROUND, SOFT, TEXT, TOP, button, column,
-    length, mix,
+    ACCENT, CAPTION, CELL, EDGE, FADE, FAINT_ART, FOLDER, GAP, GET, PANEL, RAISED, ROUND, SOFT, TEXT, TOP, button,
+    column, length, mix,
 };
 use crate::app::{App, Do, View};
 use crate::gfx::{Canvas, Rect, font, icon};
 use crate::library::{Kind, Library};
 
-/// room under a picture for a title and one quieter line
-const CAPTION: f32 = 54.0;
 const GLOW_CELL: u64 = 2 << 32;
 
 pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let (left, usable) = column(area.0);
-    let across = columns(usable);
     let mut y = TOP + 6.0 - app.scroll;
     if !app.loaded {
         return 0.0;
@@ -21,31 +19,31 @@ pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 
     if app.library.items.iter().all(|item| item.missing) {
         y = first_start(app, canvas, left, y, usable);
     }
-    let carry_on = app.library.carry_on(across);
-    // a series takes one place, so more is asked for than fits
-    let few = |list: Vec<usize>, limit| app.library.folded(&list).into_iter().take(limit).collect::<Vec<_>>();
-    let recommended = few(app.taste.recommend(&app.library, across * 6), across * 3);
-    let newest = few(app.library.newest(across * 6), across * 2);
-    let beyond = app.feed.clone();
     let coming: Vec<usize> = app
         .on_its_way()
         .filter_map(|one| app.library.find(&one.item.id))
         .collect();
-    for (heading, list) in [
-        ("Downloading", coming),
-        ("Continue watching", carry_on),
-        ("For you", recommended),
-        ("New", newest),
-        ("You might also like", beyond),
-    ] {
-        if !list.is_empty() {
-            canvas.text(heading, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
-            let folded = matches!(heading, "For you" | "New");
-            y = cells(app, canvas, area, y + 40.0, &list, folded) + 16.0;
-        }
+    if !coming.is_empty() {
+        y = heading(canvas, left, y, usable, "Downloading");
+        y = strip(app, canvas, area, y, "Downloading", &coming, false) + 16.0;
+    }
+    for row in app.rows().iter() {
+        y = heading(canvas, left, y, usable, &row.name);
+        y = strip(app, canvas, area, y, &row.name, &row.titles, row.piled) + 16.0;
+    }
+    // what isn't here only comes after everything that is
+    let beyond = app.feed.clone();
+    if !beyond.is_empty() {
+        y = heading(canvas, left, y, usable, "You might also like");
+        y = cells(app, canvas, area, y, &beyond, false) + 16.0;
     }
     y = go_on(app, canvas, Rect::new(left, y, usable, area.1));
     y + app.scroll + EDGE
+}
+
+fn heading(canvas: &mut Canvas, left: f32, y: f32, usable: f32, text: &str) -> f32 {
+    canvas.text(text, Rect::new(left, y, usable, 30.0), font(20).bold(), TEXT);
+    y + 40.0
 }
 
 /// the end of a list that never ends: gets the next titles while a few screens are left. `place` is where the list
@@ -120,33 +118,45 @@ pub(super) fn grid(
     cells(app, canvas, area, y, list, folded) + app.scroll + EDGE
 }
 
-fn columns(usable: f32) -> usize {
+/// how many titles fit side by side
+pub(super) fn across(usable: f32) -> usize {
     (((usable + GAP) / (CELL + GAP)).floor() as usize).max(1)
+}
+
+/// width and height of a title with the words under it, so that they fill the page from edge to edge
+pub(super) fn card_size(usable: f32) -> (f32, f32) {
+    let across = across(usable);
+    let width = ((usable - GAP * (across - 1) as f32) / across as f32).floor();
+    (width, (width * 9.0 / 16.0).floor() + CAPTION)
 }
 
 fn cells(app: &mut App, canvas: &mut Canvas, area: (f32, f32), top: f32, list: &[usize], folded: bool) -> f32 {
     let (left, usable) = column(area.0);
-    let across = columns(usable);
-    let width = ((usable - GAP * (across - 1) as f32) / across as f32).floor();
-    let height = (width * 9.0 / 16.0).floor() + CAPTION + GAP;
+    let across = across(usable);
+    let (width, card) = card_size(usable);
+    let height = card + GAP;
     for (n, item) in list.iter().enumerate() {
         let x = left + (n % across) as f32 * (width + GAP);
         let y = top + (n / across) as f32 * height;
         if y + height > 0.0 && y < area.1 {
-            let place = Rect::new(x, y, width, height - GAP);
-            let films = if folded {
-                app.library.set(&app.library.items[*item].set).to_vec()
-            } else {
-                Vec::new()
-            };
-            if films.len() > 1 {
-                pile(app, canvas, place, &films)
-            } else {
-                cell(app, canvas, place, *item)
-            }
+            title_card(app, canvas, Rect::new(x, y, width, card), *item, folded);
         }
     }
     top + list.len().div_ceil(across) as f32 * height
+}
+
+/// `folded` says that a film stands for its whole series
+pub(super) fn title_card(app: &mut App, canvas: &mut Canvas, place: Rect, item: usize, folded: bool) {
+    let films = if folded {
+        app.library.set(&app.library.items[item].set).to_vec()
+    } else {
+        Vec::new()
+    };
+    if films.len() > 1 {
+        pile(app, canvas, place, &films)
+    } else {
+        cell(app, canvas, place, item)
+    }
 }
 
 /// a series of films: looks like one with more behind it, and opens the list of them

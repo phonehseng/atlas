@@ -28,6 +28,7 @@ mod page;
 mod player;
 mod programs;
 mod relay;
+mod rows;
 mod scan;
 mod scores;
 mod settings;
@@ -56,6 +57,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::MK_SHIFT;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
@@ -401,7 +403,16 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_MOUSELEAVE => with_app(App::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_app(|app| app.click(x, y)),
         WM_XBUTTONUP if (wparam.0 >> 16) as u16 == XBUTTON1 => with_app(App::go_back),
-        WM_MOUSEWHEEL => with_app(|app| app.wheel((wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32)),
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => with_app(|app| {
+            let notches = (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32;
+            if message == WM_MOUSEHWHEEL {
+                app.wheel_sideways(notches)
+            } else if wparam.0 as u32 & MK_SHIFT.0 != 0 {
+                app.wheel_sideways(-notches)
+            } else {
+                app.wheel(notches)
+            }
+        }),
         WM_KEYDOWN => with_app(|app| app.key(VIRTUAL_KEY(wparam.0 as u16))),
         WM_CHAR => char::from_u32(wparam.0 as u32).and_then(|letter| with_app(|app| app.typed(letter))),
         WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {

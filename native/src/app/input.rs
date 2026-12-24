@@ -12,6 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// the click that closes a menu also reaches the picture behind it, where it would pause
 const AFTER_MENU: Duration = Duration::from_millis(250);
 const SKIP: f64 = 10.0;
+/// how far one notch of the wheel moves the page or a row
+const NOTCH: f32 = 130.0;
 
 impl App {
     pub(super) fn units(&self, x: i32, y: i32) -> (f32, f32) {
@@ -83,8 +85,15 @@ impl App {
             return self.change_volume(notches as f64 * 5.0);
         }
         self.close_peek();
-        self.scroll_to = (self.scroll_to - notches * 130.0).clamp(0.0, self.deepest);
+        self.scroll_to = (self.scroll_to - notches * NOTCH).clamp(0.0, self.deepest);
         self.dirty = true;
+    }
+
+    /// the wheel turned sideways, or turned while shift is held
+    pub fn wheel_sideways(&mut self, notches: f32) {
+        if !self.is_film() {
+            self.slide_row(notches * NOTCH);
+        }
     }
 
     pub fn press_bar(&mut self, x: i32, y: i32) {
@@ -265,6 +274,11 @@ impl App {
                 }
             }
             VK_F11 if !self.mini => self.set_full(!self.full),
+            VK_LEFT | VK_RIGHT if self.view == View::Home => {
+                if let Some(row) = self.row_at_hand() {
+                    self.turn_row(&row, key == VK_RIGHT);
+                }
+            }
             VK_UP => self.wheel(1.0),
             VK_DOWN => self.wheel(-1.0),
             VK_PRIOR => self.wheel(5.0),

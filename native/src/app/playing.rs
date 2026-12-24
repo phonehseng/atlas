@@ -92,6 +92,7 @@ impl App {
         if let Some(mut player) = self.player.take() {
             player.save(&mut self.library);
             self.taste = Taste::of(&self.library);
+            self.rows = None;
             if player.mode == Mode::Film {
                 self.keeper.watched();
                 self.settings.set("base_volume", player.volume.into());

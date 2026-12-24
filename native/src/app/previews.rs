@@ -36,7 +36,11 @@ impl App {
     pub fn open_peek(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), PEEK_TIMER) };
         let Some((title, from)) = self.hovered else { return };
-        if self.scroll != self.scroll_to || self.peek.is_some() || !self.settings.flag("previews", true) {
+        if self.scroll != self.scroll_to
+            || self.is_sliding()
+            || self.peek.is_some()
+            || !self.settings.flag("previews", true)
+        {
             self.waiting = None; // still scrolling: ask again once it rests
             return;
         }
