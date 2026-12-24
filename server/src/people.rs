@@ -16,6 +16,8 @@ pub struct Person {
     pub name: String,
     /// gets things without asking, and decides about what others ask for
     pub decides: bool,
+    /// may watch live tv. jellyfin has a switch for it with each person, which is on unless somebody turns it off
+    pub live: bool,
 }
 
 pub struct People {
@@ -62,10 +64,12 @@ impl People {
         let me: Value = serde_json::from_slice(&server.get("/Users/Me").ok()?).ok()?;
         let name = me["Name"].as_str()?.to_string();
         let decides = me["Policy"]["IsAdministrator"] == true || self.deciding.contains(&name.to_lowercase());
+        let may = |what: &str| me["Policy"][what] != false;
         let person = Person {
             id: me["Id"].as_str()?.into(),
             name,
             decides,
+            live: may("EnableLiveTvAccess") && may("EnableMediaPlayback"),
         };
         let mut known = self.known.lock().unwrap();
         known.retain(|_, (_, since)| since.elapsed() < GOOD);

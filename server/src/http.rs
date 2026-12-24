@@ -6,6 +6,10 @@ use std::time::Duration;
 /// more than any answer here is long, so a broken site can't fill the memory
 const LARGEST: u64 = 64 * 1024 * 1024;
 
+/// a tv channel takes up to half a minute until it begins
+const BEGINS: Duration = Duration::from_secs(60);
+const STANDS_STILL: Duration = Duration::from_secs(30);
+
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(5)))
@@ -25,6 +29,15 @@ pub struct Server {
     pub key: String,
 }
 
+/// an answer that is still arriving
+pub struct Open {
+    pub status: u16,
+    /// what it says it is
+    pub kind: String,
+    pub length: Option<usize>,
+    pub body: Box<dyn Read + Send>,
+}
+
 impl Server {
     /// a site anyone may read, which has no business knowing who asks
     pub fn public(address: &str) -> Self {
@@ -40,6 +53,36 @@ impl Server {
 
     pub fn call(&self, method: &str, path: &str, json: Option<&str>) -> Result<Vec<u8>, String> {
         self.send(method, path, json.map(|json| ("application/json", json)))
+    }
+
+    /// begins to read something, to pass it on while it still arrives. it isn't followed to another place
+    pub fn open(&self, path: &str) -> Result<Open, String> {
+        let request = ureq::http::Request::builder()
+            .uri(format!("{}{path}", self.address.trim_end_matches('/')))
+            .body(())
+            .map_err(|why| why.to_string())?;
+        let request = AGENT
+            .configure_request(request)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            // whoever reads it decides how long that takes
+            .timeout_global(None)
+            .timeout_recv_response(Some(BEGINS))
+            .timeout_per_read(Some(STANDS_STILL))
+            .build();
+        let answer = AGENT.run(request).map_err(|why| why.to_string())?;
+        let kind = answer
+            .headers()
+            .get("content-type")
+            .and_then(|kind| kind.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        Ok(Open {
+            status: answer.status().as_u16(),
+            kind,
+            length: answer.body().content_length().map(|length| length as usize),
+            body: Box::new(answer.into_body().into_reader()),
+        })
     }
 
     /// the way qbittorrent wants its questions

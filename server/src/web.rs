@@ -2,7 +2,7 @@
 use crate::app::Post;
 use crate::asks::Asks;
 use crate::discover;
-use crate::door::Doors;
+use crate::door::{self, Doors};
 use crate::follow;
 use crate::get::{self, Order, Stage, Wanted};
 use crate::gone::{self, Gone};
@@ -11,6 +11,7 @@ use crate::helpers::Helpers;
 use crate::http::plain;
 use crate::languages;
 use crate::library::{Item, Kind};
+use crate::live::Live;
 use crate::people::{People, Person};
 use crate::programs::LIST;
 use crate::scores;
@@ -31,7 +32,7 @@ const LONGEST: u64 = 16 * 1024;
 const MOST_PARTS: usize = 200;
 
 /// path, kind, content. part of the program, so there is nothing to install beside it
-const FILES: [(&str, &str, &str); 7] = [
+const FILES: [(&str, &str, &str); 8] = [
     ("/", "text/html; charset=utf-8", include_str!("../web/index.html")),
     (
         "/style.css",
@@ -54,6 +55,11 @@ const FILES: [(&str, &str, &str); 7] = [
         include_str!("../web/player.js"),
     ),
     (
+        "/live.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/live.js"),
+    ),
+    (
         "/hls.js",
         "text/javascript; charset=utf-8",
         include_str!("../web/hls.light.min.js"),
@@ -64,6 +70,7 @@ const FILES: [(&str, &str, &str); 7] = [
 struct Desk {
     people: Arc<People>,
     doors: Arc<Doors>,
+    live: Arc<Live>,
     post: Post,
     orders: Mutex<Sender<Order>>,
     asks: Asks,
@@ -75,7 +82,7 @@ struct Desk {
     away: Vec<String>,
 }
 
-pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy: std::path::PathBuf) {
+pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, home: &std::path::Path) {
     let server = match tiny_http::Server::http(address) {
         Ok(server) => Arc::new(server),
         Err(why) => {
@@ -83,17 +90,16 @@ pub fn serve(address: &str, post: Post, orders: Sender<Order>, asks: Asks, tidy:
             std::process::exit(1);
         }
     };
-    let people = Arc::new(People::new(
-        crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096"),
-        &crate::setting("ATLAS_DECIDES", ""),
-    ));
+    let jellyfin = crate::setting("ATLAS_JELLYFIN", "http://jellyfin:8096");
+    let people = Arc::new(People::new(jellyfin.clone(), &crate::setting("ATLAS_DECIDES", "")));
     let desk = Arc::new(Desk {
         doors: Doors::start(people.clone()),
+        live: Live::new(people.clone(), home.join("tunarr"), &jellyfin),
         people,
         post,
         orders: Mutex::new(orders),
         asks,
-        tidy,
+        tidy: home.join("tidy"),
         jellyfin: crate::setting("ATLAS_JELLYFIN_PUBLIC", "8096"),
         away: crate::setting("ATLAS_AWAY", "")
             .split(',')
@@ -120,10 +126,31 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).expect("headers here are plain text")
 }
 
+/// what every answer says to the browser that gets it
+fn dressed<R: Read>(mut response: Response<R>) -> Response<R> {
+    for (name, value) in [
+        ("Cache-Control", "no-cache"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        // pictures and films come from jellyfin and the catalogue, trailers from youtube. code only ever from here
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; \
+                frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'",
+        ),
+    ] {
+        response.add_header(header(name, value));
+    }
+    response
+}
+
 impl Desk {
     fn answer(&self, mut request: Request) {
         let url = request.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+        if Live::takes(path) {
+            return self.live.answer(request, dressed);
+        }
         let (status, kind, body) = if let Some((_, kind, text)) = FILES.iter().find(|file| file.0 == path) {
             (200, *kind, text.to_string())
         } else if path == "/status" {
@@ -139,12 +166,7 @@ impl Desk {
                 json!({"address": self.jellyfin, "away": self.away}).to_string(),
             )
         } else if path.starts_with("/api/") {
-            let token = request
-                .headers()
-                .iter()
-                .find(|one| one.field.equiv("X-Atlas-Token"))
-                .map(|one| one.value.to_string())
-                .unwrap_or_default();
+            let token = door::token(&request);
             match self.people.who(&token) {
                 Some(person) => {
                     let (status, answer) = self.api(&mut request, path, query, &person, &token);
@@ -155,22 +177,10 @@ impl Desk {
         } else {
             (404, "text/plain; charset=utf-8", String::new())
         };
-        let mut response = Response::from_string(body).with_status_code(status);
-        for (name, value) in [
-            ("Content-Type", kind),
-            ("Cache-Control", "no-cache"),
-            ("X-Content-Type-Options", "nosniff"),
-            ("Referrer-Policy", "no-referrer"),
-            // pictures and films come from jellyfin and the catalogue, trailers from youtube. code only ever from here
-            (
-                "Content-Security-Policy",
-                "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src *; worker-src 'self' blob:; \
-                    frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'",
-            ),
-        ] {
-            response.add_header(header(name, value));
-        }
-        let _ = request.respond(response); // somebody who left already misses nothing
+        let response = Response::from_string(body)
+            .with_status_code(status)
+            .with_header(header("Content-Type", kind));
+        let _ = request.respond(dressed(response)); // somebody who left already misses nothing
     }
 
     fn api(&self, request: &mut Request, path: &str, query: &str, person: &Person, token: &str) -> (u16, Value) {

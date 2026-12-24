@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const FIRST_PORT: u16 = 8701;
 /// from the click in the page until the browser is here
 const TICKET: Duration = Duration::from_secs(60);
-const STAYS_OPEN: Duration = Duration::from_secs(12 * 3600);
+pub const STAYS_OPEN: Duration = Duration::from_secs(12 * 3600);
 /// a slow stranger doesn't keep a place for long
 const PATIENCE: Duration = Duration::from_secs(10);
 /// some answers take the programs minutes, like a search
@@ -27,7 +27,7 @@ const LONGEST_HEAD: usize = 32 * 1024;
 const COOKIE: &str = "atlas-door";
 
 /// a sign-in at jellyfin, and until when it counts here
-type Keys = Mutex<HashMap<String, (String, Instant)>>;
+pub type Keys = Mutex<HashMap<String, (String, Instant)>>;
 
 pub struct Doors {
     people: Arc<People>,
@@ -187,8 +187,14 @@ impl Doors {
     }
 }
 
+/// the sign-in a page sends along with its question
+pub fn token(request: &tiny_http::Request) -> String {
+    let sent = request.headers().iter().find(|one| one.field.equiv("X-Atlas-Token"));
+    sent.map(|one| one.value.to_string()).unwrap_or_default()
+}
+
 /// a new key nobody can guess
-fn keep(keys: &Keys, token: &str, long: Duration) -> Option<String> {
+pub fn keep(keys: &Keys, token: &str, long: Duration) -> Option<String> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).ok()?;
     let key: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

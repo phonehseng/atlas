@@ -12,6 +12,7 @@ mod door;
 mod follow;
 mod helpers;
 mod http;
+mod live;
 mod log;
 mod nas;
 mod people;
@@ -45,7 +46,8 @@ mod programs;
 mod scores;
 #[path = "../../native/src/sources.rs"]
 mod sources;
-
+#[path = "../../native/src/tunarr.rs"]
+mod tunarr;
 #[path = "../../native/src/weight.rs"]
 mod weight;
 
@@ -84,5 +86,5 @@ fn main() {
     backup::start(home.clone());
     beside::start();
     log::write(&format!("atlas {} listens on port {port}", env!("CARGO_PKG_VERSION")));
-    web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, home.join("tidy"));
+    web::serve(&format!("0.0.0.0:{port}"), post, orders, asks, &home);
 }
