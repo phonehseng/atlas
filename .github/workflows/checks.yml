@@ -1,0 +1,44 @@
+# tests atlas on windows and as the nas builds it. the two share code, so a change made on one can break the other
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # the same compiler the installer is built with
+      - run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - run: cargo fmt --check
+        working-directory: native
+      - run: cargo test --locked
+        working-directory: native
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
+  nas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: node --test test/*.test.js
+      - run: docker build -f server/Dockerfile --target test .

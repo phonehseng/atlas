@@ -2,6 +2,7 @@ package steps
 
 import (
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -47,10 +48,6 @@ var Components = []*Component{
 		What:   "Your own streaming service: watch your films and shows on phones, TVs and browsers, at home or away.", Legacy: true},
 	{ID: "introskipper", Name: "Intro Skipper", Group: "Watch", DiskMB: 5, Needs: []string{"jellyfin"}, Minimal: false, Recommended: true, Legacy: true,
 		What: "Adds a Netflix-style \"Skip Intro\" button to episodes in Jellyfin."},
-	{ID: "marquee", Name: "Atlas", Group: "Watch", OS: "windows", DiskMB: 250, RAMMB: 400, Steps: []string{"marquee"},
-		Needs: []string{"jellyfin", "seerr"}, Recommended: true,
-		Why:  map[string]string{"jellyfin": "Atlas plays your Jellyfin library", "seerr": "Atlas's requests go through Seerr"},
-		What: "A Netflix-style player for this PC with requests and your stack's dashboard in one app; plays your files directly."},
 
 	// Find & organise
 	{ID: "prowlarr", Name: "Prowlarr", Group: "Find & organise", DiskMB: 200, RAMMB: 150, Steps: []string{"prowlarr"}, Minimal: true, Recommended: true, Legacy: true,
@@ -233,17 +230,31 @@ func Visible(st *core.Stack, s *Step) bool {
 	return comp == "" || st.Picked(comp)
 }
 
-// StackApp is the "Your stack app" choice: "marquee" or "hub" ("" when neither is chosen).
-func StackApp(st *core.Stack) string {
-	switch {
-	case st == nil:
-		return ""
-	case Chosen(st, "marquee") && !st.Docker():
-		return "marquee"
-	case Chosen(st, "hub"):
-		return "hub"
+// oldApp is atlas 1.x as stacks from before atlas 2 name it. it was the dashboard of some of them. the setup no longer
+// knows it, and leaves the program, its settings and its shortcuts alone
+const oldApp = "marquee"
+
+// dropOldApp takes atlas 1.x out of the choice and says whether it was in it. the media hub is the dashboard then
+func dropOldApp(st *core.Stack) bool {
+	if !st.Picked(oldApp) {
+		return false
 	}
-	return ""
+	parts, _ := CloseParts(st.Parts, st.OS)
+	return st.SetParts(parts) == nil
+}
+
+// welcomeHub gives a stack that had atlas 1.x as its dashboard the way to the media hub it never got
+func welcomeHub(c *Ctx) {
+	if !dropOldApp(c.St) {
+		return
+	}
+	c.J.Info("The old Atlas is no longer part of this setup. It stays on this PC as it is.")
+	if c.St.IsDeployed("hub") {
+		c.J.OK("The Media Hub is your dashboard: %s", OpenURL(c.St, "hub"))
+		if !c.St.Docker() {
+			desktopShortcut(c, "Media Hub", OpenURL(c.St, "hub"))
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------------------------- the step
@@ -258,6 +269,9 @@ func chooseFields(c *Ctx) []Field {
 	return []Field{{Name: "parts", Type: "components", Default: strings.Join(CurrentParts(c.St), ",")}}
 }
 
+// ForAtlas is set when Atlas opened the wizard: the person has Atlas already and only misses what it downloads with.
+var ForAtlas bool
+
 // CurrentParts is what the page starts with: the saved choice, else Recommended plus anything installed.
 func CurrentParts(st *core.Stack) []string {
 	goos := runtime.GOOS
@@ -268,7 +282,15 @@ func CurrentParts(st *core.Stack) []string {
 		st2, _ := CloseParts(st.Parts, goos)
 		return st2
 	}
-	parts := Preset("recommended", goos)
+	preset := "recommended"
+	if ForAtlas {
+		preset = "minimal"
+	}
+	parts := Preset(preset, goos)
+	if ForAtlas {
+		// atlas asks sonarr and radarr itself, so it has no use for a separate app for requests
+		parts = slices.DeleteFunc(parts, func(id string) bool { return id == "seerr" })
+	}
 	if st != nil {
 		for _, c := range ComponentsFor(goos) {
 			for _, s := range c.Steps {
@@ -284,6 +306,7 @@ func CurrentParts(st *core.Stack) []string {
 
 func runChoose(c *Ctx) error {
 	st := c.St
+	welcomeHub(c)
 	parts, added := CloseParts(strings.Split(c.In["parts"], ","), st.OS)
 	if err := st.SetParts(parts); err != nil {
 		return err
@@ -295,12 +318,6 @@ func runChoose(c *Ctx) error {
 	c.J.OK("Your stack: %s", strings.Join(names, ", "))
 	for _, id := range added {
 		c.J.Info("Also added %s (needed by something you picked)", ComponentByID(id).Name)
-	}
-	switch StackApp(st) {
-	case "marquee":
-		c.J.OK("Stack app: Atlas (the Media Hub keeps working in the background)")
-	case "hub":
-		c.J.OK("Stack app: the Media Hub in your browser, with Jellyfin as the player")
 	}
 	var installed []string
 	for _, id := range st.DeployedApps() {

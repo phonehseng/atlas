@@ -1,10 +1,10 @@
-# How it works
+# How the guided setup works
 
 ## Choosing the parts
 
 The *Choose your stack* page lists every part with a one-line description, a rough size and an OS badge. The
 choice is saved in `stack.json` (`parts`), and only the chosen parts' steps appear in the wizard. Each part
-declares what it needs (Seerr needs Jellyfin, Sonarr and Radarr; Atlas needs Jellyfin and Seerr; the Media
+declares what it needs (Seerr needs Jellyfin, Sonarr and Radarr; the Media
 Hub needs MediaSorter...): ticking a part adds its needs, and unticking one explains what depends on it before
 removing those too. Media folders and Jellyfin are always included. In this version Recyclarr, Bazarr,
 Unpackerr, Cleanuparr, MediaSorter, Seerr and autobrr work with Sonarr and Radarr together, so a films-only or
@@ -30,14 +30,7 @@ TV-only stack isn't offered yet.
               │
            Media Hub: status, problems, logs, activity, hourly health check, 5-minute watchdog,
                       request doctor, nightly backups, VPN leak check, phone alerts (ntfy)
-              ▲
-           Atlas (Windows, optional): the player for this PC, requests, and the hub's dashboard
-                      ("Your stack"); Atlas Mobile serves phones over Tailscale
 ```
-
-With Atlas as the stack app, the Media Hub's `hub.json` has `"ui": "marquee"`: the hub's own page then only
-points to Atlas (with a link to open it anyway), while its API and every background job keep running exactly
-as before, so monitoring works with Atlas closed.
 
 Lidarr (optional) does the same for music: you add artists in Lidarr itself, and albums land in
 `data/media/Music` (Jellyfin's *Music* library).
@@ -53,7 +46,7 @@ Lidarr (optional) does the same for music: you add artists in Lidarr itself, and
 ├─ config/<app>/    each app's settings and database
 ├─ config/shared/mediastack.json   the whole install described for MediaSorter, the Media Hub and the health check
 ├─ backups/         nightly zips of every app's settings and databases (newest 7)
-├─ apps/            Windows: the programs (plus MediaStack.exe, the background launcher; Atlas in apps/Atlas)
+├─ apps/            Windows: the programs (plus MediaStack.exe, the background launcher)
 ├─ logs/            Windows: output of the background apps
 ├─ docker-compose.yml, .env   Linux
 └─ stack.json       what setup has done (versions, API keys; never passwords)
@@ -96,8 +89,7 @@ a SHA-256 written into the program:
 
 - **trawl** (the installer patches it) and its browser add-on;
 - **Tailscale for Windows**: the official MSI from `pkgs.tailscale.com/stable`, installed silently with
-  `msiexec /qn`. Tailscale keeps itself up to date afterwards;
-- **Atlas**: its release zip (version, address, size and SHA-256 are set when a release is made).
+  `msiexec /qn`. Tailscale keeps itself up to date afterwards.
 
 On Linux, Tailscale is installed on the server itself with Tailscale's official script, which adds Tailscale's
 signed package repository (so it updates with the system), rather than as a container next to the stack: every
@@ -107,34 +99,6 @@ container would need host networking, `/dev/net/tun` and its own state volume to
 
 ## Updates
 
-Each release publishes an update list, `atlas-update.json`, next to its downloads
-(`https://github.com/phonehseng/atlas/releases/latest/download/atlas-update.json`; the
-`MEDIASTACK_UPDATE_MANIFEST` environment variable points the installer at another address or a local file
-for testing). Releases also publish the same file as `marquee-update.json`, its name from before the app was
-renamed from Marquee to Atlas, which older installers and apps read. The installer reads three entries:
-
-```json
-{
-  "schema": 1,
-  "installer":    { "version": "1.4.1", "notes": "...",
-                    "files": { "windows-x64": { "url": "...", "sha256": "...", "size": 0 },
-                               "linux-x64":   { "url": "...", "sha256": "...", "size": 0 },
-                               "linux-arm64": { "url": "...", "sha256": "...", "size": 0 } } },
-  "stack-assets": { "version": "1.4.1", "min_installer": "1.4.1", "notes": "..." },
-  "atlas":        { "version": "1.0.1", "notes": "...",
-                    "files": { "windows-x64": { "url": "...", "sha256": "...", "size": 0 } } },
-  "marquee":      { "...": "the same as atlas, for older readers" }
-}
-```
-
-- `installer`: a newer version is offered at the top of the wizard; the download must match `sha256` and
-  `size`, then the program replaces itself and restarts.
-- `stack-assets`: the version of the MediaSorter / Media Hub / health check files the newest installer
-  carries. They are built into the installer, so a newer version here means "update the installer first".
-- `atlas` (or `marquee`, its key before the rename): *Update my stack* installs it when it's newer than the
-  installed Atlas. An entry may also give `url`, `sha256` and `size` directly instead of `files`.
-  An install from before the rename is moved from `apps\Marquee` to `apps\Atlas` first, its "Marquee"
-  shortcuts are replaced with "Atlas" ones, and its "Marquee Mobile (Tailscale)" firewall rule with
-  "Atlas Mobile (Tailscale)" (one permission prompt). Settings stay in `%APPDATA%\Marquee`.
-
-Only `https` downloads are accepted, except from a local test manifest.
+The setup comes with Atlas and doesn't update itself. *Update my stack* puts the MediaSorter, Media Hub and health check files
+it carries in place, moves pinned apps to their tested version and, if asked, updates the apps that follow their own
+releases.

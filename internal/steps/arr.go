@@ -756,9 +756,8 @@ func runBazarr(c *Ctx) error {
 	}
 	st.SetKey("bazarr", key)
 
-	// One profile: English subtitles, skipped when the audio is already English (so anime and foreign
-	// films get subtitles, English shows are left alone).
-	profile := `[{"profileId":1,"name":"English","cutoff":null,"items":[{"id":1,"language":"en","audio_exclude":"True",` +
+	// one profile: english subtitles, also when the audio is english, because many read along
+	profile := `[{"profileId":1,"name":"English","cutoff":null,"items":[{"id":1,"language":"en","audio_exclude":"False",` +
 		`"audio_only_include":"False","hi":"False","forced":"False"}],"mustContain":[],"mustNotContain":[],"originalFormat":false,"tag":null}]`
 	form := url.Values{}
 	set := func(k, v string) { form.Set(k, v) }
@@ -777,6 +776,9 @@ func runBazarr(c *Ctx) error {
 	set("settings-general-movie_default_enabled", "true")
 	set("settings-general-movie_default_profile", "1")
 	set("settings-general-use_embedded_subs", "true")
+	// but not the ones a disc keeps as pictures. drawing those takes a lot of work, and many players cannot
+	set("settings-general-ignore_pgs_subs", "true")
+	set("settings-general-ignore_vobsub_subs", "true")
 	set("settings-general-parse_embedded_audio_track", "true")
 	set("settings-subtitlecat-include_machine_translated", "false")
 	set("settings-general-minimum_score", "80")
@@ -788,7 +790,9 @@ func runBazarr(c *Ctx) error {
 	set("settings-auth-type", "form")
 	set("settings-auth-username", st.AdminUser)
 	set("settings-auth-password", c.Pass())
-	for _, p := range []string{"tsukihime", "subtitlecat", "gestdown", "podnapisi", "yifysubtitles"} {
+	// the sites that need no account. bazarr passes over a name it does not know without a word, so a site that it has
+	// dropped has to go from here too
+	for _, p := range []string{"subvault", "yifysubtitles", "tsukihime", "animetosho_net", "subtitlecat", "bsplayer"} {
 		form.Add("settings-general-enabled_providers", p)
 	}
 	bz := core.NewAPI(st.URL("bazarr"), map[string]string{"X-API-KEY": key})

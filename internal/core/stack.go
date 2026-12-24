@@ -70,6 +70,9 @@ type Stack struct {
 	// Parts are the components picked on "Choose your stack" (nil: an install from before that page, where
 	// every step is shown).
 	Parts []string `json:"parts,omitempty"`
+	// Folders are the places picked for a library ("movies", "tv", ...) or for "downloads" (Windows). One that
+	// isn't here is inside the main folder.
+	Folders map[string]string `json:"folders,omitempty"`
 
 	// AdminPass is the admin password while the wizard runs. It is never saved.
 	AdminPass string `json:"-"`
@@ -294,6 +297,9 @@ func (st *Stack) DataDir() string { return filepath.Join(st.Root, "data") }
 
 // MediaDir is a library folder ("movies", "tv", "anime", "anime_movies") on this computer.
 func (st *Stack) MediaDir(key string) string {
+	if own := st.Folders[key]; own != "" {
+		return own
+	}
 	for _, l := range Libraries {
 		if l.Key == key {
 			return filepath.Join(st.DataDir(), "media", l.Folder)
@@ -302,9 +308,55 @@ func (st *Stack) MediaDir(key string) string {
 	panic("unknown library " + key)
 }
 
-func (st *Stack) DownloadsDir() string { return filepath.Join(st.DataDir(), "downloads") }
-func (st *Stack) DropDir() string      { return filepath.Join(st.DataDir(), "drop") }
-func (st *Stack) RecycleDir() string   { return filepath.Join(st.DataDir(), "media", ".recycle-bin") }
+func (st *Stack) DownloadsDir() string {
+	if own := st.Folders["downloads"]; own != "" {
+		return own
+	}
+	return filepath.Join(st.DataDir(), "downloads")
+}
+
+// PickFolders sets the places somebody chose. Every library needs a folder of its own: with one inside another,
+// the same film would show up twice, or a download before it is finished.
+func (st *Stack) PickFolders(picked map[string]string) error {
+	before := st.Folders
+	st.Folders = map[string]string{}
+	for key, path := range picked {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			st.Folders = before
+			return fmt.Errorf("%q isn't a full folder path", path)
+		}
+		st.Folders[key] = filepath.Clean(path)
+	}
+	places := map[string]string{"Downloads": st.DownloadsDir()}
+	for _, l := range Libraries {
+		places[l.Folder] = st.MediaDir(l.Key)
+	}
+	names := SortedKeys(places)
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			if within(places[a], places[b]) || within(places[b], places[a]) {
+				st.Folders = before
+				return fmt.Errorf("%s and %s need separate folders, not the same one or one inside the other", a, b)
+			}
+		}
+	}
+	return nil
+}
+
+// within reports whether path is folder or lies inside it. Windows doesn't care about capital letters.
+func within(folder, path string) bool {
+	if runtime.GOOS == "windows" {
+		folder, path = strings.ToLower(folder), strings.ToLower(path)
+	}
+	rel, err := filepath.Rel(folder, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+func (st *Stack) DropDir() string    { return filepath.Join(st.DataDir(), "drop") }
+func (st *Stack) RecycleDir() string { return filepath.Join(st.DataDir(), "media", ".recycle-bin") }
 
 // ConfigDir is an app's settings/database folder.
 func (st *Stack) ConfigDir(app string) string { return filepath.Join(st.Root, "config", app) }

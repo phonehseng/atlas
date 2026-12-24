@@ -1,0 +1,4 @@
+# what belongs to one nas only: its settings, its vpn login and what the programs keep
+.env
+vpn.env
+data/

@@ -307,23 +307,45 @@ func runHub(c *Ctx) error {
 			st.Remove("backup")
 			c.J.Info("Nightly backups are off (not chosen); existing backups stay in %s", filepath.Join(st.Root, "backups"))
 		}
-		if StackApp(st) != "marquee" {
-			desktopShortcut(c, "Media Hub", OpenURL(st, "hub"))
-		}
+		desktopShortcut(c, "Media Hub", OpenURL(st, "hub"))
 	} else if Chosen(st, "backups") {
 		c.J.OK("Every app's settings are backed up nightly at 3:30 to %s", filepath.Join(st.Root, "backups"))
 	}
 	hubHooks(c)
-	// Atlas is the dashboard only once it's installed (its step sets "marquee").
-	if !st.IsDeployed("marquee") || StackApp(st) != "marquee" {
-		if err := setHubSettings(st, map[string]any{"ui": "hub"}); err != nil {
-			c.J.Warn("hub.json: %v", err)
-		}
-	}
 	if Chosen(st, "alerts") {
 		phoneAlerts(c)
 	}
 	return WriteAppConfig(st)
+}
+
+func hubSettingsFile(st *core.Stack) string { return filepath.Join(st.ConfigDir("hub"), "hub.json") }
+
+// setHubSettings merges keys into the Media Hub's hub.json (it reads the file on every request).
+func setHubSettings(st *core.Stack, changes map[string]any) error {
+	file := hubSettingsFile(st)
+	cur := map[string]any{}
+	if b, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(b, &cur)
+	}
+	for k, v := range changes {
+		cur[k] = v
+	}
+	b, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	if err := core.WriteFileAtomic(file, b, 0o644); err != nil {
+		return err
+	}
+	return platform.Chown(st, file)
+}
+
+func hubSetting(st *core.Stack, key string) any {
+	cur := map[string]any{}
+	if b, err := os.ReadFile(hubSettingsFile(st)); err == nil {
+		json.Unmarshal(b, &cur)
+	}
+	return cur[key]
 }
 
 // phoneAlerts turns on the hub's ntfy alerts with a private topic and says how to subscribe.

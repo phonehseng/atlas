@@ -30,7 +30,6 @@ Every step explains what it installs before it does anything.</p>
 <li><b>Unpackerr</b> &amp; <b>Cleanuparr</b> - unpack archived releases; remove stuck or fake downloads.</li>
 <li><b>MediaSorter</b> &amp; the <b>Media Hub</b> - sort files you download yourself; one dashboard for everything, with nightly
 backups, a VPN leak check, phone alerts, and a request doctor that explains (and fixes) why a request isn't here yet.</li>
-{{if win}}<li><b>Atlas</b> - a Netflix-style player, requests and your stack's dashboard in one app for this PC.</li>{{end}}
 <li><b>Tailscale</b> - private access from your phone or TV away from home. Optional extras: <b>jfa-go</b> (invite friends),
 <b>Requestrr</b> (requests from Discord), <b>autobrr</b> (IRC), <b>trawl</b>/<b>Byparr</b> (Cloudflare-protected sites),
 <b>Lidarr</b> (music), <b>Qui</b> (a faster qBittorrent page with seeding rules).</li>
@@ -44,7 +43,8 @@ to allow them on networks: click <b>Allow</b> so phones and TVs can connect.</p>
 		After: `<p>Everything this computer needs is in place. Next, choose where the media server keeps its files, then which parts you want.</p>`},
 
 	"folders": {Intro: `
-<p>Everything lives in one folder, so it's easy to back up or move:</p>
+{{if win}}<p>Pick one folder and everything goes inside it, like below. If you have movies or shows already, or want them on another
+drive, open <b>Use other folders</b> and pick a place for each.</p>{{else}}<p>Everything lives in one folder, so it's easy to back up or move:</p>{{end}}
 <pre>{{.Root}}
 ├─ data
 │  ├─ media        Movies, TV Shows, Anime, Anime Movies   ← Jellyfin shows these
@@ -53,41 +53,20 @@ to allow them on networks: click <b>Allow</b> so phones and TVs can connect.</p>
 ├─ config          each app's settings and database
 {{if win}}├─ apps         the programs themselves
 └─ logs          background-app output{{else}}└─ docker-compose.yml   the containers{{end}}</pre>
-<p>Downloads and the library sit on the same drive on purpose: finished downloads are <i>hardlinked</i> into the library,
+<p>Downloads and the library are best on the same drive: finished downloads are <i>hardlinked</i> into the library,
 which is instant and uses no extra space while a torrent keeps seeding.</p>`,
-		After: `<p>Folders are ready. Your library is in <code>{{media}}</code>.</p>`},
+		After: `<p>Folders are ready. Your movies are in <code>{{movies}}</code> and your shows in <code>{{shows}}</code>.</p>`},
 
 	"choose": {Intro: `
 <p>Pick the parts of the stack you want. Each card says what that part is for and roughly what it takes; ticking one also adds what
 it needs, and unticking one tells you what depends on it. Start from a preset:</p>
 <ul><li><b>Recommended</b> - everything most homes want: watch, request, download through the VPN, quality rules, subtitles,
-tidying, the dashboard with nightly backups, and Tailscale{{if win}}, with Atlas as your app{{end}}.</li>
+tidying, the dashboard with nightly backups, and Tailscale.</li>
 <li><b>Minimal</b> - just watch, request and download: Jellyfin, Seerr, Sonarr, Radarr, Prowlarr and qBittorrent behind your VPN.</li>
 <li><b>Everything</b> - every part, including the extras for private trackers, Discord and music.</li></ul>
 <p>Only the parts you pick appear as steps. You can come back here any time ("Change what's installed" on the last page) to add
 more; unticking something already installed hides its step but doesn't uninstall it.</p>`,
 		After: `<p>Saved. The steps on the left are now exactly the parts you picked. Next: your admin login.</p>`},
-
-	"marquee": {Intro: `
-<p><b>Atlas</b> is your stack's app for this PC: a Netflix-style player for your Jellyfin library (it plays the files directly,
-with your graphics card), requests through Seerr, and your stack's dashboard (the Media Hub's <i>Your stack</i> page) in one window.
-The Media Hub keeps running in the background either way: health checks, the watchdog, alerts and backups.</p>
-<p>This step downloads Atlas (about 75 MB), installs it in <code>{{.Root}}\apps\Atlas</code>, adds Start menu and desktop
-shortcuts, and fills in Atlas's settings for this stack: the Jellyfin and Seerr addresses, qBittorrent, the Media Hub, and
-Sonarr/Radarr (for its storage clean-up). Your password is never stored: you sign in inside Atlas.</p>
-<p>Atlas's optional AI features aren't installed here; Atlas offers them in its own Settings.</p>`,
-		After: `
-<ol><li>Open <b>Atlas</b> from the Start menu or the desktop.</li>
-<li>The first screen is <i>Sign in with your Jellyfin account</i>. The Jellyfin address and your username are already filled in:
-type your admin password and press <b>Sign in</b>. To connect requests at the same time, open
-<i>+ Requests with Seerr (optional)</i> first (its address is filled in too); otherwise connect Seerr later in Atlas's
-Settings with the same password.</li>
-<li>Atlas then asks a few quick questions about what you like to watch (you can skip them), and opens on your library.</li>
-<li><b>Your stack</b> (in Atlas's menu) shows the same status, problems, requests, downloads and backups as the Media Hub.</li>
-<li><b>Atlas Mobile</b> (watching on your phone over Tailscale) is off until you turn it on in Atlas's Settings; the
-next step lets it through Windows Firewall.</li></ol>
-<p>To uninstall Atlas: delete <code>{{.Root}}\apps\Atlas</code>, its Start menu and desktop shortcuts, and
-<code>%APPDATA%\Marquee</code> (its settings).</p>`},
 
 	"update": {Intro: `
 <p>Brings an existing install up to date, without wiping anything: settings, logins, requests, the library and downloads stay
@@ -96,11 +75,8 @@ exactly as they are.</p>
 (only when they changed), and restart.</li>
 <li>Apps this installer pins to a version (trawl) are moved to that version.</li>
 <li>Ticked below: every app that follows its newest release is updated, but only if a newer release exists.</li>
-<li>Atlas is updated to the newest release (its settings are kept). An install from before Marquee was renamed
-to Atlas moves from <code>apps\Marquee</code> to <code>apps\Atlas</code>, and its shortcuts and firewall rule are renamed too.</li>
 <li>Anything that should be running but isn't is started again.</li></ul>
-<p>The log ends with a summary of what changed. If a newer Media Stack Setup exists, the banner at the top offers it first:
-update the installer, then run this step.</p>`,
+<p>The log ends with a summary of what changed.</p>`,
 		After: `<p>Done. Run this step again whenever a new version comes out, or start the program with <code>--update</code>.</p>`},
 
 	"account": {Intro: `
@@ -124,7 +100,9 @@ At home, use the server address <code>{{lan "jellyfin"}}</code>. For away from h
 
 	"vpn": {Intro: `
 <p>Torrent downloads are visible to everyone sharing the same file, and to your internet provider. A VPN hides your home address.
-{{if win}}This installer <b>binds qBittorrent to your VPN's network connection</b>: if the VPN disconnects, downloads simply stop -
+{{if atlas}}</p><p>Keep the first choice and press the button. When everything is installed, open Atlas, then <i>Settings</i> and <i>VPN</i>,
+and choose yours. Only downloads use it; the rest of the PC keeps its normal connection.</p>
+{{else if win}}This installer <b>binds qBittorrent to your VPN's network connection</b>: if the VPN disconnects, downloads simply stop -
 they never fall back to your normal connection. Everything else on the PC keeps using your normal internet.</p>
 <ol><li>Install your VPN app and connect it. <b>NordVPN</b>: Settings → Connection → VPN protocol <i>NordLynx</i>.</li>
 <li>If your VPN app uses <i>split tunnelling</i> ("VPN only for selected apps", as with NordVPN), you'll add qBittorrent to it
@@ -138,7 +116,8 @@ Nothing else on the server uses the VPN.</p>
 <li><b>Mullvad</b>: account page → <i>WireGuard configuration</i> → generate a key; use the private key and the address it shows.</li>
 <li><b>Surfshark</b>, <b>PIA</b>, <b>ExpressVPN</b>, <b>Windscribe</b>...: look for "manual setup" or "OpenVPN credentials".</li></ul>
 <p>They are stored only in <code>{{.Root}}/.env</code>, readable by root only.</p>{{end}}`,
-		After: `{{if win}}<p>Saved. The next step installs qBittorrent and locks it to <b>{{.St.VPN.Adapter}}</b>. The Media Hub's
+		After: `{{if eq .St.VPN.Mode "atlas"}}<p>Saved. The next step installs qBittorrent.</p>
+{{else if win}}<p>Saved. The next step installs qBittorrent and locks it to <b>{{.St.VPN.Adapter}}</b>. The Media Hub's
 <b>VPN leak check</b> later proves it: it compares the address torrents use with your home address.</p>
 {{else}}<p>The VPN container is connected. The next step puts qBittorrent inside it.</p>{{end}}`},
 
@@ -300,7 +279,6 @@ This program never sees your Tailscale account. If Tailscale is already installe
 <li>In the Jellyfin app, the server address is <code>{{remote "jellyfin"}}</code>. If the name doesn't work, use <code>http://{{tsip}}:{{port "jellyfin"}}</code>.</li>
 <li>Requests: <code>{{remote "seerr"}}</code>{{if deployed "hub"}}; Media Hub: <code>{{remote "hub"}}</code>{{end}}.</li>
 <li><b>Friends</b>: Tailscale admin console → <i>Machines</i> → this computer → <i>Share</i> → send the link. They install Tailscale, accept, and use the same addresses.</li>
-{{if marquee}}<li><b>Atlas Mobile</b>: turn it on in Atlas's Settings to watch on your phone over Tailscale. Windows Firewall lets it through on private networks only (Tailscale counts as private).</li>{{end}}
 {{if nord}}<li><b>NordVPN</b>: add <code>C:\Program Files\Tailscale\tailscaled.exe</code> to split tunnelling (like qBittorrent), or Tailscale can't sign in while NordVPN is on.</li>{{end}}
 </ol>`},
 
@@ -336,7 +314,7 @@ func RenderGuide(id string, st *core.Stack, root string) (intro, after string) {
 		"port":     func(id string) int { return st.Port(id) },
 		"deployed": st.IsDeployed,
 		"nvidia":   hasNvidia,
-		"marquee":  func() bool { return marqueeWanted(st) },
+		"atlas":    func() bool { return ForAtlas && !st.Docker() },
 		"nord": func() bool {
 			return st.VPN.Mode == "app" && containsFold(st.VPN.Adapter, "nord")
 		},
@@ -352,10 +330,12 @@ func RenderGuide(id string, st *core.Stack, root string) (intro, after string) {
 			}
 			return fmt.Sprintf("http://<this computer's Tailscale name>:%d", st.Port(id))
 		},
-		"tsip":  func() string { return orDefault(st.Opt("tailscale_ip"), "100.x.y.z") },
-		"media": func() string { return filepath.Join(st.DataDir(), "media") },
-		"drop":  st.DropDir,
-		"watch": func() string { return filepath.Join(st.DownloadsDir(), "watch") },
+		"tsip":   func() string { return orDefault(st.Opt("tailscale_ip"), "100.x.y.z") },
+		"movies": func() string { return st.MediaDir("movies") },
+		"shows":  func() string { return st.MediaDir("tv") },
+		"media":  func() string { return filepath.Join(st.DataDir(), "media") },
+		"drop":   st.DropDir,
+		"watch":  func() string { return filepath.Join(st.DownloadsDir(), "watch") },
 	}
 	render := func(s string) string {
 		if s == "" {

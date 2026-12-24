@@ -3,6 +3,7 @@ package steps
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -66,6 +67,34 @@ func TestInAppPaths(t *testing.T) {
 	w.OS = "windows"
 	if got := w.InApp("sonarr", w.MediaDir("tv")); got != w.MediaDir("tv") {
 		t.Errorf("windows path changed: %s", got)
+	}
+}
+
+func TestPickFolders(t *testing.T) {
+	root := t.TempDir()
+	in := func(name string) string { return filepath.Join(root, name) }
+	st := core.New(in("stack"))
+	if err := st.PickFolders(map[string]string{"movies": in("Films"), "tv": " ", "downloads": in("Loads")}); err != nil {
+		t.Fatal(err)
+	}
+	if st.MediaDir("movies") != in("Films") || st.DownloadsDir() != in("Loads") || st.MediaDir("tv") != filepath.Join(st.DataDir(), "media", "TV Shows") {
+		t.Errorf("wrong places: %s, %s, %s", st.MediaDir("movies"), st.DownloadsDir(), st.MediaDir("tv"))
+	}
+	for name, bad := range map[string]map[string]string{
+		"the same twice":         {"movies": in("Films"), "tv": in("Films")},
+		"one inside the other":   {"movies": in("Films"), "downloads": filepath.Join(in("Films"), "new")},
+		"around the main folder": {"movies": root},
+		"not a full path":        {"movies": "Films"},
+	} {
+		if err := st.PickFolders(bad); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if st.MediaDir("movies") != in("Films") {
+		t.Error("a refused choice changed the folders")
+	}
+	if err := st.PickFolders(map[string]string{"movies": in("Films"), "tv": in("Films 2")}); err != nil {
+		t.Errorf("a name that only begins the same was refused: %v", err)
 	}
 }
 

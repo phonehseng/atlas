@@ -1,0 +1,8 @@
+Atlas is built on the work of others:
+
+mpv and FFmpeg play the videos (GPL, https://mpv.io, https://ffmpeg.org).
+  Built by shinchiro, source at https://github.com/shinchiro/mpv-winbuild-cmake
+Anime4K sharpens drawn pictures (MIT, https://github.com/bloc97/Anime4K).
+TVmaze describes shows and episodes (CC BY-SA, https://www.tvmaze.com).
+Cinemeta by Stremio describes films and shows (https://www.stremio.com).
+SQLite keeps the library (public domain, https://sqlite.org).

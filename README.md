@@ -1,252 +1,156 @@
 # Atlas
 
-A Netflix-style home theatre for your own films and shows, and one guided installer that builds the whole
-media server behind it.
+Your films and shows in one small app: find something, get it, watch it.
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="960" alt="Atlas: browsing Home, a poster preview, and a title page opening">
+  <img src="docs/images/home.jpg" width="900" alt="The first page of Atlas, with rows of films and shows">
 </p>
 
-- **Atlas** (Windows): rows of posters instead of folders, previews that play when you rest on a poster, and a
-  player that plays your files directly (4K HDR, every audio track, full anime subtitles) with nothing in between
-  to buffer. Requests, recommendations, your phone and the server's health live in the same app.
-- **The installer**: one small program (about 11 MB) that installs and connects everything else, one explained
-  step at a time: Jellyfin, Seerr, Sonarr, Radarr, Prowlarr, qBittorrent behind a VPN, subtitles, backups,
-  Tailscale and more. You pick the parts on a checklist.
+Atlas is a native Windows app. It can work by itself, or together with a NAS that keeps the library and does the
+downloading, with a web page for your phone and everybody else at home.
 
-Request a film or show from your phone, and a few minutes later it's in your library, named properly, with
-English subtitles for anime. It takes whatever copy is available first and keeps upgrading it (films up to 4K,
-shows up to 1080p), and if a request is stuck, Atlas tells you why and fixes what it can.
+## What it does
 
-- **Windows 10/11**: apps are installed natively and run in the background (Task Scheduler), no Docker needed.
-- **Linux** (PCs, servers, Raspberry Pi 4/5 with a 64-bit OS): apps run as Docker containers, with the Media Hub
-  as the dashboard (Atlas is Windows-only for now). *Preview: the Linux version is newer and less tested.*
-
-## Atlas, the app
+- **Nothing to set up to watch.** Choose the folder your videos are in. Atlas finds the pictures, descriptions and
+  episodes, and leaves your files where they are.
+- **Light.** One window without a browser inside. It does nothing while you do nothing, and nothing keeps running after
+  you close it.
+- **Your library first.** Continue watching, what to watch next, films, shows and anime. Below that are suggestions from
+  what you watch. What you don't have yet is greyed out, one click away.
+- **A good player.** Subtitles that stay the way you set them, speed, skipping the intro, sharper pictures for small
+  videos, and a small window that stays on top while you do something else.
+- **Downloads only when you ask.** Atlas opens the programs it needs, turns on the VPN for them and nothing else, and
+  closes everything again when it is done.
+- **Live TV** from your own channels, if you make them with [Tunarr](https://tunarr.com).
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/images/home.jpg"><img src="docs/images/home.jpg" alt="Home"></a><br><sub><b>Home</b>: a greeting, the hero and your rows</sub></td>
-    <td width="50%"><a href="docs/images/home-rows.jpg"><img src="docs/images/home-rows.jpg" alt="Rows of glass posters"></a><br><sub><b>Glass posters</b>: clear is yours, dark you can request</sub></td>
-  </tr>
-  <tr>
-    <td><a href="docs/images/title.jpg"><img src="docs/images/title.jpg" alt="Title page with its preview playing"></a><br><sub><b>Title page</b>: the preview plays as it opens</sub></td>
-    <td><a href="docs/images/title-details.jpg"><img src="docs/images/title-details.jpg" alt="Is this for you, ratings and cast"></a><br><sub><b>"Is this for you?"</b>, IMDb and Rotten Tomatoes scores, cast</sub></td>
-  </tr>
-  <tr>
-    <td><a href="docs/images/episodes.jpg"><img src="docs/images/episodes.jpg" alt="Seasons and episodes"></a><br><sub><b>Seasons and episodes</b>, with what's up next</sub></td>
-    <td><a href="docs/images/request.jpg"><img src="docs/images/request.jpg" alt="Request sheet with quality picker and size estimate"></a><br><sub><b>Requests</b>: pick a quality and see the size first</sub></td>
-  </tr>
-  <tr>
-    <td><a href="docs/images/ask-atlas.jpg"><img src="docs/images/ask-atlas.jpg" alt="Ask Atlas chat"></a><br><sub><b>Ask Atlas</b>: recommendations from your library and Seerr</sub></td>
-    <td><a href="docs/images/player.jpg"><img src="docs/images/player.jpg" alt="The player and its settings menu"></a><br><sub><b>The player</b>: mpv with Atlas's own controls</sub></td>
-  </tr>
-  <tr>
-    <td><a href="docs/images/mobile.jpg"><img src="docs/images/mobile.jpg" alt="Atlas Mobile"></a><br><sub><b>Atlas Mobile</b>: browse, stream or use it as a remote</sub></td>
-    <td><a href="docs/images/your-stack.jpg"><img src="docs/images/your-stack.jpg" alt="Your stack"></a><br><sub><b>Your stack</b>: every service's health, with Fix buttons</sub></td>
-  </tr>
-  <tr>
-    <td><a href="docs/images/settings-search.jpg"><img src="docs/images/settings-search.jpg" alt="Settings search"></a><br><sub><b>Settings</b>, searchable</sub></td>
-    <td><a href="docs/images/first-run.jpg"><img src="docs/images/first-run.jpg" alt="First-run taste question"></a><br><sub><b>First launch</b>: "What do you love to watch?"</sub></td>
+    <td width="50%"><img src="docs/images/title.jpg" alt="The page of a film, with its description"><br><sub>A film, and whether it is worth your evening</sub></td>
+    <td width="50%"><img src="docs/images/live-tv.png" alt="The guide of Live TV"><br><sub>Live TV: what is on now, and what comes next</sub></td>
   </tr>
 </table>
 
-**Browsing**
-- Home is rows, not folders: continue watching, next up, My List, because-you-watched, sequels and recommended
-  requests, genres, and "Just arrived" downloads before Jellyfin has even imported them.
-- Liquid-glass posters show what's yours (clear), what you can request (dark) and what's on its way (white).
-- Title pages like a streaming service: a 1080p preview with subtitles, IMDb and Rotten Tomatoes scores, cast,
-  seasons and episodes, trailers, collections, and your own 5-star rating.
-- A taste profile that learns from what you finish, rate and say ("Is this for you?" on every title), started by
-  a first-launch question or your Letterboxd, and fully visible and editable in Settings.
-- **Ask Atlas**: a chat that recommends, opens titles, plays the next episode, requests "seasons 5-8 of Doctor
-  Who" (you confirm first) and explains why something isn't working.
+<p align="center">
+  <img src="docs/images/player.jpg" width="900" alt="The player, with its controls below the picture"><br>
+  <sub>The player</sub>
+</p>
 
-**Playing**
-- mpv inside the window: hardware decoding, Dolby Atmos / DTS:X passthrough, NVIDIA RTX Video Super Resolution
-  and RTX HDR, Anime4K for anime, night mode, dialogue boost and AI voice isolation, stable volume.
-- YouTube-style controls: red progress bar with thumbnails, hold for 2x, 0.5-3x speed without pitch change,
-  frame stepping, chapters, bookmarks, a clip tool, picture-in-picture you can resize from any corner.
-- Skip intro/credits, and when the credits roll the video shrinks to a corner with what to watch next.
-- **Ask Atlas** (press A): "who's that actor?", "is that the guy from The Walking Dead?", "is there a jumpscare
-  soon?", "go to the part where...". It looks at the picture and checks the soundtrack ahead; answers appear
-  quietly at the top while the film keeps playing.
-- Keeps playing with Jellyfin down: everything on your PC plays from a local copy of the library.
+## Install
 
-**Around it**
-- Requests with a quality picker and size estimate, "smart" season-by-season requests, a storage limit and
-  optional clean-up of watched or forgotten titles (they stay in your history).
-- **Atlas Mobile**: browse and stream to your phone over Tailscale, or use it as a remote.
-- **Your stack**: the Media Hub's dashboard inside Atlas, with Fix buttons.
-- Share a clip or file to your own Google Drive as a private link.
-- Updates itself from this page's releases (automatic, notify or off) and rolls back if an update won't start.
+**On Windows** 10 (1809) or 11, 64-bit, run `Atlas-Setup.exe`. It needs no administrator.
 
-AI is optional and local-first: Atlas (a local assistant on the same PC), any OpenAI-compatible key, or the
-**built-in AI** (a small model downloaded on demand, no account). **Classic** mode turns all of it off and uses
-hand-written lines and rules instead. Details and the developer guide: [app/README.md](app/README.md).
+> The installer of 2.0 isn't on the Releases page yet. What is there now is the version before it, which was a different
+> program. Until then, [build it yourself](#build), which is one command.
 
-## What's in the stack
+**To download things**, Atlas uses qBittorrent, Prowlarr, Sonarr and Radarr. When they aren't on the PC, Atlas offers a
+guided setup that installs and connects them. Which sites are searched is your choice, under Settings. Only download
+what you are allowed to.
 
-The wizard starts with **Choose your stack**: a checklist of every part below, with presets
-*Recommended* (the default), *Minimal* (watch, request, download) and *Everything*. Ticking a part adds what
-it needs; unticking one explains what depends on it. Only the chosen parts become steps, and you can add more
-later. Sizes are rough (programs only, not media).
+**On a NAS** or any Linux machine with Docker, beside a Jellyfin that is there already:
 
-**Watch**
+```
+git clone https://github.com/phonehseng/atlas && cd atlas/nas
+./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
+./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
+./connect.py
+```
 
-| Part | What it's for | Size |
-|---|---|---|
-| Media folders *(always)* | One folder for the library, downloads and every app's settings, easy to back up or move | - |
-| **Jellyfin** *(always)* | Your own streaming service: films and shows on phones, TVs and browsers, at home or away | ~450 MB, ~500 MB RAM |
-| Intro Skipper | A Netflix-style "Skip Intro" button on episodes | ~5 MB |
-| **Atlas** *(Windows)* | A Netflix-style player for the PC with requests and the stack's dashboard in one app; plays files directly | ~250 MB, ~400 MB RAM |
+Then open `http://the-nas:8700` and sign in with your Jellyfin account. `./update.sh` updates everything later on.
 
-**Find & organise**
+## On a NAS
 
-| Part | What it's for | Size |
-|---|---|---|
-| **Prowlarr** | Keeps the search sites (indexers) in one place and shares them with Sonarr, Radarr and Lidarr | ~200 MB, ~150 MB RAM |
-| **Sonarr** | Finds and downloads TV episodes and anime automatically, and upgrades them when better copies appear | ~250 MB, ~250 MB RAM |
-| **Radarr** | The same for films: finds, downloads, renames and upgrades them | ~250 MB, ~250 MB RAM |
-| Recyclarr | TRaSH Guides quality rules: any watchable copy first, then upgrades (films to 4K, shows to 1080p) | ~80 MB |
-| Bazarr | English subtitles when the audio isn't English (anime, foreign films) | ~400 MB, ~200 MB RAM |
-| MediaSorter | Sorts what you download yourself into the library and strips unwanted audio/subtitle languages | ~250 MB, ~60 MB RAM |
-| Lidarr | Music: add an artist and it finds, downloads, tags and files their albums | ~250 MB, ~250 MB RAM |
-| trawl, Byparr | Get Prowlarr past Cloudflare's "checking your browser" page | ~1.2 GB / ~700 MB |
+<img align="right" src="docs/images/phone.jpg" width="230" alt="Atlas on a phone">
 
-**Download**
+The NAS finds, downloads and files things without a PC, and its page works on a phone, a tablet and a computer. TVs use
+the Jellyfin app.
 
-| Part | What it's for | Size |
-|---|---|---|
-| **VPN + qBittorrent** | Downloads torrents only ever through your VPN: if the VPN drops, downloads stop | ~120 MB, ~250 MB RAM |
-| Unpackerr | Unpacks releases that arrive as .rar/.zip archives | ~20 MB |
-| Cleanuparr | Removes stalled and fake downloads so requests don't sit stuck | ~150 MB, ~150 MB RAM |
-| Qui | A faster qBittorrent page with seeding rules per tracker | ~40 MB |
-| autobrr | Grabs new releases the moment private trackers announce them on IRC | ~50 MB |
+- Jellyfin's administrators get things right away and approve what others ask for. `DECIDES=name` in `.env` lets more
+  people do that.
+- Get a whole show, a season or one episode. **Follow new episodes** fetches the ones still to come.
+- qBittorrent has no network but the VPN's, and the download programs only answer on the NAS itself.
+- What you delete stays in `.atlas-bin` beside the library for 14 days.
+- The settings are copied to `.atlas-backup` every day and kept for a week.
 
-**Request & share**
+`docker exec atlas /atlas-server status` says in a terminal what is going on.
 
-| Part | What it's for | Size |
-|---|---|---|
-| **Seerr** | The request page: search and click *Request*; friends can too (auto-approved) | ~1.5 GB on Windows (built from source), ~300 MB RAM |
-| jfa-go | Invite links that create a Jellyfin account for a friend | ~30 MB |
-| Requestrr | A Discord bot for requests | ~150 MB, ~100 MB RAM |
+**A PC with a NAS:** in Atlas on the PC, open Settings, then Your NAS, and press Find my NAS. The PC then plays what is on
+the NAS, and what you get is downloaded there. **Keep on this PC** copies a film or a season for places with slow
+internet. With Tailscale on both, it works away from home too.
 
-**Remote access**
+<br clear="right">
 
-| Part | What it's for | Size |
-|---|---|---|
-| Tailscale | Private access from phones, TVs and friends away from home, nothing opened to the internet | ~100 MB |
+## Live TV
 
-**Extras**
+Tunarr makes TV channels out of videos you have. Atlas shows what is on and plays them. Without channels, nothing about
+it appears.
 
-| Part | What it's for | Size |
-|---|---|---|
-| Media Hub | One dashboard: status, problems, requests, logs, hourly health check, a watchdog that restarts apps, a VPN leak check, and a request doctor that says why a request isn't here yet | ~30 MB, ~80 MB RAM |
-| Nightly backups | Every app's settings and databases (not the media) at 3:30, with a Restore button | ~200 MB of backups |
-| Phone alerts | "Ready to watch" and problems on your phone through the free ntfy app | - |
+- **On the NAS**, Atlas finds a Tunarr that runs beside it or beside Jellyfin. If yours is somewhere else, type its
+  address under Settings, Live TV. Only people who are signed in can watch.
+- **On a PC** connected to that NAS there is nothing to set up. Without a NAS, type the address in Settings, Live TV.
 
-**Minimal** = Jellyfin, Seerr, Sonarr, Radarr, Prowlarr, VPN + qBittorrent. **Recommended** adds Intro
-Skipper, Recyclarr, Bazarr, MediaSorter, Unpackerr, Cleanuparr, the Media Hub with nightly backups, Tailscale
-and (on Windows) Atlas.
+A channel nobody was watching takes up to half a minute to start.
 
-## Atlas or Media Hub only
+## VPN
 
-On *Choose your stack*, pick **Use Atlas as your stack
-app (recommended)** or **Media Hub only** (the browser dashboard, with Jellyfin as the player). The installer
-downloads Atlas, adds Start menu and desktop shortcuts, and fills in its settings for the stack, so the
-first launch only asks for your Jellyfin password. The Media Hub keeps running in the background either way.
-Atlas is Windows-only for now; on Linux the Media Hub is the stack app.
+Open Settings, then VPN, and choose yours. NordVPN needs the service credentials from your Nord Account. Proton VPN,
+Mullvad, Surfshark, Private Internet Access, Windscribe, AirVPN, IVPN and any other work with their WireGuard (`.conf`)
+or OpenVPN (`.ovpn`) file. Windows asks for permission once.
 
-## Download
+Only downloads and searches go through it. Everything else on the PC keeps its normal connection. While the VPN is off,
+downloads stop; they never use the home connection. If you want your VPN on for the whole PC instead, choose that on the
+same page.
 
-Get the file for your computer from the [Releases](../../releases) page:
+Free plans rarely work: Proton VPN's blocks torrents, and Windscribe and PrivadoVPN only give files to paying customers.
 
-| File | For |
+## Keys while watching
+
+| Key | |
+| --- | --- |
+| Space, K | pause |
+| ← →, J L | back or forward 10 seconds |
+| ↑ ↓, M | volume, sound off |
+| C | subtitles on or off |
+| G H | subtitles earlier or later |
+| [ ] | slower or faster |
+| S | skip the intro |
+| N | next episode |
+| F, P | full screen, small window |
+| ↑ ↓, Page Up, Page Down | with Live TV: channel up or down |
+
+## More help
+
+[The guided setup on Windows](docs/windows.md) · [on Linux](docs/linux.md) · [after the setup](docs/after-setup.md) ·
+[how it works](docs/how-it-works.md) · [when something is wrong](docs/troubleshooting.md)
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File native\package\build.ps1
+```
+
+It needs Rust (GNU toolchain), Go, 7-Zip and Inno Setup 6, and puts `Atlas-Setup.exe` in `dist`.
+
+Every file says at its top what it is for. These are good places to start reading:
+
+| | |
 |---|---|
-| `MediaStackSetup.exe` | Windows 10/11 (64-bit), about 11 MB: installs the stack and Atlas |
-| `Atlas-windows-x64.zip` | Atlas on its own, for an existing Jellyfin server: unzip and run `Atlas.exe` |
-| `MediaStackSetup-linux-x64` | Linux on Intel/AMD |
-| `MediaStackSetup-linux-arm64` | Linux on ARM (Raspberry Pi 4/5, ARM servers) |
+| [native/src/app.rs](native/src/app.rs) | the window's state. What it does is in [app](native/src/app): playing, moving between pages, the mouse and keys |
+| [native/src/page.rs](native/src/page.rs) | how the pages look, each in its own file in [page](native/src/page) |
+| [native/src/get](native/src/get/mod.rs) | getting a title, shared with the NAS: asking for it, following it, cancelling it |
+| [native/src/tunarr.rs](native/src/tunarr.rs) | the TV channels and what is on, shared with the NAS |
+| [server](server/src/main.rs) | the version for a NAS, and its web page |
+| [internal](internal) | the guided setup |
 
-## Quick start
+`cargo fmt` lays out the code. `cargo test` in `native` and in `server`, `go test ./...` and
+`node --test test/*.test.js` test it.
 
-**Windows**: double-click `MediaStackSetup.exe`. The wizard opens in your browser. Keep the small
-"Media Stack Setup" window open while you work through the steps.
+## Credits
 
-**Linux**:
+[mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) play the videos. Descriptions come from
+[TVmaze](https://www.tvmaze.com) (CC BY-SA) and [Cinemeta](https://www.stremio.com), and episode lengths from the list
+[Sonarr](https://sonarr.tv) goes by. [Anime4K](https://github.com/bloc97/Anime4K) (MIT) sharpens drawn pictures.
 
-```bash
-chmod +x MediaStackSetup-linux-x64
-sudo ./MediaStackSetup-linux-x64
-```
+The pictures on this page show a made-up library. Big Buck Bunny, Sintel and Caminandes are © Blender Foundation,
+[CC BY](https://creativecommons.org/licenses/by/3.0/).
 
-On a server without a screen, it prints an address with a one-time key; open it from any computer on your
-network.
-
-Then follow the steps. You can close the wizard at any time and run it again later: finished steps are
-remembered, and running a step again updates that app to its newest version.
-
-## Updating
-
-When a new version is released, the wizard offers it at the top (**Update the installer**: downloaded,
-checksum-verified, and restarted into). Then **Update my stack** on the first page (or `--update`) brings the
-installed stack up to date: the MediaSorter / Media Hub files, pinned apps, Atlas, and optionally every app
-with a newer release. It never touches settings or media, and ends with a summary of what changed.
-
-## Guides
-
-- [Installing on Windows](docs/windows.md)
-- [Installing on Linux](docs/linux.md)
-- [After setup: adding indexers, requesting, phones and TVs, friends](docs/after-setup.md)
-- [How it works: folders, background apps, security](docs/how-it-works.md)
-- [Troubleshooting](docs/troubleshooting.md)
-
-## What you need
-
-- A PC or server that stays on, with plenty of disk space (4K films are 40-80 GB each).
-- A VPN subscription for downloading (NordVPN, Proton VPN, Mullvad, Surfshark, PIA and others work).
-- The indexers (search sites) you want to use. The wizard shows you where to add them; it never picks any for you.
-- About an hour for the full setup, most of it waiting for downloads.
-
-## Building from source
-
-The installer is the Go program at the top of this repository; Atlas is in [`app/`](app) (Python, see its
-README).
-
-Needs [Go](https://go.dev/dl/) 1.27 or newer; no C compiler.
-
-```bash
-go vet ./... && go test ./...
-GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H windowsgui" -o dist/MediaStackSetup.exe .
-GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w" -o dist/MediaStackSetup-linux-x64 .
-GOOS=linux   GOARCH=arm64 go build -ldflags "-s -w" -o dist/MediaStackSetup-linux-arm64 .
-```
-
-On Windows, `build.ps1` does all of that. The wizard page (`assets/web`) and the MediaSorter / Media Hub
-Python apps (`assets/python`) are built into the program; everything else (Atlas included) is downloaded
-when its step runs, so the program stays about 11 MB. Before a release, set Atlas's download in
-`internal/steps/marquee.go` (`MarqueeVersion`, `MarqueeSHA256`, `MarqueeSize`; `MarqueeURL` follows the
-version) and publish `atlas-update.json` and `marquee-update.json` with the release (format in
-[How it works](docs/how-it-works.md#updates)).
-
-Command-line options (run with `--help`):
-
-```
---root <folder>     install into (or continue) that folder
---port-offset <n>   add n to every app's port (test next to an existing install)
---name <name>       name of the install (Task Scheduler folder / Docker Compose project)
---listen <address>  where the wizard listens (default 127.0.0.1; 0.0.0.0 on a Linux server without a screen)
---port <n>          the wizard's own port (default 8590)
---no-browser        don't open a browser
---update            open "Update my stack" straight away
-```
-
-## Licence
-
-GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-## Disclaimer
-
-This project installs and configures third-party open-source software. You're responsible for what you
-download and for following the laws where you live.
+Atlas is licensed under the [GPL-3.0](LICENSE).

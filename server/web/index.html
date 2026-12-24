@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- atlas in a browser: one page that app.js fills, so nothing loads anew between pages -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0e11">
+<title>Atlas</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/library.js" defer></script>
+<script src="/player.js" defer></script>
+<script src="/live.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header hidden>
+  <button id="back" class="quiet" aria-label="Back" title="Back" hidden>‹</button>
+  <a class="brand" href="#/">Atlas</a>
+  <nav><a href="#/">Home</a><a href="#/movies">Movies</a><a href="#/shows">Shows</a><a id="live" href="#/live" hidden>Live TV</a></nav>
+  <input id="search" type="search" placeholder="Search" aria-label="Search" autocomplete="off">
+  <a id="coming" class="button" href="#/downloads" hidden></a>
+  <a id="more" class="button" href="#/settings">Settings</a>
+</header>
+<main></main>
+</body>
+</html>

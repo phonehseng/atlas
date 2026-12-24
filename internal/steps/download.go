@@ -91,10 +91,14 @@ func vpnFields(c *Ctx) []Field {
 		if c.St.VPN.Adapter != "" {
 			def = c.St.VPN.Adapter
 		}
+		mode, options := "app", []Option{{"app", "My VPN app on this PC (NordVPN, Proton VPN, Mullvad...)"}, {"none", "No VPN (not recommended)"}}
+		if ForAtlas {
+			// atlas has a page for this, and its vpn leaves the rest of the pc alone
+			mode, options = "atlas", append([]Option{{"atlas", "A VPN only for downloads, set up in Atlas afterwards (recommended)"}}, options...)
+		}
 		return []Field{
-			{Name: "mode", Label: "Protect downloads with", Type: "select", Default: "app", Options: []Option{
-				{"app", "My VPN app on this PC (NordVPN, Proton VPN, Mullvad...)"}, {"none", "No VPN (not recommended)"}}},
-			{Name: "adapter", Label: "Your VPN's network connection", Type: "select", Default: def, Options: opts,
+			{Name: "mode", Label: "Protect downloads with", Type: "select", Default: mode, Options: options},
+			{Name: "adapter", Label: "Your VPN's network connection (only for a VPN app)", Type: "select", Default: def, Options: opts,
 				Help: "Connect your VPN app first, then press Refresh if it isn't listed. NordVPN's is called NordLynx."},
 		}
 	}
@@ -158,6 +162,11 @@ func runVPN(c *Ctx) error {
 	if mode == "none" {
 		st.VPN = core.VPN{Mode: "none"}
 		c.J.Warn("No VPN: your internet provider (and anyone watching the torrent swarm) will see what you download.")
+		return st.Save()
+	}
+	if mode == "atlas" && !st.Docker() {
+		st.VPN = core.VPN{Mode: "atlas"}
+		c.J.OK("Atlas asks for your VPN before it downloads anything. You can set it up now: Atlas > Settings > VPN.")
 		return st.Save()
 	}
 	if !st.Docker() {
@@ -273,10 +282,11 @@ func runQbittorrent(c *Ctx) error {
 		// Seeding: stop at ratio 1.0, after 12 hours, or after 1 hour with nobody downloading.
 		"max_ratio_enabled": true, "max_ratio": 1, "max_seeding_time_enabled": true, "max_seeding_time": 720,
 		"max_inactive_seeding_time_enabled": true, "max_inactive_seeding_time": 60, "max_ratio_act": 0,
-		"queueing_enabled": true, "max_active_downloads": 10, "max_active_torrents": 15, "max_active_uploads": 5,
-		"dont_count_slow_torrents": true,
-		"scan_dirs":                core.M{in(filepath.Join(dl, "watch")): 1},
-		"upnp":                     false, "file_log_enabled": true,
+		"queueing_enabled": true, "max_active_downloads": 10, "max_active_torrents": 20, "max_active_uploads": 10,
+		// one that hardly moves doesn't hold up the others
+		"dont_count_slow_torrents": true, "slow_torrent_dl_rate_threshold": 50, "slow_torrent_ul_rate_threshold": 10, "slow_torrent_inactive_timer": 120,
+		"scan_dirs": core.M{in(filepath.Join(dl, "watch")): 1},
+		"upnp":      false, "file_log_enabled": true,
 	}
 	if c.Pass() == "" {
 		delete(prefs, "web_ui_username")
