@@ -1,37 +1,108 @@
 # Atlas
 
-Your films and shows on your PC, in one small app: find something, get it, watch it.
+Your films and shows in one small app: find something, get it, watch it.
 
-- **Nothing to set up to watch.** Choose the folder your videos are in, and Atlas finds the pictures, descriptions
-  and episodes by itself. The files stay where they are and keep their names.
-- **Light.** One native window without a browser inside. It uses no processor time while you do nothing, and nothing
-  keeps running after you close it.
-- **Suggestions** from what you watch, and more of them for as long as you scroll. What you don't have yet is greyed out,
-  one click away.
-- **Previews and descriptions** before you decide, with trailers for what you do not have yet.
-- **A smooth player** (mpv) with a small window that stays on top when you minimize, and sharper pictures for videos
-  that are smaller than your screen. Resting the mouse on the timeline shows a picture of that moment.
-- **Everything a player needs**: subtitles with their size and timing, your own subtitle files, speed, skipping ten seconds
-  or the intro, and a choice of how videos are sharpened. Subtitles stay on, or off, for everything once you choose.
-- **Downloads only when you ask.** Atlas opens the programs it needs, connects your VPN, and closes both again when it
-  is done. It asks before it interrupts anything.
-- **Your resolution.** Pick Auto, 4K, 1080p or 720p under Get. While nobody has it, you get the best below it. Atlas remembers it for the next title.
-- **A queue.** When nobody has a title yet, Atlas keeps it and looks again by itself while it is open.
-- **Live TV**, if you make your own channels with [Tunarr](https://tunarr.com). Everybody else never sees it.
-- **Save space**, off until you turn it on: makes what you have watched smaller, at the same size on screen. The
-  originals go to the Recycle Bin.
+<p align="center">
+  <img src="docs/images/home.jpg" width="900" alt="The first page of Atlas, with rows of films and shows">
+</p>
+
+Atlas is a native Windows app. It can work by itself, or together with a NAS that keeps the library and does the
+downloading, with a web page for your phone and everybody else at home.
+
+## What it does
+
+- **Nothing to set up to watch.** Choose the folder your videos are in. Atlas finds the pictures, descriptions and
+  episodes, and leaves your files where they are.
+- **Light.** One window without a browser inside. It does nothing while you do nothing, and nothing keeps running after
+  you close it.
+- **Your library first.** Continue watching, what to watch next, films, shows and anime. Below that are suggestions from
+  what you watch. What you don't have yet is greyed out, one click away.
+- **A good player.** Subtitles that stay the way you set them, speed, skipping the intro, sharper pictures for small
+  videos, and a small window that stays on top while you do something else.
+- **Downloads only when you ask.** Atlas opens the programs it needs, turns on the VPN for them and nothing else, and
+  closes everything again when it is done.
+- **Live TV** from your own channels, if you make them with [Tunarr](https://tunarr.com).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/title.jpg" alt="The page of a film, with its description"><br><sub>A film, and whether it is worth your evening</sub></td>
+    <td width="50%"><img src="docs/images/live-tv.png" alt="The guide of Live TV"><br><sub>Live TV: what is on now, and what comes next</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/player.jpg" width="900" alt="The player, with its controls below the picture"><br>
+  <sub>The player</sub>
+</p>
 
 ## Install
 
-Run `Atlas-Setup.exe`. It needs Windows 10 (1809) or 11, 64-bit, and no administrator.
+**On Windows** 10 (1809) or 11, 64-bit, run `Atlas-Setup.exe`. It needs no administrator.
 
-To download things, Atlas uses qBittorrent, Prowlarr, Sonarr and Radarr. When they aren't on the PC yet, Atlas offers a
-guided setup for them. Which sites are searched is your choice, under **Settings**; the Internet
-Archive is there from the start. A list can be saved to a file and given to somebody else.
+> The installer of 2.0 isn't on the Releases page yet. What is there now is the version before it, which was a different
+> program. Until then, [build it yourself](#build), which is one command.
 
-Only download what you are allowed to.
+**To download things**, Atlas uses qBittorrent, Prowlarr, Sonarr and Radarr. When they aren't on the PC, Atlas offers a
+guided setup that installs and connects them. Which sites are searched is your choice, under Settings. Only download
+what you are allowed to.
 
-### Keys while watching
+**On a NAS** or any Linux machine with Docker, beside a Jellyfin that is there already:
+
+```
+git clone https://github.com/phonehseng/atlas && cd atlas/nas
+./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
+./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
+./connect.py
+```
+
+Then open `http://the-nas:8700` and sign in with your Jellyfin account. `./update.sh` updates everything later on.
+
+## On a NAS
+
+<img align="right" src="docs/images/phone.jpg" width="230" alt="Atlas on a phone">
+
+The NAS finds, downloads and files things without a PC, and its page works on a phone, a tablet and a computer. TVs use
+the Jellyfin app.
+
+- Jellyfin's administrators get things right away and approve what others ask for. `DECIDES=name` in `.env` lets more
+  people do that.
+- Get a whole show, a season or one episode. **Follow new episodes** fetches the ones still to come.
+- qBittorrent has no network but the VPN's, and the download programs only answer on the NAS itself.
+- What you delete stays in `.atlas-bin` beside the library for 14 days.
+- The settings are copied to `.atlas-backup` every day and kept for a week.
+
+`docker exec atlas /atlas-server status` says in a terminal what is going on.
+
+**A PC with a NAS:** in Atlas on the PC, open Settings, then Your NAS, and press Find my NAS. The PC then plays what is on
+the NAS, and what you get is downloaded there. **Keep on this PC** copies a film or a season for places with slow
+internet. With Tailscale on both, it works away from home too.
+
+<br clear="right">
+
+## Live TV
+
+Tunarr makes TV channels out of videos you have. Atlas shows what is on and plays them. Without channels, nothing about
+it appears.
+
+- **On the NAS**, Atlas finds a Tunarr that runs beside it or beside Jellyfin. If yours is somewhere else, type its
+  address under Settings, Live TV. Only people who are signed in can watch.
+- **On a PC** connected to that NAS there is nothing to set up. Without a NAS, type the address in Settings, Live TV.
+
+A channel nobody was watching takes up to half a minute to start.
+
+## VPN
+
+Open Settings, then VPN, and choose yours. NordVPN needs the service credentials from your Nord Account. Proton VPN,
+Mullvad, Surfshark, Private Internet Access, Windscribe, AirVPN, IVPN and any other work with their WireGuard (`.conf`)
+or OpenVPN (`.ovpn`) file. Windows asks for permission once.
+
+Only downloads and searches go through it. Everything else on the PC keeps its normal connection. While the VPN is off,
+downloads stop; they never use the home connection. If you want your VPN on for the whole PC instead, choose that on the
+same page.
+
+Free plans rarely work: Proton VPN's blocks torrents, and Windscribe and PrivadoVPN only give files to paying customers.
+
+## Keys while watching
 
 | Key | |
 | --- | --- |
@@ -46,68 +117,10 @@ Only download what you are allowed to.
 | F, P | full screen, small window |
 | ↑ ↓, Page Up, Page Down | with Live TV: channel up or down |
 
-### On a NAS
+## More help
 
-Atlas can run on a Linux machine with Docker, next to a Jellyfin that is there already. It finds, downloads and files
-things without a PC, and serves a page to watch and ask for them on. People sign in with their Jellyfin account.
-
-```
-git clone https://github.com/phonehseng/atlas && cd atlas/nas
-./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
-./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
-./update.sh                    # later on: updates everything and removes the old versions
-./connect.py
-```
-
-Then open `http://the-nas:8700`. `docker exec atlas /atlas-server status` says in a terminal what is going on. TVs use
-the Jellyfin app. The download programs only answer on the NAS itself, and qBittorrent has no network but the VPN's.
-
-Everybody signs in with their Jellyfin account. Its administrators get things right away and approve what others ask for;
-`DECIDES=name` in `.env` lets more people do that. A show can be got whole, by season or by episode, and "Follow new
-episodes" fetches the ones still to come. What is deleted in Atlas stays in `.atlas-bin` beside the library for 14 days. A download that stands still for six hours is
-replaced by another copy. The settings of Atlas and its programs are copied to `.atlas-backup` every day and kept for a
-week; Sonarr, Radarr and Prowlarr take theirs back under System, Backup.
-
-#### A PC with a NAS
-
-Nobody needs both, but they work together. In Atlas on the PC, open Settings, then Your NAS, and press Find my NAS. The
-NAS's page opens in the browser with a code; sign in there and press Connect. After that the PC plays everything on the
-NAS, and what you get is downloaded there. A title that is in both places is shown once and played from the PC.
-
-Press Keep on this PC on a movie or a season to copy it for somewhere with slow internet. Copies go to `Videos\Atlas`, or
-to the disk with the most room, and an interrupted copy carries on by itself. With Tailscale on the NAS and the PC, the
-same connection also works away from home.
-
-### Live TV
-
-Tunarr makes TV channels out of videos you have, on a NAS or a PC. Atlas shows what is on them and plays them.
-
-- **On the NAS**, Atlas finds a Tunarr that runs beside it or beside Jellyfin by itself. If yours is somewhere else, type
-  its address on Atlas's page under Settings, Live TV. Tunarr has no sign-in of its own; through Atlas only people who are
-  signed in can watch, and Jellyfin's switch for live TV counts for each of them.
-- **On a PC** connected to that NAS there is nothing to set up. Without a NAS, type Tunarr's address in Settings, Live TV.
-
-**Live TV** then appears next to Anime, and only while there are channels. A channel nobody was watching takes up to half a
-minute to start. One that stops is started again by itself for about a minute. What you watch there isn't remembered.
-
-### VPN
-
-Open **Settings**, then **VPN**, and choose yours. NordVPN only needs the service credentials from your Nord Account. For
-Proton VPN, Mullvad, Surfshark, Private Internet Access, Windscribe, AirVPN, IVPN and any other VPN, get its WireGuard
-(`.conf`) or OpenVPN (`.ovpn`) file and give it to Atlas. Windows asks for permission once.
-
-Only downloads and searches go through that VPN. Everything else on the PC keeps its normal connection and name lookups,
-and the VPN's own app isn't needed. Atlas turns it on when you get something and off when it is done. While it is off,
-downloads stop; they never use the home connection.
-
-If you want your VPN on for everything, choose **Or for the whole PC** on the same page. Atlas then uses your VPN's own
-app: it turns it on when it is off, and never turns it off.
-
-Free plans rarely work for this. Proton VPN's blocks torrents, and Windscribe and PrivadoVPN only give files to paying
-customers.
-
-If you haven't set one up, Atlas uses the app of NordVPN, Mullvad, Private Internet Access, ExpressVPN or Windscribe when
-it is installed. With any other VPN app, Atlas waits until you connect it. A connection you made yourself is never ended.
+[The guided setup on Windows](docs/windows.md) · [on Linux](docs/linux.md) · [after the setup](docs/after-setup.md) ·
+[how it works](docs/how-it-works.md) · [when something is wrong](docs/troubleshooting.md)
 
 ## Build
 
@@ -115,8 +128,7 @@ it is installed. With any other VPN app, Atlas waits until you connect it. A con
 powershell -ExecutionPolicy Bypass -File native\package\build.ps1
 ```
 
-The app is in [native](native), the guided setup in [internal](internal). The older version is described in
-[docs/atlas-1.md](docs/atlas-1.md).
+It needs Rust (GNU toolchain), Go, 7-Zip and Inno Setup 6, and puts `Atlas-Setup.exe` in `dist`.
 
 Every file says at its top what it is for. These are good places to start reading:
 
@@ -127,13 +139,18 @@ Every file says at its top what it is for. These are good places to start readin
 | [native/src/get](native/src/get/mod.rs) | getting a title, shared with the NAS: asking for it, following it, cancelling it |
 | [native/src/tunarr.rs](native/src/tunarr.rs) | the TV channels and what is on, shared with the NAS |
 | [server](server/src/main.rs) | the version for a NAS, and its web page |
+| [internal](internal) | the guided setup |
 
-`cargo fmt` lays out the code, at most 120 wide. `cargo test` in `native` and in `server` tests both versions, and
-`node --test test/*.test.js` the NAS's page.
+`cargo fmt` lays out the code. `cargo test` in `native` and in `server`, `go test ./...` and
+`node --test test/*.test.js` test it.
 
 ## Credits
 
 [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) play the videos. Descriptions come from
-[TVmaze](https://www.tvmaze.com) (CC BY-SA) and [Cinemeta](https://www.stremio.com), episode lengths from the list [Sonarr](https://sonarr.tv) goes by.
-[Anime4K](https://github.com/bloc97/Anime4K) (MIT) sharpens drawn pictures. Atlas is licensed under the
-[GPL-3.0](LICENSE).
+[TVmaze](https://www.tvmaze.com) (CC BY-SA) and [Cinemeta](https://www.stremio.com), and episode lengths from the list
+[Sonarr](https://sonarr.tv) goes by. [Anime4K](https://github.com/bloc97/Anime4K) (MIT) sharpens drawn pictures.
+
+The pictures on this page show a made-up library. Big Buck Bunny, Sintel and Caminandes are © Blender Foundation,
+[CC BY](https://creativecommons.org/licenses/by/3.0/).
+
+Atlas is licensed under the [GPL-3.0](LICENSE).
