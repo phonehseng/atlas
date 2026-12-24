@@ -425,7 +425,7 @@ async function settings(number) {
   show(number, languages(true), pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
-    el("div", { class: "buttons" }, button), words), await programs(), account);
+    el("div", { class: "buttons" }, button), words), liveSettings(), await programs(), account);
 }
 
 async function home(number) {
@@ -723,6 +723,7 @@ function signOut() {
   kept.set("token", "");
   kept.set("user", "");
   here = null;
+  tv = { channels: [], ticket: "", at: 0 };
   left.clear();
   go();
 }
@@ -786,6 +787,7 @@ async function go() {
     tellComing(state);
     if (decides) return tidy();
   }).catch(() => {});
+  readLive();
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("here", link.hash === "#/" + where);
   if (where !== "search") search.value = "";
   else if (document.activeElement !== search) search.value = one;
@@ -799,6 +801,7 @@ async function go() {
     else if (where === "title") await title(number, one);
     else if (where === "get") await wanted(number, one, two);
     else if (where === "watch") await openPlayer(one);
+    else if (where === "live") await (one ? openChannel(one) : liveGuide(number));
     else if (where === "connect") connect(number, one);
     else if (where === "settings") await settings(number);
     else if (where === "downloads") show(number, el("h2", {}, "On its way"), getting("Nothing is on its way."));
@@ -811,7 +814,7 @@ async function go() {
 
 // what others ask for shows up too, without a visit to another page. not while a film plays
 setInterval(() => {
-  if (kept.get("token") && !document.hidden && !location.hash.startsWith("#/watch")) atlas("getting").then(tellComing).catch(() => {});
+  if (kept.get("token") && !document.hidden && !playing) atlas("getting").then(tellComing).catch(() => {});
 }, 8000);
 
 let typing = 0;

@@ -76,7 +76,7 @@ main { padding: 0 var(--edge) 60px; }
 .preview > iframe { background: none; }
 .preview > span { inset: auto auto 12px 12px; width: auto; height: auto; padding: 5px 12px; border-radius: 14px; background: rgb(0 0 0 / .75); font-size: 13px; font-weight: 600; z-index: 1; }
 /* nobody knows how long it takes, so the line runs across instead of filling up */
-.preview.loading::after { content: ""; inset: auto auto 0 0; position: absolute; width: 30%; height: 3px; background: #ffb224; z-index: 1; animation: across 1.4s linear infinite; }
+.loading::after { content: ""; inset: auto auto 0 0; position: absolute; width: 30%; height: 3px; background: #ffb224; z-index: 1; animation: across 1.4s linear infinite; }
 @keyframes across { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; align-items: center; }
 .episode { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 16px; padding: 10px; border-radius: 12px; align-items: center; }
@@ -113,6 +113,18 @@ button:disabled { opacity: .55; cursor: default; }
 .say { position: absolute; left: 50%; top: 50%; translate: -50% -50%; text-align: center; background: #000a; padding: 14px 22px; border-radius: 12px; }
 .next { position: absolute; right: var(--edge); bottom: 130px; }
 
+/* live tv: number, name, what is on, what comes next */
+.channel { display: grid; grid-template-columns: 34px minmax(110px, 200px) minmax(0, 1.4fr) minmax(0, 1fr); gap: 4px 18px; align-items: center; padding: 14px 16px; border-radius: 12px; }
+.channel:hover { background: var(--panel); }
+.channel .number, .channel small, .channel .then { color: var(--soft); }
+.channel small { font-size: 13px; }
+.channel .now > :not(.bar), .channel .then > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel .bar, .what .bar { position: static; height: 3px; margin-top: 7px; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.say.loading { overflow: hidden; }
+.over .what { flex-basis: 100%; padding: 0 14px 6px; }
+.what .bar { background: #fff3; max-width: 420px; }
+.over .live { font-size: 12px; font-weight: 700; letter-spacing: .5px; padding: 2px 8px; margin-right: 6px; border-radius: 6px; background: #d8453b; }
+
 @media (max-width: 700px) {
   header { flex-wrap: wrap; gap: 10px 18px; }
   /* big enough for a thumb */
@@ -125,6 +137,10 @@ button:disabled { opacity: .55; cursor: default; }
   .title { grid-template-columns: 1fr; gap: 16px; }
   .title > img, .preview { order: 0; }
   .row { grid-auto-columns: 62vw; }
+  .channel { grid-template-columns: 26px minmax(0, 1fr); padding: 14px 0; }
+  .channel .now, .channel .then { grid-column: 2; }
+  .channel .then { display: flex; gap: 8px; font-size: 13px; }
+  .channel .then small { flex: none; }
   .episode { grid-template-columns: 120px minmax(0, 1fr); }
   .episode > :last-child { grid-column: 2; justify-self: start; }
 }

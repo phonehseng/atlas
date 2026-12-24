@@ -64,43 +64,25 @@ const corners = (full) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="
   ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
   : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"}"/></svg>`;
 
-class Player {
-  constructor(item, segments, after, anime) {
-    Object.assign(this, { item, segments, after, anime, sound: null, words: null, hls: null, source: null, closed: false });
+/** a video over the whole page, with controls that hide while nobody moves. what they do is for the kind of player */
+class Screen {
+  constructor() {
+    this.closed = false;
+    this.hls = null;
     this.video = el("video", { playsInline: true, crossOrigin: "anonymous" });
-    this.line = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Place in the film", oninput: () => this.seek(Number(this.line.value)) });
-    this.time = el("span");
-    this.size = el("span", { title: "Resolution of what is playing now" });
     this.stop = el("button", { onclick: () => this.toggle(), "aria-label": "Play or pause" }, "Pause");
     this.say = el("div", { class: "say", hidden: true });
-    this.jump = el("button", { class: "main next", hidden: true });
-    this.speed = el("select", { "aria-label": "Speed", onchange: () => { this.video.playbackRate = Number(this.speed.value); } },
-      ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => el("option", { value: rate, selected: rate === 1 }, rate === 1 ? "Normal speed" : rate + "×")));
-    this.quality = el("select", { "aria-label": "Quality", onchange: () => { kept.set("rate", this.quality.value); this.start(this.video.currentTime); } },
-      ...[["", "Best quality"], ["8000000", "Less data"], ["3000000", "Slow internet"]].map(([value, name]) => el("option", { value, selected: value === kept.get("rate") }, name)));
-    this.sounds = el("select", { "aria-label": "Sound", onchange: () => this.chooseSound(Number(this.sounds.value)) });
     this.whole = el("button", { class: "sign", onclick: () => this.full() });
-    this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
-    const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
-    this.about = `#/title/${item.SeriesId || item.Id}`;
+  }
+
+  /** puts it on the page, with these controls above and below */
+  open(top, low, ...more) {
     this.box = el("div", { id: "watch" }, this.video, this.say,
       el("div", { class: "over", onclick: (event) => event.target === event.currentTarget && this.toggle() },
-        el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"),
-          el("a", { href: this.about, title: item.SeriesName ? "Go to the show" : "Go to the movie", onclick: (event) => this.toTitle(event) }, el("b", {}, name))),
-        el("div", { class: "low" }, this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time, this.size,
-          el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, this.whole)), this.jump);
+        el("div", { class: "top" }, el("button", { onclick: () => this.leave() }, "‹ Back"), ...top), el("div", { class: "low" }, ...low)), ...more);
     document.body.append(this.box);
-
-    const on = (what, does) => this.video.addEventListener(what, does);
-    on("timeupdate", () => this.tick());
-    // also comes when jellyfin sends another quality
-    on("resize", () => { this.size.textContent = this.video.videoWidth ? "· " + resolution(this.video.videoWidth, this.video.videoHeight) : ""; });
-    on("play", () => { this.stop.textContent = "Pause"; this.report("Progress"); });
-    on("pause", () => { this.stop.textContent = "Play"; this.wake(); this.report("Progress"); });
-    on("waiting", () => this.tell("Loading…"));
-    on("playing", () => this.tell(""));
-    // the next one only starts when this one is really over
-    on("ended", () => (this.after ? location.replace(`#/watch/${this.after.Id}`) : this.leave()));
+    this.video.addEventListener("play", () => { this.stop.textContent = "Pause"; });
+    this.video.addEventListener("pause", () => { this.stop.textContent = "Play"; this.wake(); });
     this.keys = (event) => this.key(event);
     this.turned = () => {
       const full = Boolean(document.fullscreenElement);
@@ -110,12 +92,92 @@ class Player {
     };
     this.turned();
     document.addEventListener("fullscreenchange", this.turned);
-    this.gone = () => this.report("Stopped", true);
     addEventListener("keydown", this.keys);
-    addEventListener("pagehide", this.gone);
     this.box.addEventListener("pointermove", () => this.wake());
-    this.reporter = setInterval(() => !this.video.paused && this.report("Progress"), 10000);
     this.wake();
+  }
+
+  tell(words) {
+    this.say.textContent = words;
+    this.say.hidden = !words;
+  }
+
+  toggle() { if (this.video.paused) this.video.play(); else this.video.pause(); this.wake(); }
+  leave() { if (history.length > 1) history.back(); else location.hash = "#/"; }
+
+  full() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (this.box.requestFullscreen) this.box.requestFullscreen();
+    else this.video.webkitEnterFullscreen?.(); // iphones only know this one
+  }
+
+  /** what the keys do */
+  shortcuts() {
+    return { " ": () => this.toggle(), k: () => this.toggle(), f: () => this.full(), m: () => { this.video.muted = !this.video.muted; } };
+  }
+
+  key(event) {
+    if (event.target.matches?.("select, input[type=search]")) return;
+    const does = this.shortcuts()[event.key];
+    // a button that has the focus reacts to space itself
+    if (does && !(event.key === " " && event.target.matches?.("button"))) {
+      event.preventDefault();
+      does();
+    }
+  }
+
+  wake() {
+    this.box.classList.remove("calm");
+    clearTimeout(this.resting);
+    this.resting = setTimeout(() => !this.video.paused && this.box.classList.add("calm"), 3000);
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.resting);
+    removeEventListener("keydown", this.keys);
+    document.removeEventListener("fullscreenchange", this.turned);
+    this.hls?.destroy();
+    this.video.removeAttribute("src");
+    this.video.load();
+    if (document.fullscreenElement) document.exitFullscreen();
+    this.box.remove();
+  }
+}
+
+class Player extends Screen {
+  constructor(item, segments, after, anime) {
+    super();
+    Object.assign(this, { item, segments, after, anime, sound: null, words: null, source: null });
+    this.line = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Place in the film", oninput: () => this.seek(Number(this.line.value)) });
+    this.time = el("span");
+    this.size = el("span", { title: "Resolution of what is playing now" });
+    this.jump = el("button", { class: "main next", hidden: true });
+    this.speed = el("select", { "aria-label": "Speed", onchange: () => { this.video.playbackRate = Number(this.speed.value); } },
+      ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => el("option", { value: rate, selected: rate === 1 }, rate === 1 ? "Normal speed" : rate + "×")));
+    this.quality = el("select", { "aria-label": "Quality", onchange: () => { kept.set("rate", this.quality.value); this.start(this.video.currentTime); } },
+      ...[["", "Best quality"], ["8000000", "Less data"], ["3000000", "Slow internet"]].map(([value, name]) => el("option", { value, selected: value === kept.get("rate") }, name)));
+    this.sounds = el("select", { "aria-label": "Sound", onchange: () => this.chooseSound(Number(this.sounds.value)) });
+    this.subs = el("select", { "aria-label": "Subtitles", onchange: () => this.chooseWords(this.subs.value) });
+    const name = item.SeriesName ? `${item.SeriesName} · S${item.ParentIndexNumber} E${item.IndexNumber} · ${item.Name}` : item.Name;
+    this.about = `#/title/${item.SeriesId || item.Id}`;
+    this.open([el("a", { href: this.about, title: item.SeriesName ? "Go to the show" : "Go to the movie", onclick: (event) => this.toTitle(event) }, el("b", {}, name))],
+      [this.line, this.stop, el("button", { onclick: () => this.step(-10) }, "−10 s"), el("button", { onclick: () => this.step(10) }, "+10 s"), this.time, this.size,
+        el("span", { class: "gap" }), this.sounds, this.subs, this.speed, this.quality, this.whole], this.jump);
+
+    const on = (what, does) => this.video.addEventListener(what, does);
+    on("timeupdate", () => this.tick());
+    // also comes when jellyfin sends another quality
+    on("resize", () => { this.size.textContent = this.video.videoWidth ? "· " + resolution(this.video.videoWidth, this.video.videoHeight) : ""; });
+    on("play", () => this.report("Progress"));
+    on("pause", () => this.report("Progress"));
+    on("waiting", () => this.tell("Loading…"));
+    on("playing", () => this.tell(""));
+    // the next one only starts when this one is really over
+    on("ended", () => (this.after ? location.replace(`#/watch/${this.after.Id}`) : this.leave()));
+    this.gone = () => this.report("Stopped", true);
+    addEventListener("pagehide", this.gone);
+    this.reporter = setInterval(() => !this.video.paused && this.report("Progress"), 10000);
   }
 
   /** begins, or begins again with another sound, quality or subtitle, at this second */
@@ -175,11 +237,6 @@ class Player {
   fail(why) {
     console.error("player:", why);
     this.tell("This didn't play. Go back and try again.");
-  }
-
-  tell(words) {
-    this.say.textContent = words;
-    this.say.hidden = !words;
   }
 
   streams(kind) {
@@ -287,8 +344,6 @@ class Player {
 
   seek(to) { this.video.currentTime = Math.min(Math.max(to, 0), this.length - 1); this.tick(); }
   step(by) { this.seek(this.video.currentTime + by); this.wake(); }
-  toggle() { if (this.video.paused) this.video.play(); else this.video.pause(); this.wake(); }
-  leave() { if (history.length > 1) history.back(); else location.hash = "#/"; }
 
   /** to the page of what is playing. it takes the player's place, so that one step back doesn't start the film again */
   toTitle(event) {
@@ -298,41 +353,15 @@ class Player {
     if (main.dataset.at === this.about) this.leave(); else location.replace(this.about);
   }
 
-  full() {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else if (this.box.requestFullscreen) this.box.requestFullscreen();
-    else this.video.webkitEnterFullscreen?.(); // iphones only know this one
-  }
-
-  key(event) {
-    if (event.target.matches?.("select, input[type=search]")) return;
-    const does = { " ": () => this.toggle(), k: () => this.toggle(), ArrowLeft: () => this.step(-10), ArrowRight: () => this.step(10), f: () => this.full(), m: () => { this.video.muted = !this.video.muted; } }[event.key];
-    // a button that has the focus reacts to space itself
-    if (does && !(event.key === " " && event.target.matches?.("button"))) {
-      event.preventDefault();
-      does();
-    }
-  }
-
-  wake() {
-    this.box.classList.remove("calm");
-    clearTimeout(this.resting);
-    this.resting = setTimeout(() => !this.video.paused && this.box.classList.add("calm"), 3000);
+  shortcuts() {
+    return { ...super.shortcuts(), ArrowLeft: () => this.step(-10), ArrowRight: () => this.step(10) };
   }
 
   close() {
-    this.closed = true;
     const told = this.report("Stopped");
     clearInterval(this.reporter);
-    clearTimeout(this.resting);
-    removeEventListener("keydown", this.keys);
-    document.removeEventListener("fullscreenchange", this.turned);
     removeEventListener("pagehide", this.gone);
-    this.hls?.destroy();
-    this.video.removeAttribute("src");
-    this.video.load();
-    if (document.fullscreenElement) document.exitFullscreen();
-    this.box.remove();
+    super.close();
     return told;
   }
 }
