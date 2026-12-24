@@ -61,8 +61,13 @@ fn setting(name: &str, usual: &str) -> String {
         .unwrap_or_else(|| usual.into())
 }
 
+/// where the page is. the doors to the programs follow it
+fn page_port() -> u16 {
+    setting("ATLAS_PORT", "8700").parse().unwrap_or(8700)
+}
+
 fn main() {
-    let port = setting("ATLAS_PORT", "8700");
+    let port = page_port();
     // "atlas-server status" in a terminal, for somebody who has no browser at hand
     if std::env::args().nth(1).as_deref() == Some("status") {
         match http::Server::public(&format!("http://127.0.0.1:{port}")).get("/status") {
@@ -72,6 +77,16 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        return;
+    }
+    // "atlas-server jellyfin" tells install.sh whether jellyfin can be reached from in here, where a firewall may be between
+    if std::env::args().nth(1).as_deref() == Some("jellyfin") {
+        let address = setting("ATLAS_JELLYFIN", "http://jellyfin:8096");
+        if let Err(why) = http::Server::public(&address).get("/System/Info/Public") {
+            eprintln!("Jellyfin doesn't answer at {address}: {why}");
+            std::process::exit(1);
+        }
+        println!("Jellyfin answers at {address}");
         return;
     }
     let home = PathBuf::from(setting("ATLAS_HOME", "/data"));
