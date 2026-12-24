@@ -1,88 +1,78 @@
-# The guided setup on Linux
+# Atlas on Linux
 
-On Linux every app is a Docker container in one Docker Compose project. qBittorrent runs *inside* a VPN
-container (Gluetun), so it has no network at all unless the VPN is connected.
+For any 64-bit Linux machine: a NAS, a home server, a Raspberry Pi 4 or 5, or an ordinary PC. Everything runs in Docker,
+and you use it in a browser, on the machine itself or on any phone and computer at home. TVs use the Jellyfin app.
 
-## Before you start
-
-- A 64-bit Linux PC or server (Ubuntu, Debian, Fedora, Raspberry Pi OS 64-bit...). Docker can be installed by
-  the first step.
-- `/dev/net/tun` must exist for the VPN container (it does on normal installs; on a VM or LXC container,
-  enable TUN for that machine).
-- Your VPN provider's **manual setup credentials** (see below).
-
-## Running the wizard
-
-Build the program with `build.ps1` in this repository (it needs Go), or with Go alone: `CGO_ENABLED=0 go build -o
-MediaStackSetup-linux-x64 .`
+## Install
 
 ```bash
-chmod +x MediaStackSetup-linux-x64     # or -linux-arm64 on a Raspberry Pi / ARM server
-sudo ./MediaStackSetup-linux-x64
+curl -fL https://github.com/phonehseng/atlas/releases/latest/download/Atlas-linux.tar.gz | tar xz
+cd atlas
+./install.sh
 ```
 
-- On a desktop, your browser opens.
-- On a server without a screen, it prints an address like `http://192.168.1.20:8590/?t=...`. Open it from
-  any computer on your network. The `t=` part is a one-time key; don't share it.
-- Keep the program running (use `tmux` or `screen` over SSH) until you're done. Press Ctrl+C to stop it.
+It asks a few questions, and Enter takes the usual answer:
 
-The apps run as the user who ran `sudo` (their files belong to you, not root). The default folder is
-`/srv/mediastack`.
+1. **Docker**, if it isn't there. It is installed only if you say yes.
+2. **The folder** with your films and shows. Atlas uses `Movies`, `TVShows` and `Anime` in it, and makes the ones that are
+   missing if you want.
+3. **Jellyfin**, which plays everything and keeps the accounts. One that is on the machine already is found and used.
+   Otherwise you get a new one, and choose its name and password.
+4. **Your VPN**: NordVPN, or a WireGuard file from any other. You can skip it. Then Atlas plays what you have and downloads
+   nothing. `./login.sh` sets it up later.
 
-## VPN credentials
+The last lines are the address to open, like `http://192.168.1.20:8700`. Sign in with your Jellyfin account.
 
-Gluetun signs in with your provider's credentials for manual setups, which are **not** your website login:
+Keep the `atlas` folder: the settings are in it. Running `./install.sh` again is safe. It keeps what you chose and asks only
+for what is missing.
 
-| Provider | Where | Type |
-|---|---|---|
-| NordVPN | nordaccount.com → NordVPN → *Set up NordVPN manually* → *Service credentials* | OpenVPN |
-| Proton VPN | account.proton.me → VPN → *OpenVPN / IKEv2 username* | OpenVPN |
-| Mullvad | mullvad.net account → *WireGuard configuration* → generate a key; copy the private key and the address | WireGuard |
-| Surfshark | my.surfshark.com → VPN → *Manual setup* → *Router or other* → *Credentials* | OpenVPN |
-| PIA | Your PIA username/password | OpenVPN |
-| Others | Look for "manual setup", "OpenVPN credentials" or "WireGuard key" | |
+**With a Jellyfin you had before**, its libraries should be the same three folders. New films show up in Atlas once Jellyfin
+has found them.
 
-They're saved only in `/srv/mediastack/.env`, readable by root only. The step waits until the VPN container is
-connected and shows the public address your downloads will use.
+## Afterwards
 
-## The steps
+| In the `atlas` folder | |
+| --- | --- |
+| `./update.sh` | gets the newest Atlas and its programs. If something doesn't start, the version from before comes back |
+| `./login.sh` | sets up the VPN, or changes it |
+| `./uninstall.sh` | removes Atlas. It never touches films and shows, and asks before it deletes settings |
+| `docker compose ps` | what is running |
+| `docker compose logs sonarr` | what one of them says |
 
-They're the same as on Windows (see the [Windows guide](windows.md#the-steps)), except:
+Everything starts again by itself after a restart.
 
-- **VPN for downloads** creates the Gluetun container instead of using a VPN app.
-- Nothing installs system-wide and there are no permission prompts.
-- **Phones, TVs & away from home** installs Tailscale on the server with its official script (nothing if
-  it's already installed) and prints a sign-in link.
-- The Media Hub is your dashboard, and Jellyfin the player.
-- Admin pages (Sonarr, Radarr...) always ask for your login, even on your home network, because a container
-  can't tell "this computer" apart from other devices.
-- The Media Hub container makes the nightly settings backup (into `/srv/mediastack/backups`) and runs the
-  hourly health check; there are no scheduled tasks.
+## Good to know
 
-## Day to day
+- **Who can get in.** At home, the network only reaches Atlas and the new Jellyfin, and both ask for an account. The
+  download programs only answer on the machine itself, or through Atlas under Settings, Download programs. A new Jellyfin
+  stays closed to the network until it has an account.
+- **Don't open these ports to the internet.** For watching away from home, install [Tailscale](https://tailscale.com) on the
+  machine and on your phone.
+- **When a port is taken**, `install.sh` chooses another one and says which.
+- **A firewall** (`ufw`) can keep Atlas from reaching a Jellyfin that runs outside Docker. `install.sh` notices, and shows the
+  line that helps.
+- **A VPN in a virtual machine or an LXC container** needs TUN, which is turned on in the settings of that container.
+- **Your own changes** to the containers go into `compose.override.yaml` beside `compose.yaml`, where an update leaves them.
+  This lets the new Jellyfin use Intel or AMD graphics for videos that a TV can't play as they are. The number comes from
+  `stat -c %g /dev/dri/renderD128`:
 
-```bash
-cd /srv/mediastack
-sudo docker compose ps                 # what's running
-sudo docker compose logs -f sonarr     # follow one app's log
-sudo docker compose restart radarr     # restart one app
-sudo docker compose pull && sudo docker compose up -d   # update every app
-```
+  ```yaml
+  services:
+    jellyfin:
+      devices: ["/dev/dri:/dev/dri"]
+      group_add: ["992"]
+  ```
 
-Or run the setup program again and press **Update my stack** (or start it with `--update`), or **Run again**
-on a step to update just that app.
+  Then run `docker compose up -d`, and choose VAAPI or QuickSync in Jellyfin under Dashboard, Playback.
 
-Containers restart by themselves after a crash or reboot (`restart: unless-stopped`).
+## Installed with git
 
-## Hardware video conversion
+An Atlas from `git clone` keeps working, and its `./update.sh` gets the newest from git and builds it on the machine. To
+change to the ready-made one, unpack the release somewhere else and run its `install.sh`. It finds the other one and brings
+it up to date in its own folder, with all its settings.
 
-If the server has Intel or AMD graphics (`/dev/dri` exists), it's passed into the Jellyfin container. Turn it
-on in Jellyfin → Dashboard → Playback → Transcoding → *Hardware acceleration*: **Intel QuickSync (QSV)** for
-Intel, **VAAPI** for AMD. NVIDIA needs the NVIDIA Container Toolkit; see Jellyfin's documentation.
+## The older guided setup
 
-## Uninstalling
-
-```bash
-cd /srv/mediastack && sudo docker compose down --rmi local
-sudo rm -rf /srv/mediastack      # deletes your library and backups too - move them out first
-```
+The [guided setup](linux-guided-setup.md) is another way, from before this one. It has to be built first, asks its questions in a
+browser, and installs the Media Hub instead of Atlas's page. Choose it only if you want its other programs. Don't put both on
+one machine.

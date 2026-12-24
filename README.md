@@ -44,23 +44,24 @@ It needs no administrator. It isn't signed, so Windows may say that it protected
 guided setup that installs and connects them. Which sites are searched is your choice, under Settings. Only download
 what you are allowed to.
 
-**On a NAS** or any Linux machine with Docker, beside a Jellyfin that is there already:
+**On Linux**, on a NAS, a home server, a Raspberry Pi or a PC, 64-bit:
 
 ```
-git clone https://github.com/phonehseng/atlas && cd atlas/nas
-./setup.sh /mnt/data/media     # the folder with Movies, TVShows and Anime in it
-./login.sh                     # your VPN: NordVPN, or a WireGuard file from any other
-./connect.py
+curl -fL https://github.com/phonehseng/atlas/releases/latest/download/Atlas-linux.tar.gz | tar xz
+cd atlas
+./install.sh
 ```
 
-Then open `http://the-nas:8700` and sign in with your Jellyfin account. `./update.sh` updates everything later on.
+It asks for the folder with your films and shows, uses your Jellyfin or sets one up, and ends with the address to open in a
+browser. It needs Docker, and offers to install it. `./update.sh` updates everything later on.
+[More about Linux](docs/linux.md)
 
-## On a NAS
+## On a NAS or another Linux machine
 
 <img align="right" src="docs/images/phone.jpg" width="230" alt="Atlas on a phone">
 
-The NAS finds, downloads and files things without a PC, and its page works on a phone, a tablet and a computer. TVs use
-the Jellyfin app.
+It finds, downloads and files things without a PC, and its page works on a phone, a tablet and a computer. TVs use the
+Jellyfin app.
 
 - Jellyfin's administrators get things right away and approve what others ask for. `DECIDES=name` in `.env` lets more
   people do that.
@@ -117,7 +118,7 @@ Free plans rarely work: Proton VPN's blocks torrents, and Windscribe and Privado
 
 ## More help
 
-[The guided setup on Windows](docs/windows.md) · [on Linux](docs/linux.md) · [after the setup](docs/after-setup.md) ·
+[Atlas on Linux](docs/linux.md) · [the guided setup on Windows](docs/windows.md) · [after the setup](docs/after-setup.md) ·
 [how it works](docs/how-it-works.md) · [when something is wrong](docs/troubleshooting.md)
 
 ## Build
@@ -128,6 +129,9 @@ powershell -ExecutionPolicy Bypass -File native\package\build.ps1
 
 It needs Rust (GNU toolchain), Go, 7-Zip and Inno Setup 6, and puts `Atlas-Setup.exe` in `dist`.
 
+`nas/package/build.sh` makes the version for Linux, `Atlas-linux.tar.gz`, on any Linux machine with Docker.
+`test/linux-release.sh` installs that file, updates it and removes it again.
+
 Every file says at its top what it is for. These are good places to start reading:
 
 | | |
@@ -136,7 +140,8 @@ Every file says at its top what it is for. These are good places to start readin
 | [native/src/page.rs](native/src/page.rs) | how the pages look, each in its own file in [page](native/src/page) |
 | [native/src/get](native/src/get/mod.rs) | getting a title, shared with the NAS: asking for it, following it, cancelling it |
 | [native/src/tunarr.rs](native/src/tunarr.rs) | the TV channels and what is on, shared with the NAS |
-| [server](server/src/main.rs) | the version for a NAS, and its web page |
+| [server](server/src/main.rs) | the version for Linux and a NAS, and its web page |
+| [nas](nas/install.sh) | how that one is installed, connected and updated |
 | [internal](internal) | the guided setup |
 
 `cargo fmt` lays out the code. `cargo test` in `native` and in `server`, `go test ./...` and
