@@ -74,7 +74,7 @@ var Order = []string{
 	"vpn", "qbittorrent", "qui",
 	"prowlarr", "sonarr", "radarr", "lidarr", "recyclarr", "trawl", "byparr", "bazarr", "unpackerr", "cleanuparr",
 	"seerr", "jfago", "requestrr", "autobrr",
-	"mediasorter", "hub", "marquee",
+	"mediasorter", "hub",
 	"remote", "finish", "update",
 }
 

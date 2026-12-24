@@ -2,10 +2,8 @@ package steps
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -61,19 +59,13 @@ func TestPresets(t *testing.T) {
 	if len(added) != 0 {
 		t.Errorf("recommended isn't closed under needs: %v", added)
 	}
-	if !strings.Contains(","+strings.Join(rec, ",")+",", ",marquee,") {
-		t.Errorf("recommended on Windows includes Atlas: %v", rec)
+	if !strings.Contains(","+strings.Join(rec, ",")+",", ",hub,") {
+		t.Errorf("recommended includes the Media Hub: %v", rec)
 	}
-	lin, _ := CloseParts(Preset("everything", "linux"), "linux")
-	for _, p := range lin {
-		if p == "marquee" {
-			t.Error("Atlas offered on Linux")
-		}
-	}
-	// Ticking Atlas pulls in Jellyfin and Seerr (and what Seerr needs).
-	got, added := CloseParts([]string{"marquee"}, "windows")
-	if !strings.Contains(strings.Join(got, ","), "seerr") || len(added) == 0 {
-		t.Errorf("marquee closure: %v %v", got, added)
+	// Ticking Seerr pulls in what it needs, and what that needs.
+	got, added := CloseParts([]string{"seerr"}, "windows")
+	if !strings.Contains(strings.Join(got, ","), "prowlarr") || len(added) == 0 {
+		t.Errorf("seerr closure: %v %v", got, added)
 	}
 }
 
@@ -89,7 +81,7 @@ func TestVisible(t *testing.T) {
 	parts, _ := CloseParts(Preset("minimal", "windows"), "windows")
 	st.SetParts(parts)
 	for id, want := range map[string]bool{"jellyfin": true, "seerr": true, "qbittorrent": true, "vpn": true, "hub": false,
-		"marquee": false, "lidarr": false, "recyclarr": false, "remote": true, "finish": true, "choose": true} {
+		"lidarr": false, "recyclarr": false, "remote": true, "finish": true, "choose": true} {
 		if Visible(st, Find(id)) != want {
 			t.Errorf("minimal: %s visible = %v", id, !want)
 		}
@@ -100,19 +92,52 @@ func TestVisible(t *testing.T) {
 	}
 }
 
-func TestStackApp(t *testing.T) {
-	st := core.New(t.TempDir())
-	st.OS = "windows"
-	if StackApp(st) != "hub" {
-		t.Error("older installs keep the Media Hub")
+// a stack set up with atlas 1.x still opens: the old part is left out of the choice, the media hub is the dashboard, and
+// what is installed stays in the list and on the disk
+func TestStackWithOldAtlas(t *testing.T) {
+	root := t.TempDir()
+	saved := `{"version":1,"os":"windows","root":"","name":"Media Stack Test","parts":["folders","hub","jellyfin","marquee","mediasorter"],
+		"deployed":{"jellyfin":"10.11","marquee":"1.6.0","hub":"1.5.0"},
+		"steps":{"marquee":{"status":"done"},"hub":{"status":"done"},"jellyfin":{"status":"done"}}}`
+	program := filepath.Join(root, "apps", "Atlas", "Atlas.exe")
+	os.MkdirAll(filepath.Dir(program), 0o755)
+	os.WriteFile(program, []byte("x"), 0o644)
+	os.WriteFile(core.File(root), []byte(saved), 0o600)
+	st, err := core.Load(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	st.SetParts([]string{"marquee", "hub"})
-	if StackApp(st) != "marquee" {
-		t.Error("marquee chosen")
+	st.Root, st.OS = root, "windows"
+	for _, id := range CurrentParts(st) {
+		if ComponentByID(id) == nil {
+			t.Errorf("%s is still offered", id)
+		}
 	}
-	st.OS = "linux"
-	if StackApp(st) != "hub" {
-		t.Error("linux is Media Hub only")
+	for _, s := range All {
+		if Visible(st, s) && s.ID == oldApp {
+			t.Error("the old step is still shown")
+		}
+	}
+	if !Visible(st, Find("hub")) || !Visible(st, Find("update")) {
+		t.Error("the hub and the update belong to this stack")
+	}
+	if !HasInstall(st) || len(Addresses(st)) != 2 {
+		t.Errorf("addresses: %v", Addresses(st))
+	}
+	if err := WriteAppConfig(st); err != nil {
+		t.Error(err)
+	}
+	if fw := FirewallScript(st); strings.Contains(fw, "Atlas") || strings.Contains(fw, "Marquee") {
+		t.Errorf("a rule of the old app is touched:\n%s", fw)
+	}
+	if !dropOldApp(st) || st.Picked(oldApp) || !st.Picked("hub") {
+		t.Errorf("the choice is now %v", st.Parts)
+	}
+	if dropOldApp(st) {
+		t.Error("it is only said once")
+	}
+	if !st.IsDeployed(oldApp) || !fileExists(program) {
+		t.Error("something of the old app was removed")
 	}
 }
 
@@ -130,19 +155,11 @@ func TestTailscaleCommands(t *testing.T) {
 	}
 	st := core.New(`D:\StackTest`)
 	st.OS, st.Name = "windows", "Media Stack Test"
-	st.Deployed["marquee"], st.Deployed["jellyfin"] = "x", "x"
+	st.Deployed["hub"] = "x"
 	fw := FirewallScript(st)
-	want := `New-NetFirewallRule -DisplayName 'Atlas Mobile (Tailscale) (Media Stack Test)' -Direction Inbound -Protocol TCP -LocalPort 8737 -Program 'D:\StackTest\apps\Atlas\Atlas.exe' -Action Allow -Profile Private`
+	want := `New-NetFirewallRule -DisplayName 'Media Stack Test - Media Hub' -Direction Inbound -Protocol TCP -LocalPort 8585 -Action Allow -Profile Private`
 	if !strings.Contains(fw, want) {
 		t.Errorf("firewall script:\n%s\nwant line:\n%s", fw, want)
-	}
-	// the rule from before the rename goes
-	if old := `Get-NetFirewallRule -DisplayName 'Marquee Mobile (Tailscale) (Media Stack Test)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule`; !strings.Contains(fw, old) {
-		t.Errorf("firewall script doesn't remove the old rule:\n%s", fw)
-	}
-	st.Name = "Media Stack"
-	if MarqueeRuleName(st) != "Atlas Mobile (Tailscale)" || LegacyRuleName(st) != "Marquee Mobile (Tailscale)" {
-		t.Error(MarqueeRuleName(st), LegacyRuleName(st))
 	}
 }
 
@@ -159,117 +176,7 @@ func TestTailscaleMSIDownload(t *testing.T) {
 	t.Logf("verified %s", file)
 }
 
-func TestMarqueeSettings(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("DPAPI")
-	}
-	root := t.TempDir()
-	st := core.New(root)
-	st.OS, st.PortOffset, st.Name, st.AdminUser = "windows", 20000, "Media Stack Test", "stacktest"
-	for _, id := range []string{"jellyfin", "seerr", "qbittorrent", "hub", "radarr", "sonarr", "bazarr"} {
-		st.Deployed[id] = "x"
-	}
-	st.Keys["radarr"], st.Keys["sonarr"], st.Keys["bazarr"] = "radarr-key-123", "sonarr-key-456", "bazarr-key-789"
-	os.MkdirAll(filepath.Dir(appConfigFile(st)), 0o755)
-	os.WriteFile(appConfigFile(st), []byte("{}"), 0o644)
-	home := MarqueeHome(st)
-	if home != filepath.Join(root, "config", "marquee") {
-		t.Fatalf("a test install must not use %%APPDATA%%: %s", home)
-	}
-	// Existing user settings survive.
-	os.MkdirAll(home, 0o755)
-	os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"theme": "light", "quality": "1080"}`), 0o600)
-	c := &Ctx{Context: context.Background(), St: st, J: core.NewJob("t", os.Stderr)}
-	if err := WriteMarqueeSettings(c, home); err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	b, _ := os.ReadFile(filepath.Join(home, "settings.json"))
-	json.Unmarshal(b, &m)
-	for k, v := range map[string]string{"server": "http://localhost:28096", "seerr": "http://localhost:25055",
-		"qbt_url": "http://127.0.0.1:28080", "hub_url": "http://127.0.0.1:28585", "radarr_url": "http://127.0.0.1:27878",
-		"sonarr_url": "http://127.0.0.1:28989", "bazarr_url": "http://127.0.0.1:26767", "mobile_bind": "tailscale", "theme": "light", "user_name": "stacktest",
-		"stack_config": appConfigFile(st)} {
-		if m[k] != v {
-			t.Errorf("%s = %v, want %s", k, m[k], v)
-		}
-	}
-	for k, v := range map[string]string{"radarr_key": "radarr-key-123", "sonarr_key": "sonarr-key-456", "bazarr_key": "bazarr-key-789"} {
-		if strings.Contains(string(b), v) {
-			t.Errorf("%s stored in the clear", k)
-		}
-		if got, err := ReadMarqueeSecret(filepath.Join(home, "settings.json"), k); err != nil || got != v {
-			t.Errorf("%s round trip: %q %v", k, got, err)
-		}
-	}
-	// MARQUEE_SETTINGS_OUT=<dir>: keep a copy, to check that Marquee itself reads it (MARQUEE_HOME=<dir>).
-	if out := os.Getenv("MARQUEE_SETTINGS_OUT"); out != "" {
-		os.MkdirAll(out, 0o755)
-		os.WriteFile(filepath.Join(out, "settings.json"), b, 0o600)
-	}
-	for _, k := range []string{"password", "token"} {
-		if _, ok := m[k]; ok {
-			t.Errorf("%s must never be written", k)
-		}
-	}
-	// Signed in to another server: nothing changes.
-	m["token"], m["server"] = "c2VjcmV0", "http://other:8096"
-	b, _ = json.Marshal(m)
-	os.WriteFile(filepath.Join(home, "settings.json"), b, 0o600)
-	WriteMarqueeSettings(c, home)
-	b2, _ := os.ReadFile(filepath.Join(home, "settings.json"))
-	if string(b2) != string(b) {
-		t.Error("settings signed in elsewhere were changed")
-	}
-}
-
-func TestVersionNewer(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{{"1.4.1", "1.4.0", true}, {"v1.10.0", "1.9.9", true}, {"1.4.0", "1.4.0", false}, {"1.4.0-test", "1.4.0", false},
-		{"1.3.9", "1.4.0", false}, {"1.0.0", "local-abc", true}, {"local-abc", "1.0.0", false}, {"1.4", "1.4.0", false}} {
-		if got := core.VersionNewer(c.a, c.b); got != c.want {
-			t.Errorf("VersionNewer(%s, %s) = %v", c.a, c.b, got)
-		}
-	}
-}
-
-// An install from before the rename moves from apps\Marquee to apps\Atlas; its exe stays usable until the new
-// build arrives.
-func TestMigrateMarquee(t *testing.T) {
-	root := t.TempDir()
-	st := core.New(root)
-	st.OS, st.Name = "windows", "Media Stack Unit Test"
-	c := &Ctx{Context: context.Background(), St: st, J: core.NewJob("t", os.Stderr)}
-	if moved, err := migrateMarquee(c); err != nil || moved {
-		t.Fatalf("nothing to move: %v %v", moved, err)
-	}
-	old := filepath.Join(root, "apps", "Marquee")
-	os.MkdirAll(filepath.Join(old, "_internal"), 0o755)
-	os.WriteFile(filepath.Join(old, "Marquee.exe"), []byte("x"), 0o644)
-	moved, err := migrateMarquee(c)
-	if err != nil || !moved {
-		t.Fatalf("move: %v %v", moved, err)
-	}
-	if fileExists(old) || MarqueeExe(st) != filepath.Join(root, "apps", "Atlas", "Marquee.exe") {
-		t.Errorf("after the move: old there %v, exe %s", fileExists(old), MarqueeExe(st))
-	}
-	os.WriteFile(filepath.Join(MarqueeDir(st), "Atlas.exe"), []byte("x"), 0o644)
-	if MarqueeExe(st) != filepath.Join(root, "apps", "Atlas", "Atlas.exe") {
-		t.Errorf("Atlas.exe first: %s", MarqueeExe(st))
-	}
-	// a leftover old folder next to an installed Atlas is removed
-	os.MkdirAll(old, 0o755)
-	if moved, err := migrateMarquee(c); err != nil || !moved || fileExists(old) || !fileExists(MarqueeDir(st)) {
-		t.Errorf("leftover: %v %v", moved, err)
-	}
-	if marqueeShortcutName(st) != "Atlas (Media Stack Unit Test)" || legacyShortcutName(st) != "Marquee (Media Stack Unit Test)" {
-		t.Error(marqueeShortcutName(st), legacyShortcutName(st))
-	}
-}
-
-// opened from atlas, the wizard starts with what atlas downloads with and doesn't install an atlas again
+// opened from atlas, the wizard starts with what atlas downloads with
 func TestOpenedByAtlas(t *testing.T) {
 	ForAtlas = true
 	defer func() { ForAtlas = false }()
@@ -282,7 +189,7 @@ func TestOpenedByAtlas(t *testing.T) {
 			t.Errorf("%s is not selected", id)
 		}
 	}
-	for _, id := range []string{"marquee", "seerr", "lidarr"} {
+	for _, id := range []string{"seerr", "lidarr"} {
 		if picked[id] {
 			t.Errorf("%s is selected", id)
 		}

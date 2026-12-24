@@ -96,8 +96,7 @@
   .comp { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); display: flex; gap: 10px;
           cursor: pointer; align-items: flex-start; }
   .comp.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
-  .comp.locked, .comp.off { cursor: default; }
-  .comp.off { opacity: .55; }
+  .comp.locked { cursor: default; }
   .comp input { margin-top: 3px; }
   .comp .av { width: 30px; height: 30px; border-radius: 8px; flex: none; display: grid; place-items: center; font-weight: 700; color: #fff;
               background: var(--accent); }
@@ -111,9 +110,6 @@
   .ask { border-left: 4px solid var(--warn); background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 6px;
          padding: 8px 10px; margin-top: 8px; font-size: 13px; cursor: default; }
   .ask ul { margin: 4px 0 8px; padding-left: 18px; }
-  .appchoice { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--panel); }
-  .appchoice label { display: flex; gap: 9px; align-items: flex-start; padding: 6px 4px; cursor: pointer; }
-  .appchoice label input { margin-top: 4px; }
   .total { margin-top: 14px; color: var(--muted); font-size: 13px; }
   .banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   @media (max-width: 760px) {
@@ -250,9 +246,6 @@ function renderStep() {
   const status = running ? "running" : s.status;
   let h = `<div class="eyebrow">Step ${idx + 1} of ${state.steps.length} · ${esc(s.group)}</div>
     <h1>${esc(s.title)} ${STATUS[status] ? `<span class="chip ${status}">${STATUS[status]}</span>` : ""}</h1>`;
-  if (state.installer_update) h += `<div class="msg ok banner"><span>Media Stack Setup <b>${esc(state.installer_update.version)}</b> is available
-    (you have ${esc(state.version)}).${state.installer_update.notes ? " " + esc(state.installer_update.notes) : ""}</span>
-    <button class="b p" id="selfupd" ${busy ? "disabled" : ""}>Update the installer</button></div>`;
   if (s.id === "welcome" && state.steps.find(x => x.id === "update")) h += `<div class="card banner"><span>An install was found in
     <code>${esc(state.root)}</code>.</span><button class="b p" type="button" data-step="update">Update my stack</button>
     <button class="b" type="button" data-step="choose">Change what's installed</button></div>`;
@@ -289,7 +282,6 @@ function renderStep() {
   if (running) replayLog();
   $("#run").onclick = () => run(s);
   document.querySelectorAll("[data-pick]").forEach(b => { b.onclick = () => pickFolder(document.getElementById(b.dataset.pick)); });
-  if ($("#selfupd")) $("#selfupd").onclick = selfUpdate;
   if ($("#skip")) $("#skip").onclick = () => skip(s);
   if ($("#refresh")) $("#refresh").onclick = () => { lastError = ""; load(true); };
   if ($("#next")) $("#next").onclick = () => { current = state.steps[idx + 1].id; lastError = ""; renderNav(); renderStep(); window.scrollTo(0, 0); };
@@ -313,17 +305,6 @@ async function run(s) {
     const r = await api("/api/run", { step: s.id, values: values(), password: pw ? pw.value : "" });
     logLines = [];
     follow(r.job, s.id);
-  } catch (e) { lastError = e.message; renderStep(); }
-}
-
-async function selfUpdate() {
-  const v = state.installer_update.version;
-  $("#selfupd").disabled = true;
-  $("#selfupd").textContent = "Downloading…";
-  try {
-    await api("/api/self-update", {});
-    document.body.innerHTML = `<div class="bye"><h1>Updating to ${esc(v)}</h1><p>The new Media Stack Setup is starting and opens
-      in a new tab in a moment. You can close this one.</p></div>`;
   } catch (e) { lastError = e.message; renderStep(); }
 }
 
@@ -383,7 +364,6 @@ const LOCK = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke
 let chooser = null; // {sel: Set, notes: {id: text}, ask: {id, deps}}
 
 function compById(id) { return (state.components || []).find(c => c.id === id); }
-function compUsable(c) { return !!c && !(c.id === "marquee" && !state.marquee_available); }
 function needsOf(id, out = new Set()) {
   for (const n of (compById(id) || {}).needs || []) if (!out.has(n)) { out.add(n); needsOf(n, out); }
   return out;
@@ -405,17 +385,17 @@ function dependentsOf(id, sel) {
   return out;
 }
 function presetSet(name) {
-  return new Set(state.components.filter(c => compUsable(c) &&
+  return new Set(state.components.filter(c =>
     (c.locked || name === "everything" || (name === "minimal" && c.minimal) || (name === "recommended" && c.recommended))).map(c => c.id));
 }
 function sameSet(a, b) { return a.size === b.size && [...a].every(x => b.has(x)); }
 function fmtMB(mb) { return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`; }
 
 function chooserInit(def) {
-  chooser = { sel: new Set((def || "").split(",").filter(id => compUsable(compById(id)))), notes: {}, ask: null };
+  chooser = { sel: new Set((def || "").split(",").filter(id => compById(id))), notes: {}, ask: null };
 }
 function chooserAdd(id) {
-  const added = [...needsOf(id)].filter(n => !chooser.sel.has(n) && compUsable(compById(n)));
+  const added = [...needsOf(id)].filter(n => !chooser.sel.has(n) && compById(n));
   chooser.sel.add(id);
   added.forEach(n => chooser.sel.add(n));
   chooser.notes = {}; chooser.ask = null;
@@ -436,9 +416,9 @@ function renderChooser() {
     h += `<button type="button" class="b ${sameSet(sel, presetSet(k)) ? "on" : ""}" data-preset="${k}">${label}</button>`;
   h += `</div>`;
   for (const g of state.groups || []) {
-    const list = comps.filter(c => c.group === g && c.id !== "marquee");
+    const list = comps.filter(c => c.group === g);
     if (!list.length) continue;
-    h += `<div class="cgroup">${esc(g)}</div><div class="cgrid">` + list.map(compCard).join("") + (g === "Watch" ? appChoice() : "") + `</div>`;
+    h += `<div class="cgroup">${esc(g)}</div><div class="cgrid">` + list.map(compCard).join("") + `</div>`;
   }
   let disk = 0, ram = 0;
   sel.forEach(id => { const c = compById(id); if (c) { disk += c.disk_mb || 0; ram += c.ram_mb || 0; } });
@@ -448,16 +428,15 @@ function renderChooser() {
 }
 
 function compCard(c) {
-  const on = chooser.sel.has(c.id), usable = compUsable(c);
+  const on = chooser.sel.has(c.id);
   const size = [c.disk_mb ? `~${fmtMB(c.disk_mb)} disk` : "", c.ram_mb ? `~${fmtMB(c.ram_mb)} RAM` : ""].filter(Boolean).join(" · ");
   const badge = c.os ? `<span class="badge">${c.os === "windows" ? "Windows only" : "Linux only"}</span>` : "";
-  let h = `<div class="comp ${on ? "on" : ""} ${c.locked ? "locked" : ""} ${usable ? "" : "off"}" data-comp="${c.id}">
-    <input type="checkbox" ${on ? "checked" : ""} ${c.locked || !usable ? "disabled" : ""} aria-label="${esc(c.name)}">
+  let h = `<div class="comp ${on ? "on" : ""} ${c.locked ? "locked" : ""}" data-comp="${c.id}">
+    <input type="checkbox" ${on ? "checked" : ""} ${c.locked ? "disabled" : ""} aria-label="${esc(c.name)}">
     <div class="av" aria-hidden="true">${esc(c.name[0].toUpperCase())}</div><div style="flex:1;min-width:0">
     <div class="nm">${esc(c.name)} ${c.locked ? `<span class="badge" title="Always installed">${LOCK} Required</span>` : ""}${badge}</div>
     <div class="wh">${esc(c.what)}</div>${size ? `<div class="sz">${size}</div>` : ""}`;
   if (c.locked) h += `<div class="why">${LOCK}<span>${esc(c.locked)}</span></div>`;
-  if (!usable) h += `<div class="why">Not available in this version of Media Stack Setup yet.</div>`;
   if (chooser.notes[c.id]) h += `<div class="note">${esc(chooser.notes[c.id])}</div>`;
   if (chooser.ask && chooser.ask.id === c.id) {
     h += `<div class="ask">Unticking <b>${esc(c.name)}</b> also removes:<ul>` +
@@ -465,25 +444,6 @@ function compCard(c) {
       `</ul><button type="button" class="b" data-ask="yes">Remove them too</button> <button type="button" class="b" data-ask="no">Keep ${esc(c.name)}</button></div>`;
   }
   return h + `</div></div>`;
-}
-
-// "Your stack app": Atlas or the Media Hub only (Windows); a note on Linux.
-function appChoice() {
-  if (state.os !== "windows") {
-    return `<div class="appchoice"><b>Your stack app: the Media Hub</b><div class="help">Atlas (the desktop player and stack app)
-      is Windows-only for now. On Linux the Media Hub is your dashboard in the browser, and Jellyfin is the player.</div></div>`;
-  }
-  const m = compById("marquee"), avail = compUsable(m);
-  const mOn = chooser.sel.has("marquee"), hOn = !mOn && chooser.sel.has("hub");
-  const note = id => chooser.notes[id] ? `<div class="help" style="color:var(--ok)">${esc(chooser.notes[id])}</div>` : "";
-  return `<div class="appchoice"><b>Your stack app</b>
-    <label><input type="radio" data-app="marquee" ${mOn ? "checked" : ""} ${avail ? "" : "disabled"}><span><b>Use Atlas as your stack app (recommended)</b>
-      <span class="badge">Windows only</span><div class="help">${esc(m.what)} The Media Hub keeps working in the background
-      (health checks, alerts, backups). ~${fmtMB(m.disk_mb)} disk · ~${fmtMB(m.ram_mb)} RAM while open.
-      ${avail ? "" : "<b>Not available in this version of Media Stack Setup yet.</b>"}</div>${note("marquee")}</span></label>
-    <label><input type="radio" data-app="hub" ${hOn ? "checked" : ""}><span><b>Media Hub only</b><div class="help">Today's dashboard
-      in your browser for status, problems and requests, with Jellyfin as the player.</div>${note("hub")}</span></label>
-    ${chooser.ask && chooser.ask.id === "marquee" ? "" : ""}</div>`;
 }
 
 function chooserRedraw() {
@@ -500,14 +460,8 @@ document.addEventListener("click", e => {
     if (a.dataset.ask === "yes") chooserRemove(chooser.ask.id, true); else chooser.ask = null;
     return chooserRedraw();
   }
-  const r = e.target.closest("[data-app]");
-  if (r) {
-    if (r.dataset.app === "marquee") chooserAdd("marquee");
-    else { chooserRemove("marquee", true); if (!chooser.sel.has("hub")) chooserAdd("hub"); }
-    return chooserRedraw();
-  }
   const card = e.target.closest(".comp[data-comp]");
-  if (!card || card.classList.contains("locked") || card.classList.contains("off") || e.target.closest(".ask")) return;
+  if (!card || card.classList.contains("locked") || e.target.closest(".ask")) return;
   e.preventDefault();
   const id = card.dataset.comp;
   if (chooser.sel.has(id)) chooserRemove(id, false); else chooserAdd(id);
