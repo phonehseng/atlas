@@ -105,10 +105,13 @@ button:disabled { opacity: .55; cursor: default; }
 
 @media (max-width: 700px) {
   header { flex-wrap: wrap; gap: 10px 18px; }
-  header #back { position: static; margin-right: -12px; }
+  /* big enough for a thumb */
+  header #back { position: static; width: 44px; height: 44px; margin: -6px -14px -6px -14px; font-size: 36px; color: var(--text); }
   nav { order: 3; flex-basis: 100%; }
   .brand { margin-right: auto; }
   header input { order: 2; flex-basis: 100%; max-width: none; }
+  /* an iphone zooms the whole page in on a field with smaller letters, and leaves it that way */
+  input, .buttons select, .over select, .choice { font-size: 16px; }
   .title { grid-template-columns: 1fr; gap: 16px; }
   .title > img, .preview { order: 0; }
   .row { grid-auto-columns: 62vw; }

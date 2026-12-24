@@ -405,9 +405,12 @@ async function settings(number) {
       const digits = code.value.replace(/\D/g, "");
       if (digits.length === 6) location.hash = "#/connect/" + digits; else code.focus();
     } }, code, el("button", { class: "main" }, "Next")));
+  const account = el("section", { style: "max-width:640px" }, el("h1", {}, "Your account"),
+    el("p", {}, "This device stays signed in until you sign out."),
+    el("div", { class: "buttons" }, el("button", { class: "chosen", onclick: () => jelly("/Sessions/Logout", undefined, "POST").catch(() => {}).then(signOut) }, "Sign out")));
   const { decides } = await atlas("getting");
   // checking and deleting is for those who may decide about the library
-  if (!decides) return show(number, languages(false), pc);
+  if (!decides) return show(number, languages(false), pc, account);
   let { since } = await atlas("tidy");
   const button = el("button", { onclick: async () => {
     button.disabled = true;
@@ -421,7 +424,7 @@ async function settings(number) {
   show(number, languages(true), pc, health(), el("section", { style: "max-width:640px" }, el("h1", {}, "Delete after watching"),
     el("p", {}, "Atlas deletes a film or episode a day after you finish it, and doesn't download it again. What you watched before turning this on stays."),
     el("p", { class: "soft" }, "It goes by what you watch, not by what others do, and happens when you open Atlas. Deleted videos stay in a bin on the NAS for 14 days."),
-    el("div", { class: "buttons" }, button), words), await programs());
+    el("div", { class: "buttons" }, button), words), await programs(), account);
 }
 
 async function home(number) {
@@ -732,7 +735,7 @@ function turn(where) {
   // a new page takes the place of what was ahead. watching changes what the lists say
   for (const one of left.keys()) if ((fresh && one >= step) || where === "watch") left.delete(one);
   if (left.size > 8) left.delete(left.keys().next().value);
-  document.querySelector("#back").hidden = step === 0;
+  document.querySelector("#back").hidden = step === 0 && where === "";
   const list = from !== step && left.get(step);
   if (!list || list.where !== where) {
     page = pages += 1;
@@ -818,8 +821,12 @@ search.addEventListener("input", () => {
     if (location.hash.startsWith("#/search/") && text) { history.replaceState(history.state, "", to); go(); } else location.hash = to;
   }, 350);
 });
-document.querySelector("#leave").addEventListener("click", () => jelly("/Sessions/Logout", undefined, "POST").catch(() => {}).then(signOut));
-document.querySelector("#back").addEventListener("click", () => history.back());
+document.querySelector("#back").addEventListener("click", () => {
+  if (step > 0) return history.back();
+  // opened on this page, or loaded anew by the phone: there is nothing before it, so back is home
+  history.replaceState({ step }, "", "#/");
+  go();
+});
 history.scrollRestoration = "manual";
 addEventListener("hashchange", go);
 
