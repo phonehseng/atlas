@@ -138,9 +138,8 @@ def settle_qbittorrent():
         "max_ratio_enabled": True, "max_ratio": 1.0, "max_ratio_act": 0,
         # shared for twelve hours at most, or one with nobody downloading
         "max_seeding_time_enabled": True, "max_seeding_time": 720, "max_inactive_seeding_time_enabled": True, "max_inactive_seeding_time": 60,
-        # the same as on a pc. one that hardly moves doesn't hold up the others
-        "max_active_downloads": 10, "max_active_torrents": 20, "max_active_uploads": 10, "dont_count_slow_torrents": True,
-        "slow_torrent_dl_rate_threshold": 50, "slow_torrent_ul_rate_threshold": 10, "slow_torrent_inactive_timer": 120}))
+        # a nas is always on, so everything that is asked for goes at once and nothing waits its turn
+        "queueing_enabled": False}))
 
 
 def downloads(programs):
