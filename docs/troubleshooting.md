@@ -149,4 +149,4 @@ and check its log in `<folder>\logs\backup.log`. Linux: the hub container makes 
 ## Starting over
 
 Run a step again to redo it. To start completely fresh, uninstall (see the [Windows](windows.md#uninstalling)
-or [Linux](linux.md#uninstalling) guide) and run the program again with a new folder.
+or [Linux](linux-guided-setup.md#uninstalling) guide) and run the program again with a new folder.

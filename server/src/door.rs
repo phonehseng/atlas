@@ -10,8 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// a door for each program, in the order of their list
-const FIRST_PORT: u16 = 8701;
 /// from the click in the page until the browser is here
 const TICKET: Duration = Duration::from_secs(60);
 pub const STAYS_OPEN: Duration = Duration::from_secs(12 * 3600);
@@ -35,6 +33,11 @@ pub struct Doors {
     open: Keys,
 }
 
+/// a door for each program, in the order of their list. they come right after the page
+fn first_port() -> u16 {
+    crate::page_port() + 1
+}
+
 impl Doors {
     pub fn start(people: Arc<People>) -> Arc<Self> {
         let doors = Arc::new(Self {
@@ -43,7 +46,7 @@ impl Doors {
             open: Mutex::default(),
         });
         for (n, (id, _, _)) in LIST.iter().enumerate() {
-            let port = FIRST_PORT + n as u16;
+            let port = first_port() + n as u16;
             match TcpListener::bind(("0.0.0.0", port)) {
                 Ok(listener) => {
                     let doors = doors.clone();
@@ -58,7 +61,7 @@ impl Doors {
     /// port and ticket for a program. the caller has made sure this person may
     pub fn ticket(&self, program: &str, token: &str) -> Option<(u16, String)> {
         let n = LIST.iter().position(|one| one.0 == program)?;
-        Some((FIRST_PORT + n as u16, keep(&self.tickets, token, TICKET)?))
+        Some((first_port() + n as u16, keep(&self.tickets, token, TICKET)?))
     }
 
     fn wait(self: Arc<Self>, listener: &TcpListener, id: &'static str) {

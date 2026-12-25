@@ -31,7 +31,8 @@ def docker(*words):
 
 
 def someone_is_watching():
-    if docker("exec", "jellyfin", "sh", "-c", OPEN_FILES).returncode == 0:
+    # one that was there before atlas, or the one that came with it
+    if any(docker("exec", name, "sh", "-c", OPEN_FILES).returncode == 0 for name in ("jellyfin", "atlas-jellyfin")):
         return True
     # tunarr, for those who have tv channels, can be watched without jellyfin. this is how it plays at normal speed
     return " -readrate " in docker("top", "tunarr").stdout

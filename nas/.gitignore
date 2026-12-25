@@ -2,3 +2,6 @@
 .env
 vpn.env
 data/
+# what only a release has
+version
+program/

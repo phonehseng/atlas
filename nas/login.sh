@@ -2,31 +2,18 @@
 # asks for the vpn login and starts the downloads. the login stays on the nas, in a file only its owner can read
 set -euo pipefail
 cd "$(dirname "$0")"
-
-# reads into $password and shows a star for each character, so it is clear that something was pasted
-read_password() {
-    local key
-    password=""
-    printf "Password: "
-    while IFS= read -r -s -n1 key && [ -n "$key" ]; do
-        case "$key" in
-            $'\x7f' | $'\b') [ -z "$password" ] || { password=${password%?}; printf '\b \b'; } ;;
-            [[:print:]]) password+=$key; printf '*' ;;
-        esac
-    done
-    echo "  (${#password} characters)"
-}
+# shellcheck source=parts.sh
+. ./parts.sh
 
 nordvpn() {
-    local user again
+    local user password
     echo "NordVPN service credentials, from your Nord Account under NordVPN, manual setup."
     read -r -p "Username: " user
     # a password pasted twice is refused without saying why. nordvpn's are 24 long
     while true; do
-        read_password
+        read -r -p "Password: " password
         [ "${#password}" -eq 24 ] && break
-        read -r -p "NordVPN's are normally 24 characters. Try again? [Y/n] " again
-        [[ "$again" =~ ^[Nn] ]] && break
+        agrees "That has ${#password} characters, and NordVPN's normally have 24. Try again?" y || break
     done
     [ -n "$user" ] && [ -n "$password" ] || { echo "Both are needed. Nothing was changed."; exit 1; }
     rm -f vpn.env data/vpn/wireguard/wg0.conf
@@ -64,6 +51,12 @@ wireguard() {
 
 # what is written here is for its owner only
 umask 077
+[ -f .env ] || { echo "Run ./install.sh first."; exit 1; }
+[ -c /dev/net/tun ] || {
+    echo "This machine can't open a VPN, because /dev/net/tun is missing. Inside a virtual machine or an LXC container, it"
+    echo "is turned on in the settings of that one."
+    exit 1
+}
 echo "Which VPN do you have?"
 echo "  1  NordVPN"
 echo "  2  another one, like Proton VPN or Mullvad"
@@ -73,5 +66,11 @@ case "$which" in
     2) wireguard ;;
     *) echo "Nothing was changed."; exit 1 ;;
 esac
-echo "Saved. Starting the VPN, which can take a minute."
-docker compose --profile downloads up -d --quiet-pull && echo "It works." || echo "The VPN didn't connect. Check the login and run this again."
+add_downloads
+echo "Saved. Starting the VPN, which takes several minutes the first time."
+if ! up; then
+    echo "The VPN didn't connect. Check the login and run ./login.sh again. Everything else goes on without it."
+    exit 1
+fi
+echo "The VPN works. Connecting the downloads."
+./connect.py
