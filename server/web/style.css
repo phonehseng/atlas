@@ -39,11 +39,10 @@ main { padding: 0 var(--edge) 60px; }
 /* it reaches into the margins, which shows that a row goes on. the room above is for the edges of a series of films */
 .row { margin: -10px calc(-1 * var(--edge)) 0; padding: 10px var(--edge) 0; scroll-padding: 0 var(--edge); scroll-snap-type: x proximity; display: grid; grid-auto-flow: column; grid-auto-columns: clamp(210px, 23vw, 300px); gap: 14px; overflow-x: auto; padding-bottom: 8px; overscroll-behavior-x: contain; scrollbar-width: none; }
 .row > * { scroll-snap-align: start; }
-.slide, .slide:hover { position: absolute; z-index: 1; top: calc((100% - 58px) / 2 - 17px); width: 34px; height: 34px; padding: 0 0 4px; background: var(--panel); font-size: 24px; line-height: 1; opacity: 0; transition: opacity .15s; }
-.slide:hover { background: var(--raised); }
-.slide.earlier { left: calc((var(--edge) + 34px) / -2); }
-.slide.later { right: calc((var(--edge) + 34px) / -2); }
-.strip:hover .slide { opacity: 1; }
+.slide, .slide:hover { position: absolute; z-index: 1; top: calc((100% - 58px) / 2 - 23px); width: 46px; height: 46px; padding: 0 0 5px; border-radius: 50%; background: var(--raised); color: var(--text); box-shadow: 0 2px 10px #0009; font-size: 32px; line-height: 1; transition: transform .15s, background .15s, color .15s; }
+.slide:hover { background: #fff; color: var(--back); transform: scale(1.12); }
+.slide.earlier { left: calc(6px - var(--edge)); }
+.slide.later { right: calc(6px - var(--edge)); }
 /* a finger needs no arrows */
 @media (hover: none) { .slide { display: none; } }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 44vw), 1fr)); gap: 20px 14px; }

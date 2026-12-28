@@ -54,7 +54,7 @@ function el(name, set = {}, ...inside) {
 /** jellyfin: films that are here, and who watched what */
 async function jelly(path, body, method) {
   const token = kept.get("token");
-  const who = `MediaBrowser Client="Atlas", Device="Browser", DeviceId="${kept.get("device")}", Version="2.0.2"` + (token ? `, Token="${token}"` : "");
+  const who = `MediaBrowser Client="Atlas", Device="Browser", DeviceId="${kept.get("device")}", Version="2.0.3"` + (token ? `, Token="${token}"` : "");
   const answer = await fetch(jellyfin + path, {
     method: method || (body ? "POST" : "GET"),
     headers: { Authorization: who, ...(body && { "Content-Type": "application/json" }) },
@@ -157,6 +157,7 @@ function strip(cards) {
     later.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 2;
   };
   row.addEventListener("scroll", look, { passive: true });
+  new ResizeObserver(look).observe(row); // also the first look, once it is on the page
   return el("div", { class: "strip", onpointerenter: look }, row, earlier, later);
 }
 

@@ -107,11 +107,8 @@ fn column(width: f32) -> (f32, f32) {
     (((width - usable) / 2.0).round(), usable)
 }
 
-/// how wide the strip at each side of the window is that the arrows of a row are in. no title that is whole and no
-/// preview reaches into it
-fn side(width: f32) -> f32 {
-    if column(width).0 > EDGE * 2.0 { 60.0 } else { EDGE }
-}
+/// how much of the window's edge the arrows of a row take. no preview reaches into it
+const SIDE: f32 = 64.0;
 
 /// the picture's place on a watch page
 pub fn video_place(area: (f32, f32)) -> Rect {
