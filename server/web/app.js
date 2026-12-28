@@ -54,7 +54,7 @@ function el(name, set = {}, ...inside) {
 /** jellyfin: films that are here, and who watched what */
 async function jelly(path, body, method) {
   const token = kept.get("token");
-  const who = `MediaBrowser Client="Atlas", Device="Browser", DeviceId="${kept.get("device")}", Version="2.0.1"` + (token ? `, Token="${token}"` : "");
+  const who = `MediaBrowser Client="Atlas", Device="Browser", DeviceId="${kept.get("device")}", Version="2.0.2"` + (token ? `, Token="${token}"` : "");
   const answer = await fetch(jellyfin + path, {
     method: method || (body ? "POST" : "GET"),
     headers: { Authorization: who, ...(body && { "Content-Type": "application/json" }) },
@@ -140,30 +140,6 @@ function shelf(name, cards, kind = "row") {
   return cards.length ? el("section", {}, el("h2", {}, name), kind === "row" ? strip(cards) : el("div", { class: kind }, ...cards)) : null;
 }
 
-/** what the wheel moved last, a row or the page (null), and when */
-let turned = { row: null, at: 0 };
-
-/**
- * the wheel of a mouse slides the row under it, one title for each notch, and the page once the row is at its end. what
- * follows quickly goes on with what moved first, so a page that moves isn't stopped by a row that comes under the mouse
- */
-function turnRow(row, event) {
-  // a touchpad goes sideways by itself, and sends small steps
-  if (event.shiftKey || event.ctrlKey || event.deltaX || (event.deltaMode === 0 && Math.abs(event.deltaY) < 100)) return;
-  const forward = event.deltaY > 0;
-  const more = forward ? row.scrollLeft + row.clientWidth < row.scrollWidth - 2 : row.scrollLeft > 2;
-  const goesOn = Date.now() - turned.at < 350;
-  if (!goesOn) turned.row = more ? row : null;
-  if (turned.row !== row) {
-    turned.at = Date.now();
-    return;
-  }
-  event.preventDefault();
-  if (!more) return; // the page goes on after a moment
-  turned.at = Date.now();
-  row.scrollBy({ left: (forward ? 1 : -1) * row.firstChild.offsetWidth, behavior: "smooth" });
-}
-
 /** a row that slides sideways: by touch, by the arrow keys once it has the focus, and by a button at each end for a mouse */
 function strip(cards) {
   const row = el("div", { class: "row", onkeydown: (event) => {
@@ -181,7 +157,6 @@ function strip(cards) {
     later.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 2;
   };
   row.addEventListener("scroll", look, { passive: true });
-  row.addEventListener("wheel", (event) => turnRow(row, event), { passive: false });
   return el("div", { class: "strip", onpointerenter: look }, row, earlier, later);
 }
 

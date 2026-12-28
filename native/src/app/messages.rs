@@ -107,6 +107,9 @@ pub enum Do {
     DontKeep(Vec<String>),
     /// looks for a nas, connects to this one or to the address that was typed, and forgets it again
     NasFind,
+    /// connects to the one that was noticed, and shows how that goes. or never offers one again
+    NasTake(String),
+    NasNotNow,
     NasConnect(Option<String>),
     NasStop,
     NasLeave,
@@ -155,6 +158,8 @@ pub enum Note {
     Nas(nas::State),
     /// connected, with the sign-in to remember, or not any more
     NasIs(Option<(nas::Saved, String)>),
+    /// one that was noticed at home, by its address and name, or that there is none
+    NasNearby(Option<(String, String)>),
     /// something may be new there
     NasNew,
     NasGetting(Vec<Wanted>),

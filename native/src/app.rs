@@ -145,6 +145,8 @@ pub struct App {
     nas_getting: Vec<Wanted>,
     /// what somebody types as its address
     pub nas_address: String,
+    /// one at home that this pc isn't connected to: its address and name
+    pub nas_nearby: Option<(String, String)>,
     lives: Sender<crate::live::Ask>,
     /// the tv channels, none for most people
     pub live: crate::live::State,
@@ -189,7 +191,6 @@ pub struct App {
     offers: Option<Rc<Vec<Row>>>,
     /// where each row that slides is, by its name
     pub strips: HashMap<String, sliding::Strip>,
-    turned: Option<sliding::Turned>,
     /// titles worth getting, in the order they are shown. it only grows, so nothing moves under a person who scrolls
     pub feed: Vec<usize>,
     /// waiting for the next ones
@@ -315,6 +316,7 @@ impl App {
             nas_state: nas::State::default(),
             nas_getting: Vec::new(),
             nas_address: String::new(),
+            nas_nearby: None,
             lives,
             live: Default::default(),
             tuner: None,
@@ -343,7 +345,6 @@ impl App {
             rows: None,
             offers: None,
             strips: HashMap::new(),
-            turned: None,
             feed: Vec::new(),
             fetching: false,
             steps: 0,
@@ -603,6 +604,14 @@ impl App {
             }
             Do::DontKeep(ids) => self.keeping = self.keep.drop_out(&ids),
             Do::NasFind => self.ask_nas(nas::Ask::Find),
+            Do::NasTake(place) => {
+                self.go(View::Nas);
+                self.ask_nas(nas::Ask::Connect(place));
+            }
+            Do::NasNotNow => {
+                self.nas_nearby = None;
+                self.settings.set("nas_offer", false.into());
+            }
             Do::NasConnect(place) => self.ask_nas(nas::Ask::Connect(place.unwrap_or_else(|| self.nas_address.clone()))),
             Do::NasStop => self.ask_nas(nas::Ask::Stop),
             Do::NasLeave => self.ask_nas(nas::Ask::Leave),

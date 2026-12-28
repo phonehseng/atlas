@@ -3,10 +3,6 @@ use super::App;
 use crate::page;
 use crate::rows::{self, Row};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-/// turns of the wheel that follow each other this quickly belong together, and go on with what the first one moved
-const ONE_GO: Duration = Duration::from_millis(350);
 
 /// one row that slides, and where it was on the last picture
 #[derive(Default)]
@@ -28,17 +24,6 @@ impl Strip {
     fn is_there(&self) -> bool {
         self.bottom > self.top
     }
-
-    /// is there more in this direction?
-    fn has_more(&self, forward: bool) -> bool {
-        if forward { self.to < self.deepest } else { self.to > 0.0 }
-    }
-}
-
-/// what the wheel moved last: a row by its name, or the page
-pub struct Turned {
-    at: Instant,
-    row: Option<String>,
 }
 
 impl App {
@@ -70,52 +55,6 @@ impl App {
         let now = (strip.to / strip.step).round();
         let next = if forward { now + many } else { now - many };
         strip.to = (next * strip.step).clamp(0.0, strip.deepest);
-    }
-
-    /// the row that a turn of the wheel slides. none: it moves the page.
-    /// a row that is at its end lets the page go on, but not in the middle of one go, and a page that moves already
-    /// isn't stopped by the row that comes under the mouse
-    pub(super) fn row_to_turn(&mut self, forward: bool) -> Option<String> {
-        let more = |strip: &Strip| strip.has_more(forward);
-        let before = self.turned.take().filter(|last| last.at.elapsed() < ONE_GO);
-        if let Some(last) = before {
-            if last
-                .row
-                .as_ref()
-                .is_some_and(|name| !self.strips.get(name).is_some_and(more))
-            {
-                let row = last.row.clone();
-                self.turned = Some(last); // keeps its time, so the page moves after a moment
-                return row;
-            }
-            self.turned = Some(Turned {
-                at: Instant::now(),
-                row: last.row.clone(),
-            });
-            return last.row;
-        }
-        let row = self.row_under_mouse().filter(|name| more(&self.strips[name]));
-        self.turned = Some(Turned {
-            at: Instant::now(),
-            row: row.clone(),
-        });
-        row
-    }
-
-    /// one title further for each notch
-    pub(super) fn wheel_row(&mut self, name: &str, notches: f32) {
-        self.close_peek();
-        if let Some(strip) = self.strips.get_mut(name) {
-            strip.to = (strip.to - notches * strip.step).clamp(0.0, strip.deepest);
-        }
-        self.dirty = true;
-    }
-
-    fn row_under_mouse(&self) -> Option<String> {
-        let (x, y) = self.mouse;
-        let under = |strip: &Strip| strip.is_there() && y >= strip.top.max(page::TOP) && y < strip.bottom;
-        let found = self.strips.iter().find(|(_, strip)| x >= 0.0 && under(strip));
-        found.map(|(name, _)| name.to_string())
     }
 
     pub(super) fn slide_row(&mut self, by: f32) {

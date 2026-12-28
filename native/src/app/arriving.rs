@@ -89,6 +89,13 @@ impl App {
                     self.dirty = true;
                 }
                 Note::NasNew => self.keeper.look(),
+                Note::NasNearby(found) => {
+                    if found.is_none() {
+                        self.settings.set("nas_looked", crate::library::now().into());
+                    }
+                    self.nas_nearby = found;
+                    self.dirty = true;
+                }
                 Note::NasGetting(list) => {
                     self.library
                         .add_missing(list.iter().map(|one| one.item.clone()).collect());

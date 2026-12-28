@@ -85,32 +85,15 @@ impl App {
         if self.mini || self.full && self.player.as_ref().is_some_and(|p| !p.in_credits) {
             return self.change_volume(notches as f64 * 5.0);
         }
-        match self.row_to_turn(notches < 0.0) {
-            Some(row) => self.wheel_row(&row, notches),
-            None => self.move_page(notches),
-        }
-    }
-
-    /// up or down, whatever is under the mouse. also what the wheel does while shift is held
-    pub fn move_page(&mut self, notches: f32) {
         self.close_peek();
         self.scroll_to = (self.scroll_to - notches * NOTCH).clamp(0.0, self.deepest);
         self.dirty = true;
     }
 
-    /// the wheel turned sideways
+    /// the wheel turned sideways, or turned while shift is held
     pub fn wheel_sideways(&mut self, notches: f32) {
         if !self.is_film() {
             self.slide_row(notches * NOTCH);
-        }
-    }
-
-    /// over a film the wheel is the volume, with shift as well
-    pub fn wheel_with_shift(&mut self, notches: f32) {
-        if self.is_film() {
-            self.wheel(notches)
-        } else {
-            self.move_page(notches)
         }
     }
 
@@ -322,10 +305,10 @@ impl App {
                     self.turn_row(&row, key == VK_RIGHT);
                 }
             }
-            VK_UP => self.move_page(1.0),
-            VK_DOWN => self.move_page(-1.0),
-            VK_PRIOR => self.move_page(5.0),
-            VK_NEXT => self.move_page(-5.0),
+            VK_UP => self.wheel(1.0),
+            VK_DOWN => self.wheel(-1.0),
+            VK_PRIOR => self.wheel(5.0),
+            VK_NEXT => self.wheel(-5.0),
             _ => {}
         }
         self.dirty = true;

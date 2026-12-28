@@ -149,7 +149,8 @@ struct Worker {
     post: Post,
 }
 
-pub fn start(saved: Option<Saved>, token: String, post: Post) -> Sender<Ask> {
+/// `notice`: whether to look for one by itself, so somebody who has a nas doesn't have to know about connecting it
+pub fn start(saved: Option<Saved>, token: String, notice: bool, post: Post) -> Sender<Ask> {
     let (sender, asks) = channel();
     let saved = saved.filter(|_| !token.is_empty());
     KNOWN.store(saved.is_some(), Ordering::Relaxed);
@@ -158,6 +159,9 @@ pub fn start(saved: Option<Saved>, token: String, post: Post) -> Sender<Ask> {
         ..State::default()
     };
     std::thread::spawn(move || {
+        if notice && saved.is_none() {
+            post.send(Note::NasNearby(find().into_iter().next()));
+        }
         Worker {
             saved,
             token,

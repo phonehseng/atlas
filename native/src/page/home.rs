@@ -2,7 +2,7 @@
 use super::strip::strip;
 use super::{
     ACCENT, CAPTION, CELL, EDGE, FADE, FAINT_ART, FOLDER, GAP, GET, PANEL, RAISED, ROUND, SOFT, TEXT, TOP, button,
-    column, length, mix,
+    column, length, mix, quiet_button,
 };
 use crate::app::{App, Do, View};
 use crate::gfx::{Canvas, Rect, font, icon};
@@ -11,6 +11,8 @@ use crate::rows::CONTINUE;
 use std::collections::HashSet;
 
 const GLOW_CELL: u64 = 2 << 32;
+/// an arrow to the right
+const GO: &str = "\u{e72a}";
 
 pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 {
     let (left, usable) = column(area.0);
@@ -18,6 +20,7 @@ pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 
     if !app.loaded {
         return 0.0;
     }
+    y = nearby(app, canvas, left, y, usable);
     if app.library.items.iter().all(|item| item.missing) {
         y = first_start(app, canvas, left, y, usable);
     }
@@ -55,6 +58,30 @@ pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 
     }
     y = go_on(app, canvas, Rect::new(left, y, usable, area.1));
     y + app.scroll + EDGE
+}
+
+/// a nas at home that this pc isn't connected to. until it is, everything on it looks like something to get
+fn nearby(app: &mut App, canvas: &mut Canvas, left: f32, y: f32, usable: f32) -> f32 {
+    let Some((place, name)) = app.nas_nearby.clone().filter(|_| app.nas_state.known.is_none()) else {
+        return y;
+    };
+    let panel = Rect::new(left, y, usable, 132.0);
+    canvas.round(panel, ROUND, PANEL);
+    canvas.text(
+        &format!("{name} is in your network"),
+        Rect::new(left + 24.0, y + 16.0, usable - 48.0, 26.0),
+        font(17).bold(),
+        TEXT,
+    );
+    canvas.text(
+        "This PC isn't connected to it, so Atlas doesn't know what you have there.",
+        Rect::new(left + 24.0, y + 43.0, usable - 48.0, 22.0),
+        font(14),
+        SOFT,
+    );
+    let wide = button(app, canvas, left + 24.0, y + 76.0, GO, "Connect", Do::NasTake(place));
+    quiet_button(app, canvas, left + 32.0 + wide, y + 76.0, "Not now", Do::NasNotNow);
+    panel.bottom() + 24.0
 }
 
 fn heading(canvas: &mut Canvas, left: f32, y: f32, usable: f32, text: &str) -> f32 {

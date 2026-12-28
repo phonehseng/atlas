@@ -212,7 +212,9 @@ fn main() -> Result<()> {
         ));
     }
     let known = nas::Saved::from_file(&serde_json::Value::Object(settings.map("nas")));
-    let nas = nas::start(known, settings.secret("nas_token"), post.clone());
+    // a day apart where there was none, as this knocks at every address of the network
+    let notice = settings.flag("nas_offer", true) && library::now() - settings.number("nas_looked", 0.0) > 86_400.0;
+    let nas = nas::start(known, settings.secret("nas_token"), notice, post.clone());
     let chosen = Some(settings.text("keep_folder"))
         .filter(|folder| !folder.is_empty())
         .map(Into::into);
@@ -412,7 +414,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             if message == WM_MOUSEHWHEEL {
                 app.wheel_sideways(notches)
             } else if wparam.0 as u32 & MK_SHIFT.0 != 0 {
-                app.wheel_with_shift(notches)
+                app.wheel_sideways(-notches)
             } else {
                 app.wheel(notches)
             }
