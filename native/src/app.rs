@@ -186,8 +186,10 @@ pub struct App {
     pub taste: Taste,
     /// the rows of the first page. None: they have to be worked out again
     rows: Option<Rc<Vec<Row>>>,
+    offers: Option<Rc<Vec<Row>>>,
     /// where each row that slides is, by its name
     pub strips: HashMap<String, sliding::Strip>,
+    turned: Option<sliding::Turned>,
     /// titles worth getting, in the order they are shown. it only grows, so nothing moves under a person who scrolls
     pub feed: Vec<usize>,
     /// waiting for the next ones
@@ -339,7 +341,9 @@ impl App {
             offline: false,
             taste: Taste::of(&Library::default()),
             rows: None,
+            offers: None,
             strips: HashMap::new(),
+            turned: None,
             feed: Vec::new(),
             fetching: false,
             steps: 0,

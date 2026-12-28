@@ -80,12 +80,13 @@
   ],
   "rows": [
     ["Continue watching",["interstellar","andor:3","cowboy-bebop:2"]],
-    ["What to watch next",["dune-part-two","aliens","ex-machina","the-martian","blade-runner","annihilation","contact","a-quiet-place","arrival","nope","the-thing","moon","gravity","dark","slow-horses","ikiru","moonlight","severance","zodiac","midsommar"]],
     ["Recently added",["severance","frieren","the-bear","dune","spy-x-family","mushishi","fullmetal-alchemist","cowboy-bebop","slow-horses","fleabag","dark","chernobyl","better-call-saul","andor","zodiac","up","the-thing","the-martian","shaun-of-the-dead","se7en"]],
-    ["Movies",["john-wick","baby-driver","parasite","gone-girl","her","la-la-land","heat","sicario","chinatown","soul","prisoners","the-big-short","wall-e","roma","whiplash","superbad","get-out","hot-fuzz","past-lives","luca"]],
+    ["Movies",["alien","ex-machina","blade-runner","annihilation","contact","a-quiet-place","arrival","nope","moon","gravity","ikiru","moonlight","midsommar","john-wick","baby-driver","parasite","gone-girl","her","la-la-land","heat"]],
     ["Shows",["andor","dark","slow-horses","severance","the-bear","better-call-saul","fleabag","chernobyl"]],
     ["Anime",["cowboy-bebop","frieren","spy-x-family","fullmetal-alchemist","mushishi"]],
-    ["Because you watched Up",["moana","ratatouille","encanto","inside-out","coco","klaus"]],
-    ["Comedy",["the-nice-guys","knives-out","paddington","lady-bird","amelie","booksmart"]]
+    ["Drama",["the-big-short","roma","whiplash","past-lives","lady-bird","casablanca","before-sunrise"]],
+    ["Crime",["sicario","chinatown","prisoners","the-nice-guys","knives-out"]],
+    ["Animation",["soul","wall-e","luca","moana","ratatouille","encanto","inside-out","coco","klaus"]],
+    ["Comedy",["superbad","hot-fuzz","paddington","amelie","booksmart"]]
   ]
 }

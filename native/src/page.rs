@@ -107,6 +107,12 @@ fn column(width: f32) -> (f32, f32) {
     (((width - usable) / 2.0).round(), usable)
 }
 
+/// how wide the strip at each side of the window is that the arrows of a row are in. no title that is whole and no
+/// preview reaches into it
+fn side(width: f32) -> f32 {
+    if column(width).0 > EDGE * 2.0 { 60.0 } else { EDGE }
+}
+
 /// the picture's place on a watch page
 pub fn video_place(area: (f32, f32)) -> Rect {
     let (left, usable) = column(area.0);
@@ -118,7 +124,7 @@ pub fn draw(app: &mut App, canvas: &mut Canvas) {
     let area = canvas.area();
     app.zones.clear();
     for strip in app.strips.values_mut() {
-        strip.place = Rect::default();
+        (strip.top, strip.bottom) = (0.0, 0.0);
     }
     canvas.clear(BACK);
     if app.live_words().is_some() && (app.mini || app.full) {

@@ -1,6 +1,6 @@
 //! the preview that opens at the mouse, and what is told about a title in one line
 use super::home::year;
-use super::{ACCENT, CELL, GROW, PANEL, RAISED, ROUND, SOFT, TEXT, TOP, column, length};
+use super::{ACCENT, CELL, GROW, PANEL, RAISED, ROUND, SOFT, TEXT, TOP, column, length, side};
 use crate::app::{App, Do};
 use crate::gfx::{Canvas, Rect, font};
 use crate::library::{Kind, Library};
@@ -11,16 +11,17 @@ const SWEEP: f32 = 1.4;
 /// room for the words on a preview card
 const CARD_WORDS: f32 = 172.0;
 
-/// a preview card opens around the title it belongs to, but always whole inside the window
+/// a preview card opens around the title it belongs to, but always whole inside the window and beside the arrows of a
+/// row, which it would cover otherwise
 pub fn card_place(from: Rect, area: (f32, f32)) -> Rect {
-    let (left, usable) = column(area.0);
+    let (usable, edge) = (column(area.0).1, side(area.0));
     let width = (from.w * 1.45).clamp(360.0, 480.0).min(usable);
     let height = (width * 9.0 / 16.0).floor() + CARD_WORDS;
     let x = from.x + (from.w - width) / 2.0;
     let y = from.y + (from.h - height) / 2.0;
     let lowest = (area.1 - height - 12.0).max(TOP);
     Rect::new(
-        x.clamp(left - 12.0, left + usable - width + 12.0).round(),
+        x.clamp(edge, area.0 - edge - width).round(),
         y.clamp(TOP, lowest).round(),
         width.floor(),
         height,

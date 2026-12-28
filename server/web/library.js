@@ -109,13 +109,6 @@ function tasteOf(titles, parts, day) {
       const fit = all ? genres.reduce((sum, genre) => sum + (liked.get(genre) / most) * weigh([genre]), 0) / all : 0;
       return fit + 0.25 * chance(item.Id, day);
     },
-    /** how much of what two titles are they are both, from 0 to 1 */
-    alike: (one, other) => {
-      const mine = genresOf(one), theirs = genresOf(other);
-      const shared = weigh(mine.filter((genre) => theirs.includes(genre)));
-      const all = weigh(mine) + weigh(theirs) - shared;
-      return all > 0 ? shared / all : 0;
-    },
     /** the genres they like, and then the ones there is most of */
     genres: () => {
       const by = (map) => [...map].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([genre]) => genre);
@@ -132,10 +125,10 @@ const LONGEST = 20, FEWEST = 4, SMALL = 12;
  * its whole series. the windows version makes the same ones in native/src/rows.rs, where the reasons are written down,
  * and test/home-rows.json holds both to one result
  *
- * all: every film and show. history: the episodes watched last. next: the episodes that come after them. going: what
- * to go on with. latest: the ids jellyfin says are new, newest first
+ * all: every film and show. history: the episodes watched last. going: what to go on with. latest: the ids jellyfin says
+ * are new, newest first
  */
-function homeRows({ all, history = [], next = [], going = [], latest = [], day = Math.floor(Date.now() / DAY) }) {
+function homeRows({ all, history = [], going = [], latest = [], day = Math.floor(Date.now() / DAY) }) {
   const parts = new Map(), sets = new Map();
   for (const one of history) parts.set(one.SeriesId, [...(parts.get(one.SeriesId) || []), one]);
   for (const film of all) if (setOf(film)) sets.set(setOf(film), [...(sets.get(setOf(film)) || []), film]);
@@ -147,21 +140,19 @@ function homeRows({ all, history = [], next = [], going = [], latest = [], day =
   const kinds = [(item) => item.Type === "Movie", (item) => item.Type === "Series" && !isAnime(item), (item) => item.Type === "Series" && isAnime(item)];
 
   const begun = going.slice(0, LONGEST);
-  const inside = new Set(next.map((item) => item.SeriesId)); // shows somebody is in the middle of, however long ago
   const entries = kinds.flatMap((kind) => all.filter(kind)).filter((item) => front(item) === item.Id).map((item) => {
     const films = filmsOf(item), left = films.find((film) => !seen(film)), then = left || item;
-    return { item, next: then, watched: !left, fresh: taste.interest(then) === 0 && !inside.has(item.Id),
-      score: taste.rank(then) + (item.Type === "Movie" && films.some(seen) ? 0.5 : 0) };
+    return { item, watched: !left, score: taste.rank(then) + (item.Type === "Movie" && films.some(seen) ? 0.5 : 0) };
   }).sort((a, b) => a.watched - b.watched || b.score - a.score);
 
   const shown = new Set(begun.map(front));
   const isNew = (entry) => !entry.watched && !shown.has(entry.item.Id);
   const newFirst = (some) => [...some].sort((a, b) => a.watched - b.watched || shown.has(a.item.Id) - shown.has(b.item.Id));
   const rows = begun.length ? [{ name: "Continue watching", items: begun, piled: false }] : [];
-  const add = (name, some, piled = true) => {
+  const add = (name, some) => {
     if (some.length < FEWEST) return false;
     for (const entry of some) shown.add(entry.item.Id);
-    rows.push({ name, items: some.map((entry) => (piled ? entry.item : entry.next)), piled });
+    rows.push({ name, items: some.map((entry) => entry.item), piled: true });
     return true;
   };
   if (entries.length < SMALL) {
@@ -169,9 +160,8 @@ function homeRows({ all, history = [], next = [], going = [], latest = [], day =
     return rows;
   }
 
-  // the first rows only take a part of the library, so there is something new left for the ones below
+  // the newest only take a part of the library, so there is something new left for the rows below
   const lead = Math.min(LONGEST, Math.floor(entries.length / 3));
-  add("What to watch next", entries.filter((entry) => entry.fresh && isNew(entry)).slice(0, lead), false);
   const places = new Map(entries.map((entry) => [entry.item.Id, entry]));
   const added = (item) => Math.max(Date.parse(item.DateCreated) || 0, Date.parse(item.DateLastMediaAdded) || 0);
   const known = new Map(all.map((item) => [item.Id, item]));
@@ -179,16 +169,6 @@ function homeRows({ all, history = [], next = [], going = [], latest = [], day =
   add("Recently added", [...new Set(newest.map(front))].slice(0, lead).map((id) => places.get(id)));
   ["Movies", "Shows", "Anime"].forEach((name, n) => add(name, newFirst(entries.filter((entry) => kinds[n](entry.item))).slice(0, LONGEST)));
 
-  // what was finished last and what is like it
-  const finished = (item) => Math.max(0, ...(item.Type === "Movie" ? [item] : parts.get(item.Id) || []).filter(seen).map((one) => Date.parse(one.UserData.LastPlayedDate) || 0));
-  const reasons = all.map((item) => ({ item, at: finished(item) })).filter((one) => one.at > 0).sort((a, b) => b.at - a.at).slice(0, LONGEST);
-  const used = new Set();
-  for (const { item } of reasons) {
-    if (used.size === 2) break;
-    if (used.has(front(item))) continue;
-    const like = entries.filter((entry) => entry.fresh && isNew(entry) && isAnime(entry.item) === isAnime(item) && taste.alike(item, entry.next) >= 0.5);
-    if (add(`Because you watched ${item.Name}`, like.slice(0, LONGEST))) used.add(front(item));
-  }
   let made = 0;
   for (const genre of taste.genres()) {
     // anime has a row of its own already

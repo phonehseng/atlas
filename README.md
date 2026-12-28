@@ -15,8 +15,8 @@ downloading, with a web page for your phone and everybody else at home.
   episodes, and leaves your files where they are.
 - **Light.** One window without a browser inside. It does nothing while you do nothing, and nothing keeps running after
   you close it.
-- **Your library first.** Continue watching, what to watch next, films, shows and anime. Below that are suggestions from
-  what you watch. What you don't have yet is greyed out, one click away.
+- **Your library and what to get next.** Continue watching, films, shows and anime, with suggestions from what you watch
+  in between. Those are only titles you don't have yet: they are greyed out, one click away.
 - **A good player.** Subtitles that stay the way you set them, speed, skipping the intro, sharper pictures for small
   videos, and a small window that stays on top while you do something else.
 - **Downloads only when you ask.** Atlas opens the programs it needs, turns on the VPN for them and nothing else, and

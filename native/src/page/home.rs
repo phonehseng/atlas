@@ -7,6 +7,8 @@ use super::{
 use crate::app::{App, Do, View};
 use crate::gfx::{Canvas, Rect, font, icon};
 use crate::library::{Kind, Library};
+use crate::rows::CONTINUE;
+use std::collections::HashSet;
 
 const GLOW_CELL: u64 = 2 << 32;
 
@@ -27,14 +29,28 @@ pub(super) fn home(app: &mut App, canvas: &mut Canvas, area: (f32, f32)) -> f32 
         y = heading(canvas, left, y, usable, "Downloading");
         y = strip(app, canvas, area, y, "Downloading", &coming, false) + 16.0;
     }
-    for row in app.rows().iter() {
+    // what somebody is in the middle of, what they could get, what is here, and then more to get
+    let (here, offers) = (app.rows(), app.offers());
+    let going = usize::from(here.first().is_some_and(|row| row.name == CONTINUE));
+    let first = offers.len().min(1);
+    for row in here[..going]
+        .iter()
+        .chain(&offers[..first])
+        .chain(&here[going..])
+        .chain(&offers[first..])
+    {
         y = heading(canvas, left, y, usable, &row.name);
         y = strip(app, canvas, area, y, &row.name, &row.titles, row.piled) + 16.0;
     }
-    // what isn't here only comes after everything that is
-    let beyond = app.feed.clone();
+    let offered: HashSet<usize> = offers.iter().flat_map(|row| row.titles.iter().copied()).collect();
+    let beyond: Vec<usize> = app
+        .feed
+        .iter()
+        .copied()
+        .filter(|title| !offered.contains(title))
+        .collect();
     if !beyond.is_empty() {
-        y = heading(canvas, left, y, usable, "You might also like");
+        y = heading(canvas, left, y, usable, "More to get");
         y = cells(app, canvas, area, y, &beyond, false) + 16.0;
     }
     y = go_on(app, canvas, Rect::new(left, y, usable, area.1));

@@ -412,7 +412,7 @@ extern "system" fn main_window(window: HWND, message: u32, wparam: WPARAM, lpara
             if message == WM_MOUSEHWHEEL {
                 app.wheel_sideways(notches)
             } else if wparam.0 as u32 & MK_SHIFT.0 != 0 {
-                app.wheel_sideways(-notches)
+                app.wheel_with_shift(notches)
             } else {
                 app.wheel(notches)
             }

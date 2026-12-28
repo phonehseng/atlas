@@ -95,7 +95,7 @@ impl App {
             if player.mode != Mode::Live {
                 player.save(&mut self.library);
                 self.taste = Taste::of(&self.library);
-                self.rows = None;
+                (self.rows, self.offers) = (None, None);
             }
             if player.mode.is_remembered() {
                 self.keeper.watched();

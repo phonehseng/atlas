@@ -1,7 +1,7 @@
 //! the rows of the first page that come from the person's own library, so nobody has to open a tab to see what is there
 //! the page of the nas builds the same ones in server/web/library.js, and test/home-rows.json holds both to one result
 use crate::library::{Kind, Library, Shelf};
-use crate::taste::{Taste, interest};
+use crate::taste::Taste;
 use std::collections::{HashMap, HashSet};
 
 /// more than that nobody scrolls through sideways, and each of the tabs has everything
@@ -10,7 +10,7 @@ const LONGEST: usize = 20;
 const FEWEST: usize = 4;
 /// a library with fewer titles than this is one row
 const SMALL: usize = 12;
-/// the first rows take at most this part of the library each, so there is something new left for the ones below
+/// the newest take at most this part of the library, so there is something new left for the rows below
 const SHARE: usize = 3;
 const MOST_BECAUSE: usize = 2;
 const MOST_GENRES: usize = 4;
@@ -18,6 +18,9 @@ const MOST_GENRES: usize = 4;
 const ALIKE: f64 = 0.5;
 /// the next film of a series somebody began is a better guess than any genre
 const SEQUEL: f64 = 0.5;
+
+/// the first row, if there is something to go on with
+pub const CONTINUE: &str = "Continue watching";
 
 pub struct Row {
     pub name: String,
@@ -30,13 +33,9 @@ pub struct Row {
 struct Entry {
     /// what stands for it: the first of the films
     front: usize,
-    /// what to watch of it now
-    next: usize,
     score: f64,
     /// nothing of it is left to see
     watched: bool,
-    /// nobody started what comes next
-    fresh: bool,
 }
 
 /// everything there is to show, best first. a title that is in one row already only comes back where a row has nothing
@@ -50,7 +49,7 @@ pub fn build(library: &Library, taste: &Taste) -> Vec<Row> {
     let mut rows = Vec::new();
     if !going.is_empty() {
         rows.push(Row {
-            name: "Continue watching".into(),
+            name: CONTINUE.into(),
             titles: going,
             piled: false,
         });
@@ -63,20 +62,6 @@ pub fn build(library: &Library, taste: &Taste) -> Vec<Row> {
     }
 
     let lead = (entries.len() / SHARE).min(LONGEST);
-    let next: Vec<&Entry> = entries
-        .iter()
-        .filter(|entry| entry.fresh && !entry.watched && !shown.contains(&entry.front))
-        .take(lead)
-        .collect();
-    if next.len() >= FEWEST {
-        shown.extend(next.iter().map(|entry| entry.front));
-        rows.push(Row {
-            name: "What to watch next".into(),
-            titles: next.iter().map(|entry| entry.next).collect(),
-            piled: false,
-        });
-    }
-
     // this one says when something came, so it is complete whatever the others show
     let mut newest = library.folded(&library.newest(usize::MAX));
     newest.truncate(lead);
@@ -93,7 +78,6 @@ pub fn build(library: &Library, taste: &Taste) -> Vec<Row> {
         list.truncate(LONGEST);
         add(&mut rows, &mut shown, name, list);
     }
-    because(library, taste, &entries, &mut rows, &mut shown);
     genres(library, taste, &entries, &mut rows, &mut shown);
     rows
 }
@@ -123,8 +107,28 @@ fn new_first<'a>(entries: impl IntoIterator<Item = &'a Entry>, shown: &HashSet<u
     list.iter().map(|entry| entry.front).collect()
 }
 
-/// what was finished last and what is like it
-fn because(library: &Library, taste: &Taste, entries: &[Entry], rows: &mut Vec<Row>, shown: &mut HashSet<usize>) {
+/// what to get: what fits somebody best, and what is like the ones they finished last. only titles that aren't here, as
+/// nobody needs to be told about what they have
+pub fn offers(library: &Library, taste: &Taste, feed: &[usize]) -> Vec<Row> {
+    let mut left: Vec<usize> = feed
+        .iter()
+        .copied()
+        .filter(|title| library.items[*title].missing)
+        .collect();
+    let rest = left.split_off(left.len().min(LONGEST));
+    if left.len() < FEWEST {
+        return Vec::new();
+    }
+    let mut rows = vec![Row {
+        name: "You might like".into(),
+        titles: left,
+        piled: false,
+    }];
+    because(library, taste, rest, &mut rows);
+    rows
+}
+
+fn because(library: &Library, taste: &Taste, mut left: Vec<usize>, rows: &mut Vec<Row>) {
     let mut reasons: Vec<(f64, usize)> = (0..library.items.len())
         .filter(|title| library.items[*title].kind != Kind::Episode && !library.items[*title].missing)
         .filter_map(|title| Some((library.finished(title)?, title)))
@@ -136,17 +140,18 @@ fn because(library: &Library, taste: &Taste, entries: &[Entry], rows: &mut Vec<R
         if used.len() == MOST_BECAUSE || used.contains(&front(library, reason)) {
             continue;
         }
-        let list = entries
-            .iter()
-            .filter(|entry| entry.fresh && !entry.watched && !shown.contains(&entry.front))
-            .filter(|entry| library.items[entry.front].anime == library.items[reason].anime)
-            .filter(|entry| taste.alike(library, reason, entry.next) >= ALIKE)
-            .map(|entry| entry.front)
-            .take(LONGEST)
-            .collect();
-        let name = format!("Because you watched {}", library.items[reason].name);
-        if add(rows, shown, &name, list) {
+        let like = |title: &usize| {
+            library.items[*title].anime == library.items[reason].anime && taste.alike(library, reason, *title) >= ALIKE
+        };
+        let titles: Vec<usize> = left.iter().copied().filter(like).take(LONGEST).collect();
+        if titles.len() >= FEWEST {
+            left.retain(|title| !titles.contains(title));
             used.insert(front(library, reason));
+            rows.push(Row {
+                name: format!("Because you watched {}", library.items[reason].name),
+                titles,
+                piled: false,
+            });
         }
     }
 }
@@ -196,10 +201,8 @@ fn entries(library: &Library, taste: &Taste) -> Vec<Entry> {
             if library.items[front].kind == Kind::Series {
                 return Entry {
                     front,
-                    next: front,
                     score: taste.rank(library, front),
                     watched: library.is_seen(front),
-                    fresh: interest(library, front) == 0.0,
                 };
             }
             let films = match library.set(&library.items[front].set) {
@@ -211,10 +214,8 @@ fn entries(library: &Library, taste: &Taste) -> Vec<Entry> {
             let begun = films.iter().any(|film| library.is_seen(*film));
             Entry {
                 front,
-                next,
                 score: taste.rank(library, next) + if begun { SEQUEL } else { 0.0 },
                 watched: left.is_none(),
-                fresh: interest(library, next) == 0.0,
             }
         })
         .collect()
@@ -377,23 +378,41 @@ mod tests {
             }
         }
         assert!(places.values().all(|times| *times == 1));
-        assert_eq!(rows[0].0, "What to watch next");
-        assert!(rows.iter().any(|row| row.0.starts_with("Because you watched")));
+        assert_eq!(rows[0].0, "Recently added");
     }
 
     #[test]
-    fn a_series_of_films_goes_on_with_the_next_one() {
+    fn only_what_is_not_here_is_offered() {
         let mut titles = films(20);
-        for (n, title) in titles.iter_mut().take(3).enumerate() {
-            title["set"] = "x".into();
-            title["year"] = (2000 + n).into();
+        for title in &mut titles {
+            title["genres"] = json!(["Horror"]);
         }
-        titles[0]["seen"] = 3.into();
-        let rows = told(&library(&titles), 1);
-        assert_eq!(rows[0].0, "What to watch next");
-        assert_eq!(rows[0].1[0], "f1");
-        // everywhere else they are one entry
-        assert!(rows[1..].iter().all(|row| !row.1.contains(&"f1".to_string())));
+        titles[3]["seen"] = 1.into();
+        let mut library = library(&titles);
+        let here = library.items.len();
+        let elsewhere = |n: usize| Item {
+            id: format!("tt{n}"),
+            name: format!("Elsewhere {n}"),
+            genres: vec![if n % 2 == 0 { "Horror" } else { "Comedy" }.into()],
+            missing: true,
+            ..Item::default()
+        };
+        library.add_missing((0..60).map(elsewhere).collect());
+        let feed: Vec<usize> = (0..library.items.len()).collect(); // one that came in the meantime is still in the feed
+        let rows = offers(&library, &Taste::on(&library, 1), &feed);
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["You might like", "Because you watched Film 3"]);
+        let all: Vec<usize> = rows.iter().flat_map(|row| row.titles.clone()).collect();
+        assert!(all.iter().all(|title| *title >= here && library.items[*title].missing));
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
+        assert!(
+            rows[1]
+                .titles
+                .iter()
+                .all(|title| library.items[*title].genres == ["Horror"])
+        );
+        // two or three would look like something went wrong
+        assert!(offers(&library, &Taste::on(&library, 1), &feed[..here + 3]).is_empty());
     }
 
     #[test]

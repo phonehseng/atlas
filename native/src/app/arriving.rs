@@ -308,7 +308,7 @@ impl App {
         self.back = back;
         self.library = library;
         self.taste = Taste::of(&self.library);
-        self.rows = None;
+        (self.rows, self.offers) = (None, None);
         self.loaded = true;
         self.save_space(false);
         if self.looked {

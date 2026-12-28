@@ -65,7 +65,7 @@ function answers(titles) {
     all.push(item);
   }
   history.sort((a, b) => b.UserData.LastPlayedDate.localeCompare(a.UserData.LastPlayedDate));
-  return { all, history, next, going: goingOn(half, history, next) };
+  return { all, history, going: goingOn(half, history, next) };
 }
 
 const told = (titles, day) => homeRows({ ...answers(titles), day }).map((row) => [row.name, row.items.map((item) => item.Id)]);
@@ -88,12 +88,4 @@ test("a new episode brings its show back to the front", () => {
   const { all, history, going } = answers(films(30));
   const rows = homeRows({ all, history, going, latest: ["f25", "not-here-any-more"], day: 1 });
   assert.deepEqual(rows.find((row) => row.name === "Recently added").items.slice(0, 3).map((item) => item.Id), ["f25", "f0", "f1"]);
-});
-
-test("a show somebody began long ago is no new suggestion", () => {
-  const { all } = answers([...films(8), ...Array.from({ length: 8 }, (_, n) => ({ id: `s${n}`, kind: "series", name: `Show ${n}`, genres: [], added: 50, episodes: 9 }))]);
-  // too long ago to be among the episodes that were asked for, but jellyfin knows what comes next
-  const next = ["s0", "s1"].map((SeriesId) => ({ Id: SeriesId + ":4", Type: "Episode", SeriesId, UserData: {} }));
-  const suggested = Array.from({ length: 30 }, (_, day) => homeRows({ all, next, day }).find((row) => row.name === "What to watch next").items.map((item) => item.Id)).flat();
-  assert.ok(suggested.includes("s2") && !suggested.includes("s0") && !suggested.includes("s1"));
 });
